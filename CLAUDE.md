@@ -4,7 +4,7 @@
 - **Repo:** `Zero19-85/Sovereign-OS` (`/home/bobby/sovereign-os`) — brand-new, isolated repo (NOT a fork of Popcorn).
 - **Kernel Foundation:** `kernel/popcorn` — read-only Git submodule pinned strictly to `Zero19-85/Popcorn` annotated tag `v3.1.0` (`c80aedb`).
 - **Isolation Rule:** Never read, modify, or reference `/home/bobby/popcorn` outside the pinned `kernel/popcorn` submodule.
-- **Licensing:** Popcorn kernel remains `GPL-2.0-only` (with Syscall/User-Space/Firmware Boundary Exception); all Sovereign OS user-space crates use `MIT OR Apache-2.0`.
+- **Licensing:** Popcorn kernel remains `GPL-2.0-only` (with Syscall/User-Space/Firmware Boundary Exception); all Sovereign OS user-space crates (`crates/*`) use `MIT OR Apache-2.0`. `xtask/` is a host-only build tool and is `GPL-2.0-only` (it links Popcorn's `popcorn-fs` and carries Popcorn's GPT/FAT32 writer); it is never shipped on an image.
 - **Target Triple (Phase 1):** Pure 64-bit `x86_64-unknown-linux-musl` static ELF64 initially for Popcorn's Priority-1 Linux ABI, migrating hot paths to native `popcorn-ring` / `popcorn-bus` SDK crates.
 - **Reference Hardware:** AMD Ryzen 7 9800X3D (16 threads, 96 MiB 3D V-Cache), NVIDIA RTX 5070 12 GB, 32 GB DDR5, 2 TB ADATA Legend 860 NVMe SSD, RTL8125D 2.5 GbE.
 
@@ -16,12 +16,31 @@
 5. **Automated Test Gates:** Every milestone must pass host unit tests (`cargo test`) and headless QEMU boot/smoke verification before tagging or pushing.
 6. **Hardware-Agnostic Code:** Never hardcode drive letters, specific GPU PCI IDs, or fixed resolutions. Probe `/dev/dri/card0`, NVMe namespaces, and NICs dynamically so Sovereign OS boots cleanly on any 64-bit x86_64 machine.
 
-## Planned Cargo Workspace Layout
+## Cargo Workspace Layout
 - `xtask/` — Build automation: rootfs assembly, QEMU runner, bare-metal read-only USB image (`cargo xtask usb-image`)
-- `crates/sovereign-sdk/` — Typed Rust wrappers for `popcorn-ring`, `popcorn-bus`, `popcorn-cap`, `popcorn-attest` (only crate permitted controlled `unsafe`)
-- `crates/sovereign-init/` — PID 1 (`/sbin/init`): mounts PopcornFS, supervises services, clean shutdown/reboot
+- `crates/sovereign-sdk/` — Typed Rust wrappers over Popcorn's Linux personality (console, power, processes, sysinfo, evdev; `rustix` is used here and only here). `popcorn-ring`, `popcorn-bus`, `popcorn-cap`, `popcorn-attest` wrappers come once Popcorn exposes their Ring-3 ABI. The only crate permitted controlled `unsafe`: `#![deny(unsafe_code)]`, confined to its private `sys` module, each use under `// SAFETY:`. (Phase 1 needs none.)
+- `crates/sovereign-init/` — PID 1 (`/sbin/init`): **does not mount anything.** The Popcorn kernel mounts the root PopcornFS volume itself (first valid volume on an NVMe namespace 1) before it starts `/sbin/init`, and synthesizes `/proc`, `/sys`, `/dev`; the personality has no `mount(2)`. Init verifies the root, supervises services, and owns clean shutdown/reboot (the shell requests it by exiting with code 200 = power off, 201 = restart).
 - `crates/sovereign-sh/` — Minimal interactive Rust shell for Phase 1 bring-up & recovery
+- `rootfs/` — static files copied into the PopcornFS root volume; `boot/limine.conf` — the ESP's Limine config
 - *(Phases 2–6: `sovereign-compositor`, `sovereign-shell`, `sovereign-ai`, `sovereign-netd`, `sovereign-fs-ux`, `sovereign-void`, `sovereign-compat`, `sovereign-studio`)*
 
 ## Phase 1 Exit Gate
 Bare-metal read-only Limine UEFI USB boots Popcorn `v3.1.0` -> hands off to `sovereign-init` (`/sbin/init`, static ELF64) -> drops into live interactive `sovereign-sh` wired to Popcorn's console and USB HID keyboard on the 9800X3D with zero panics.
+
+**Interim gate (until Popcorn v3.1.1):** Popcorn v3.1.0 can only take its root volume from NVMe, and guardrail 4 forbids writing the host NVMe, so the bare-metal gate is blocked on upstream PUI-1 (a Limine-module root volume, writable in RAM and volatile; see `docs/popcorn-upstream-issues.md`). Phase 1 is gated on `cargo xtask ci`, whose QEMU smoke test boots the same USB image with the root volume on emulated NVMe under both Intel VT-d and AMD-Vi.
+
+## Commands
+```
+cargo xtask build              # guardrails + kernel (from the pinned submodule, output in target/kernel) + user space + rootfs.img + USB image
+cargo xtask check              # guardrails only (submodule pinned & pristine, unsafe rules, licences)
+cargo xtask test               # host unit tests (cargo test --workspace)
+cargo xtask qemu [--headless] [--amd-iommu] [--no-kvm]   # interactive boot; terminal lines are typed on the guest USB keyboard
+cargo xtask qemu --smoke [--amd-iommu]                   # automated QEMU smoke test (log: target/sovereign/smoke-<iommu>.log)
+cargo xtask usb-image [--out PATH] [--force]             # read-only image FILE only; refuses /dev, device nodes, Windows-host filesystems
+cargo xtask fetch-limine       # pinned Limine v8.x-binary commit into target/limine (BOOTX64.EFI BLAKE3-checked)
+cargo xtask ci                 # check + fmt + clippy -D warnings (host + musl) + test + smoke (Intel and AMD) -- run before tagging or pushing
+```
+Notes:
+- The toolchain (`rust-toolchain.toml`) must match `kernel/popcorn/rust-toolchain.toml` exactly (`nightly-2026-12-10`).
+- Never build or write inside `kernel/popcorn` (no `cargo xtask` there, no `limine/` there): `cargo xtask check` fails if the submodule has any modified, untracked or ignored file.
+- Popcorn reads console input only from a USB HID keyboard on an xHCI **root port** (no serial input, no hubs), and attaches xHCI and NVMe only behind an enforcing IOMMU. Ctrl+C arrives on the tty as `c` (PUI-2); `sovereign-sh` delivers it from evdev (`src/interrupt.rs`).
