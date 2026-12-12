@@ -16,13 +16,26 @@ pub const TARGET: &str = "x86_64-unknown-none";
 /// Kernel package / binary.
 pub const BIN: &str = "popcorn-kernel";
 
+/// The 12-digit commit the kernel reports, as Popcorn's own xtask stamps it.
+pub fn commit_stamp() -> &'static str {
+    &crate::guard::POPCORN_COMMIT[..12]
+}
+
+/// The kernel's release line, e.g. `popcorn     v3.1.1 (e94f209a3581)`.
+pub fn version_line() -> String {
+    format!("popcorn     {} ({})", crate::guard::POPCORN_TAG, commit_stamp())
+}
+
 /// Build the kernel; returns the ELF.
 pub fn build(release: bool) -> Result<PathBuf> {
     let target_dir = root().join("target").join("kernel");
     let mut cmd = cargo();
     cmd.current_dir(popcorn_dir())
         .args(["build", "--locked", "--package", BIN, "--target", TARGET, "--target-dir"])
-        .arg(&target_dir);
+        .arg(&target_dir)
+        // Printed by the kernel as `popcorn     v<version> (<commit>)` (v3.1.1+).
+        // The submodule is verified pristine first, so never `-dirty`.
+        .env("POPCORN_COMMIT", commit_stamp());
     if release {
         cmd.arg("--release");
     }

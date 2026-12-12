@@ -10,7 +10,7 @@ use std::process::Command;
 use crate::{Result, root, status};
 
 const REPO: &str = "https://github.com/limine-bootloader/limine.git";
-/// Pinned commit of `v8.x-binary` (Limine 8.x, the protocol Popcorn v3.1.0 uses).
+/// Pinned commit of `v8.x-binary` (Limine 8.x, the protocol Popcorn v3.1.1 uses).
 pub const COMMIT: &str = "aad3edd370955449717a334f0289dee10e2c5f01";
 /// BLAKE3 of the pinned `BOOTX64.EFI`.
 pub const BOOTX64_BLAKE3: &str = "54065f9ad15155715f188b42e0e96d4bc5ea85745a5edecfb51d90c023d2f407";

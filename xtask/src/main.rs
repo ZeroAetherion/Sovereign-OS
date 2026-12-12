@@ -31,20 +31,26 @@ commands:
   check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
                  SDK SAFETY comments, licences
   test           host unit tests (cargo test --workspace)
-  qemu           build, then boot the USB image in QEMU (q35 + OVMF) with the root
-                 volume on NVMe and a USB keyboard. Type in the QEMU window, or type
-                 lines in this terminal: they are sent as USB key presses
-                 (`^C` alone on a line sends Ctrl+C)
+  qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB
+                 keyboard and no NVMe: the root volume is the image's rootfs.img
+                 module, in RAM. Type in the QEMU window, or type lines in this
+                 terminal: they are sent as USB key presses (`^C`, `^D` or `^U`
+                 alone on a line sends that control key)
   usb-image      build the read-only Limine UEFI USB image (a regular file only;
-                 never a device). Default target/sovereign/sovereign-usb.img
+                 never a device), with the root volume as the Limine module
+                 /boot/rootfs.img (mounted in RAM, volatile).
+                 Default target/sovereign/sovereign-usb.img
   fetch-limine   fetch the pinned Limine binary release into target/limine
-  ci             check + fmt + clippy + test + smoke (Intel and AMD IOMMU)
+  ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
+                 AMD-Vi with a foreign NVMe drive)
 
 options:
   --release      release kernel (user space is always built --release)
   --headless     (qemu) no window: serial console in this terminal
   --smoke        (qemu) headless automated smoke test (exit status = verdict)
   --amd-iommu    (qemu) emulate AMD-Vi like the reference desktop (default VT-d)
+  --foreign-nvme (qemu) also attach an NVMe drive without PopcornFS (a stand-in
+                 for a Windows disk); --smoke checks it is never written
   --no-kvm       (qemu) force TCG
   --memory SIZE  (qemu) guest RAM (default 1G)
   --smp N        (qemu) guest CPUs (default 4)
@@ -59,6 +65,7 @@ pub struct Opts {
     pub headless: bool,
     pub smoke: bool,
     pub amd_iommu: bool,
+    pub foreign_nvme: bool,
     pub no_kvm: bool,
     pub memory: Option<String>,
     pub smp: Option<String>,
@@ -76,6 +83,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--headless" => o.headless = true,
             "--smoke" => o.smoke = true,
             "--amd-iommu" => o.amd_iommu = true,
+            "--foreign-nvme" => o.foreign_nvme = true,
             "--no-kvm" => o.no_kvm = true,
             "--memory" => o.memory = Some(value(a)?),
             "--smp" => o.smp = Some(value(a)?),
@@ -153,7 +161,6 @@ pub fn status(cmd: &mut Command) -> Result {
 #[derive(Debug)]
 pub struct Artifacts {
     pub kernel: PathBuf,
-    pub rootfs: PathBuf,
     pub usb: PathBuf,
 }
 
@@ -163,18 +170,20 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
     rootfs::make(&rootfs, &bins)?;
-    let usb = out_dir().join(image::DEFAULT_NAME);
-    image::write(&kernel, &usb, false)?;
+    let usb = image::write(&kernel, &rootfs, &out_dir().join(image::DEFAULT_NAME), false)?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
-    Ok(Artifacts { kernel, rootfs, usb })
+    Ok(Artifacts { kernel, usb })
 }
 
 fn usb_image(opts: &Opts) -> Result {
     guard::check()?;
     let kernel = kernel::build(opts.release)?;
+    let bins = user::build()?;
+    let rootfs = out_dir().join("rootfs.img");
+    rootfs::make(&rootfs, &bins)?;
     let out = opts.out.clone().unwrap_or_else(|| out_dir().join(image::DEFAULT_NAME));
-    image::write(&kernel, &out, opts.force)?;
+    let out = image::write(&kernel, &rootfs, &out, opts.force)?;
     guard::check_submodule()?;
     image::print_flash_instructions(&out);
     Ok(())
@@ -196,8 +205,17 @@ fn ci(opts: &Opts) -> Result {
     )?;
     test()?;
     let art = build(opts)?;
+    // Intel: no NVMe at all. AMD (the reference desktop): plus a non-Popcorn
+    // NVMe drive that must come out byte-identical.
     for amd in [false, true] {
-        let o = Opts { smoke: true, headless: true, amd_iommu: amd, no_kvm: opts.no_kvm, ..Opts::default() };
+        let o = Opts {
+            smoke: true,
+            headless: true,
+            amd_iommu: amd,
+            foreign_nvme: amd,
+            no_kvm: opts.no_kvm,
+            ..Opts::default()
+        };
         qemu::run(&o, &art)?;
     }
     println!("xtask: ci passed");

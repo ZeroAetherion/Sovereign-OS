@@ -22,12 +22,6 @@ pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
 /// `KEY_ESC`.
 pub const KEY_ESC: u16 = 1;
-/// `KEY_C`.
-pub const KEY_C: u16 = 46;
-/// `KEY_LEFTCTRL`.
-pub const KEY_LEFTCTRL: u16 = 29;
-/// `KEY_RIGHTCTRL`.
-pub const KEY_RIGHTCTRL: u16 = 97;
 
 /// One `struct input_event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,87 +70,17 @@ impl Device {
         Ok(Self { file: File::open(path)? })
     }
 
-    /// Open an evdev node for polling with [`Device::try_next_event`]
-    /// (`O_NONBLOCK`). Only events that arrive after opening are seen.
-    pub fn open_nonblocking(path: &str) -> crate::Result<Self> {
-        use rustix::fs::{Mode, OFlags};
-        let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
-        Ok(Self { file: File::from(fd) })
-    }
-
     /// Block for the next event.
     pub fn next_event(&mut self) -> crate::Result<InputEvent> {
         let mut b = [0u8; EVENT_SIZE];
         self.file.read_exact(&mut b)?;
         Ok(InputEvent::decode(&b))
     }
-
-    /// The next event if one is queued (a device opened with
-    /// [`Device::open_nonblocking`]); `Ok(None)` if none is.
-    pub fn try_next_event(&mut self) -> crate::Result<Option<InputEvent>> {
-        let mut b = [0u8; EVENT_SIZE];
-        match self.file.read(&mut b) {
-            Ok(EVENT_SIZE) => Ok(Some(InputEvent::decode(&b))),
-            Ok(n) => Err(std::io::Error::other(format!("short evdev read ({n} bytes)"))),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-/// Recognises Ctrl+C in a keyboard's event stream.
-///
-/// Popcorn v3.1.0 turns USB key presses into terminal text without the Ctrl
-/// modifier (Ctrl+C arrives as `c`), so the terminal's `ISIG` never fires
-/// from a USB keyboard. A shell feeds the evdev stream of the keyboard
-/// through this while a foreground program runs and interrupts it itself.
-/// See docs/popcorn-upstream-issues.md.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InterruptKeys {
-    left_ctrl: bool,
-    right_ctrl: bool,
-}
-
-impl InterruptKeys {
-    /// Feed one event; `true` when it completes Ctrl+C.
-    pub fn feed(&mut self, ev: &InputEvent) -> bool {
-        if ev.kind != EV_KEY {
-            return false;
-        }
-        let down = ev.value != 0;
-        match ev.code {
-            KEY_LEFTCTRL => self.left_ctrl = down,
-            KEY_RIGHTCTRL => self.right_ctrl = down,
-            KEY_C => return ev.value == 1 && (self.left_ctrl || self.right_ctrl),
-            _ => {}
-        }
-        false
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn key(code: u16, value: i32) -> InputEvent {
-        InputEvent { sec: 0, usec: 0, kind: EV_KEY, code, value }
-    }
-
-    #[test]
-    fn ctrl_c_detection() {
-        let mut k = InterruptKeys::default();
-        assert!(!k.feed(&key(KEY_C, 1)), "plain c");
-        assert!(!k.feed(&key(KEY_LEFTCTRL, 1)));
-        assert!(k.feed(&key(KEY_C, 1)), "ctrl+c");
-        assert!(!k.feed(&key(KEY_C, 2)), "auto-repeat is not a new press");
-        assert!(!k.feed(&key(KEY_C, 0)));
-        assert!(!k.feed(&key(KEY_LEFTCTRL, 0)));
-        assert!(!k.feed(&key(KEY_C, 1)), "ctrl released");
-        assert!(!k.feed(&key(KEY_RIGHTCTRL, 1)));
-        assert!(k.feed(&key(KEY_C, 1)), "right ctrl");
-        let syn = InputEvent { sec: 0, usec: 0, kind: EV_SYN, code: 0, value: 0 };
-        assert!(!k.feed(&syn));
-    }
 
     #[test]
     fn decode_key_press() {

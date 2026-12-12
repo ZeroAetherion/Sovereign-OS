@@ -84,9 +84,12 @@ impl Qmp {
         Ok(())
     }
 
-    /// Ctrl+C.
-    pub fn interrupt(&mut self) -> Result {
-        self.chord(&["ctrl", "c"])
+    /// Ctrl+`letter` (`'c'`, `'d'`, `'u'`, ...).
+    pub fn ctrl(&mut self, letter: char) -> Result {
+        let key = keys_for(letter.to_ascii_lowercase())
+            .filter(|k| k.len() == 1 && letter.is_ascii_alphabetic())
+            .ok_or_else(|| format!("no Ctrl+{letter:?}"))?;
+        self.chord(&["ctrl", key[0]])
     }
 }
 

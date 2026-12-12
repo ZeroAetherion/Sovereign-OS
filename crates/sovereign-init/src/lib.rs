@@ -1,8 +1,9 @@
 //! Policy of `sovereign-init`, kept free of system calls so it is host
 //! tested: the service table, restart back-off and what an exit means.
 //!
-//! The Popcorn kernel mounts the root PopcornFS volume (NVMe namespace 1)
-//! before it starts `/sbin/init`, and synthesizes `/proc`, `/sys` and
+//! The Popcorn kernel mounts the root PopcornFS volume (NVMe namespace 1,
+//! or else the `rootfs.img` Limine module copied into RAM, writable and
+//! volatile) before it starts `/sbin/init`, and synthesizes `/proc`, `/sys` and
 //! `/dev`; there is no `mount(2)`. So PID 1 verifies the root instead of
 //! mounting it.
 

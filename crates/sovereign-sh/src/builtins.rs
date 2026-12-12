@@ -76,6 +76,7 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin { name: "sleep", usage: "sleep SECONDS         pause", run: sleep },
     Builtin { name: "keytest", usage: "keytest               show USB keyboard key codes (Esc ends)", run: keytest },
     Builtin { name: "clear", usage: "clear                 clear the screen", run: clear },
+    Builtin { name: "stty", usage: "stty size             terminal rows and columns", run: stty },
     Builtin { name: "sync", usage: "sync                  flush the volume", run: sync },
     Builtin { name: "true", usage: "true                  status 0", run: |_, _, _| OK },
     Builtin { name: "false", usage: "false                 status 1", run: |_, _, _| FAIL },
@@ -169,7 +170,8 @@ fn help(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
     let _ = writeln!(
         io.out,
         "syntax: 'quotes' \"$VAR ${{VAR}} $?\" ~  a | b  < in  > out  >> out  a; b  a && b  a || b  NAME=value\n\
-         other programs are found in $PATH (/bin:/sbin). ^C interrupts a running program."
+         other programs are found in $PATH (/bin:/sbin).\n\
+         keys: ^C interrupts a running program, ^U erases the line, ^D on an empty line leaves the shell."
     );
     OK
 }
@@ -646,6 +648,24 @@ fn keytest(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
 fn clear(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
     let _ = io.out.write_all(console::CLEAR.as_bytes());
     OK
+}
+
+fn stty(_: &mut Shell, args: &[String], io: &mut Io<'_>) -> Ret {
+    if args.len() > 2 || args.get(1).is_some_and(|a| a != "size") {
+        complain(io, "stty", "usage: stty size");
+        return USAGE;
+    }
+    match console::size() {
+        // `stty size` prints "ROWS COLUMNS".
+        Some((cols, rows)) => {
+            let _ = writeln!(io.out, "{rows} {cols}");
+            OK
+        }
+        None => {
+            complain(io, "stty", "standard input is not a terminal");
+            FAIL
+        }
+    }
 }
 
 fn sync(_: &mut Shell, _: &[String], _: &mut Io<'_>) -> Ret {

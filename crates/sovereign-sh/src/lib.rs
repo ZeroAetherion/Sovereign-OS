@@ -13,7 +13,6 @@
 
 pub mod builtins;
 pub mod exec;
-pub mod interrupt;
 pub mod parse;
 
 pub use exec::{Flow, Shell};

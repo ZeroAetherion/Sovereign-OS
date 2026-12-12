@@ -117,13 +117,6 @@ pub fn terminate(pid: u32) -> crate::Result<()> {
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).map_err(io::Error::from)
 }
 
-/// Send `SIGINT` to process `pid` (what `^C` does).
-pub fn interrupt(pid: u32) -> crate::Result<()> {
-    let raw = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let pid = rustix::process::Pid::from_raw(raw).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).map_err(io::Error::from)
-}
-
 /// This process's id.
 pub fn id() -> u32 {
     std::process::id()

@@ -130,7 +130,9 @@ fn check_root() {
         .map(|m| format!("{} MiB RAM", m.total_kib / 1024))
         .unwrap_or_else(|| "RAM unknown".into());
     match writable {
-        Ok(()) => log!("root: PopcornFS mounted by the kernel, writable; /proc ok ({mem})"),
+        Ok(()) => {
+            log!("root: PopcornFS mounted by the kernel (NVMe, or the boot module in RAM), writable; /proc ok ({mem})")
+        }
         Err(e) => log!("warning: root volume not writable ({e}); {mem}"),
     }
 }

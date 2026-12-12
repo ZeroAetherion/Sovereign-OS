@@ -32,7 +32,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "popcorn-agent"
-version = "3.0.0"
+version = "3.1.1"
 dependencies = [
  "popcorn-cap",
  "popcorn-frame",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "popcorn-bus"
-version = "3.0.0"
+version = "3.1.1"
 dependencies = [
  "popcorn-agent",
  "popcorn-cap",
@@ -50,19 +50,19 @@ dependencies = [
 
 [[package]]
 name = "popcorn-cap"
-version = "3.0.0"
+version = "3.1.1"
 
 [[package]]
 name = "popcorn-crypto"
-version = "3.0.0"
+version = "3.1.1"
 
 [[package]]
 name = "popcorn-frame"
-version = "3.0.0"
+version = "3.1.1"
 
 [[package]]
 name = "popcorn-fs"
-version = "3.0.0"
+version = "3.1.1"
 dependencies = [
  "popcorn-agent",
  "popcorn-bus",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "popcorn-ring"
-version = "3.0.0"
+version = "3.1.1"
 dependencies = [
  "popcorn-agent",
  "popcorn-cap",

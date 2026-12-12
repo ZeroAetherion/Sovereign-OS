@@ -5,6 +5,10 @@
 //! kernel's line discipline (canonical, `ECHO`, `ICRNL`, `ISIG` by default).
 //! Until a keyboard is attached, reading stdin returns end-of-file.
 //!
+//! The line discipline turns `^C` into `SIGINT`, `^D` on an empty line into
+//! end-of-file and `^U` into erase-line, and echoes control characters as
+//! `^X` (`ECHOCTL`). `TIOCGWINSZ` reports the framebuffer console's grid.
+//!
 //! `^C` ends the terminal's *foreground process* (process groups are
 //! processes on Popcorn). With none set it reaches nobody, so a shell hands
 //! the terminal to each foreground child with [`give_to`] and never to

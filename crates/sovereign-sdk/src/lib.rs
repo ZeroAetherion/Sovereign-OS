@@ -1,6 +1,6 @@
 //! # sovereign-sdk
 //!
-//! Typed wrappers between Sovereign OS user space and the Popcorn v3.1.0
+//! Typed wrappers between Sovereign OS user space and the Popcorn v3.1.1
 //! kernel's Linux x86-64 personality. Every other Sovereign crate is
 //! `#![forbid(unsafe_code)]` and reaches the kernel only through this crate
 //! (or Rust `std`).

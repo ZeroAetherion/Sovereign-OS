@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Adapted from Popcorn v3.1.0 (`c80aedb`), `xtask/src/usb.rs`,
+// Adapted from Popcorn v3.1.1 (`e94f209`; unchanged since v3.1.0), `xtask/src/usb.rs`,
 // Copyright (C) 2026 Bobby "Zero" Spicer and The Popcorn Project Developers.
 // Copied verbatim from the pinned kernel/popcorn submodule; keep in step with
 // upstream rather than diverging (see docs/popcorn-upstream-issues.md).

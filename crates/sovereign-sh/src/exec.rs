@@ -234,14 +234,11 @@ impl Shell {
                 return fail(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
             }
         };
-        let watcher = if self.interactive {
-            // A terminal `^C` now ends the child, never the shell (see
-            // sdk::console); the USB keyboard's Ctrl+C goes through `interrupt`.
+        if self.interactive {
+            // `^C` (the kernel's line discipline, ISIG) now ends the child,
+            // never the shell (see sdk::console).
             let _ = console::give_to(child.id());
-            crate::interrupt::Watcher::start(child.id())
-        } else {
-            None
-        };
+        }
         let writer = match (feed, child.stdin.take()) {
             (Some(bytes), Some(mut pipe)) => Some(std::thread::spawn(move || {
                 // A reader that exits early closes the pipe: not an error.
@@ -262,10 +259,6 @@ impl Shell {
         };
         if let Some(w) = writer {
             let _ = w.join();
-        }
-        if watcher.is_some_and(crate::interrupt::Watcher::finish) {
-            // The terminal received the same keys as text (`c`): drop them.
-            let _ = console::discard_input();
         }
         if let Exit::Signal(s) = exit
             && s != 2

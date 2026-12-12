@@ -1,25 +1,28 @@
-# Popcorn upstream issues (requests for Popcorn v3.1.1)
+# Popcorn upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.1.0 (`c80aedb`)** and never
+Sovereign OS pins `kernel/popcorn` read-only at **v3.1.1 (`e94f209`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
-recorded here as requests for an upstream Popcorn **v3.1.1** release. Each
-entry lists what we observed (with the v3.1.0 source location), why Sovereign
-OS needs it, a proposed change, how to accept it, and any interim workaround
-on the Sovereign side.
+recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
+release. Each entry lists what we observed (with the source location in the
+release we were pinned to), why Sovereign OS needs it, the proposed change, how
+to accept it, and what changed on the Sovereign side.
 
-| ID | Title | Priority | Blocks |
-|----|-------|----------|--------|
-| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | Phase 1 bare-metal exit gate |
-| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | `^C`/`^D`/`^U` from a USB keyboard |
-| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | Keyboards on hub/front-panel ports |
-| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | — |
-| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | — |
+PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`). v3.1.1 fixed four of them;
+only PUI-3 is still open.
+
+| ID | Title | Priority | Status | Issue |
+|----|-------|----------|--------|-------|
+| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Popcorn#1 |
+| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | Zero19-85/Popcorn#2 |
+| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Open (deferred)** | Zero19-85/Popcorn#3 |
+| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#4 |
+| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#5 |
 
 ---
 
 ## PUI-1: Root volume from a Limine module, writable in RAM
 
-**Priority:** P0. It blocks the Phase 1 exit gate on real hardware.
+**Priority:** P0. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#1).
 
 **Observed (v3.1.0).**
 - The kernel ignores Limine modules. `boot/limine.conf` loads only
@@ -70,21 +73,29 @@ volume has to come from the USB stick.
   unchanged (same BLAKE3).
 - Zero-leak accounting across 3 runs, as Popcorn's other self-tests require.
 
-**Sovereign side, once v3.1.1 lands.**
-- `cargo xtask usb-image` adds `rootfs.img` to the ESP and a `module_path:`
-  line to `boot/limine.conf`.
-- The smoke test gains a no-NVMe variant.
-- The bare-metal exit gate becomes testable.
+**Fixed in v3.1.1.** With no PopcornFS volume on NVMe, a Limine module whose
+path ends in `.pfs` or `rootfs.img` is copied into owned frames and mounted
+as the root, writable and volatile. The kernel logs `popcornfs   mounted module
+/boot/rootfs.img in RAM (volatile, N MiB)` and `writes stay in RAM, the module
+is never written`. An NVMe volume still wins, and a drive without PopcornFS is
+still never written.
 
-**Interim.** Phase 1 is gated on `cargo xtask qemu --smoke` (Intel VT-d and
-AMD-Vi). There the root volume is a scratch copy of `rootfs.img` on emulated
-NVMe.
+**Sovereign side (done).**
+- `cargo xtask usb-image` ships `rootfs.img` as `/boot/rootfs.img` on the ESP.
+  `boot/limine.conf` has `module_path: boot():/boot/rootfs.img`, and xtask
+  refuses to build an image whose config lacks it.
+- The QEMU smoke test boots the stick with no NVMe at all (Intel VT-d) and with
+  a decoy non-PopcornFS NVMe drive (AMD-Vi). It checks:
+  - the RAM-root log lines;
+  - that `/tmp` is writable;
+  - that the decoy drive is byte-identical after the run.
+- The bare-metal exit gate is testable.
 
 ---
 
 ## PUI-2: Ctrl+letter never reaches the terminal as a control character
 
-**Priority:** P1.
+**Priority:** P1. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#2).
 
 **Observed (v3.1.0).**
 - `popcorn_usb::hid::ascii` (`popcorn-usb/src/hid.rs:62`) looks only at
@@ -106,22 +117,28 @@ decoding tests.
 - `^C` is echoed;
 - Ctrl+D at an empty canonical line gives end-of-file.
 
-**Sovereign workaround (remove once fixed).**
-`crates/sovereign-sh/src/interrupt.rs` (using `sovereign_sdk::evdev::InterruptKeys`)
-works around this in the shell:
-1. While a foreground program runs, it watches `/dev/input/event0`.
-2. On Ctrl+C it sends the program `SIGINT` with `kill(2)`.
-3. It then flushes the stray `c` from the terminal (`TCFLSH`).
+**Fixed in v3.1.1.**
+- `hid::typed` maps Ctrl+letter to its control character (`0x01..0x1a`), and
+  Ctrl+`[`/`\`/`]` and Esc to `0x1b`/`0x1c`/`0x1d`/`0x1b`.
+- The line discipline echoes control characters as `^X` (`ECHOCTL`).
 
-Ctrl+C at the prompt and Ctrl+D remain unavailable until this is fixed.
+**Sovereign side (done).**
+- The evdev workaround is removed: `crates/sovereign-sh/src/interrupt.rs`,
+  `sovereign_sdk::evdev::InterruptKeys` and `sovereign_sdk::process::interrupt`.
+  `^C`, `^D` and `^U` are the kernel line discipline's.
+- The shell still hands the terminal to each foreground child (`TIOCSPGRP`).
+- The smoke test presses Ctrl+U, Ctrl+C and Ctrl+D on the USB keyboard:
+  - Ctrl+U: the erased line does not run;
+  - Ctrl+C: `^C` is echoed and the child ends with status 130;
+  - Ctrl+D: the shell exits 0 and init restarts it.
 
 ---
 
 ## PUI-3: USB devices behind hubs are not enumerated
 
-**Priority:** P1.
+**Priority:** P1. **Status: open, deferred past v3.1.1** (Zero19-85/Popcorn#3).
 
-**Observed (v3.1.0).** `usb::init` enumerates root ports only. Devices
+**Observed (v3.1.0, unchanged in v3.1.1).** `usb::init` enumerates root ports only. Devices
 behind hubs are not enumerated (hubs are only listed). See CLAUDE.md §3 and
 `popcorn-usb`.
 
@@ -133,15 +150,15 @@ has no keyboard.
 port status changes, and address the devices behind it with route strings.
 HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 
-**Interim.**
-- Documentation tells users to plug the keyboard into a rear-panel root port.
+**Interim (still in force).**
+- Documentation and `cargo xtask usb-image` tell users to plug the keyboard into a rear-panel root port.
 - `sovereign-init` prints a hint when the console keeps reading end-of-file.
 
 ---
 
 ## PUI-4: Version strings still say v3.0
 
-**Priority:** P3.
+**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#4).
 
 **Observed.** The v3.1.0 tag still reports v3.0 in several places:
 - boot banner `Popcorn v3.0 Framekernel: Ring 0 Online` and `BOOT_COMPLETE`
@@ -153,14 +170,23 @@ HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 **Proposed change.** Bump them together (the kernel and xtask constants are
 matched verbatim), or make the banner phase/version-neutral.
 
-**Sovereign side.** `xtask/src/qemu.rs` `BANNER` matches the v3.0 string.
-Update it with the next pin bump.
+**Fixed in v3.1.1.**
+- The banner is version-free: `Popcorn Framekernel: Ring 0 Online` and
+  `Popcorn Framekernel: Boot complete`.
+- The release is printed on its own line, `popcorn     v3.1.1 (<commit>)`. The
+  commit comes from `POPCORN_COMMIT` at build time.
+
+**Sovereign side (done).**
+- `xtask/src/kernel.rs` sets `POPCORN_COMMIT` to the pinned commit.
+- `xtask/src/qemu.rs` matches the version-free `BANNER`.
+- It also requires `popcorn     v3.1.1 (e94f209a3581)`, built from the guardrail
+  pin, so a pin bump updates the expectation.
 
 ---
 
 ## PUI-5: `TIOCGWINSZ` always reports 80x25
 
-**Priority:** P3.
+**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#5).
 
 **Observed.** The console terminal's `TIOCGWINSZ`
 (`popcorn-linux-abi/src/input.rs`) always returns 25 rows x 80 columns,
@@ -171,6 +197,11 @@ larger grid).
 columns (they are already computed for the inventory screen). Fall back to
 80x25 for serial-only boots.
 
-**Sovereign side.** `sovereign-sh`'s `ls` lays out columns with
-`sovereign_sdk::console::size()`, which then uses the right width
-automatically.
+**Fixed in v3.1.1.** `TIOCGWINSZ` reports the framebuffer console's grid, as
+the `console CxR cells` boot line shows it (80x25 on a serial-only boot).
+
+**Sovereign side (done).**
+- `sovereign-sh`'s `ls` lays out columns with `sovereign_sdk::console::size()`.
+- The new `stty size` builtin prints `ROWS COLUMNS`.
+- The smoke test checks that `stty size` matches the boot line's grid. A
+  2560x1440 desktop should show `90 320`.
