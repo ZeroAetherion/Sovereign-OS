@@ -1,0 +1,16 @@
+# Rust / Cargo build output (workspace root and any nested crate)
+target/
+**/target/
+
+# Generated boot / disk image artifacts
+*.img
+*.iso
+
+# Editor swap & backup files
+*.swp
+*.swo
+*.swn
+*~
+\#*\#
+.\#*
+.DS_Store

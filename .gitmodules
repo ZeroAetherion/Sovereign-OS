@@ -1,0 +1,3 @@
+[submodule "kernel/popcorn"]
+	path = kernel/popcorn
+	url = https://github.com/Zero19-85/Popcorn.git
