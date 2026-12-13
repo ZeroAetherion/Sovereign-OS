@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sovereign_compositor::desktop::{Desktop, MenuItem};
+use sovereign_compositor::desktop::{Desktop, Half, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
 use sovereign_compositor::server::{Pixels, Server};
 use sovereign_gfx::{Image, Rect};
@@ -585,13 +585,33 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         "Terminal from the Apps menu",
     )?;
     let pid = terminal_shell_pid(&s.log.since(from)).ok_or("unreadable terminal start line")?;
+    // A cascaded window opens wholly above the bar, close button included.
+    let area = ds.d().work_area();
+    if t.frame.intersect(&area) != t.frame {
+        return Err(format!("the second terminal {:?} is not inside the work area {area:?}", t.frame));
+    }
     println!("xtask: smoke  terminal: /bin/sh -c 'sleep 600'");
     ds.type_text(s, "/bin/sh -c 'sleep 600'\n")?;
     std::thread::sleep(Duration::from_millis(1500));
+
+    // Super+Left snaps it to the left half (no Apps menu: Super was not alone).
     let from = s.log.len();
-    // Alt+F4 (it is focused; a cascaded window's close button may be off
-    // the screen): the terminal gets the same `Closed` as from its button.
-    ds.chord(s, &["alt", "f4"], &[keys::LEFTALT, keys::F4])?;
+    ds.chord(s, &["meta_l", "left"], &[keys::LEFTMETA, keys::LEFT])?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    if t.snapped != Some(Half::Left) || ds.d().menu_open() {
+        return Err("Super+Left did not snap the terminal in the model".into());
+    }
+    s.wait_for(
+        from,
+        &[line_of(&format!("snapped 'Terminal' left at {},{}", t.frame.x, t.frame.y))],
+        STEP,
+        "Super+Left",
+    )?;
+    ds.expect_screen(s, "terminal-snapped")?;
+
+    // Its close button: the terminal ends the program's whole session.
+    let from = s.log.len();
+    ds.click_on(s, t.close)?;
     let ended = format!("sovereign-terminal: window closed: ended session {pid} (");
     s.wait_for(from, &[text(&ended), line_of("closed 'Terminal'")], STEP, "close the terminal")?;
     let log = s.log.since(from);

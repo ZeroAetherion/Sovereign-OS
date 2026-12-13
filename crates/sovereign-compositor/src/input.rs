@@ -31,6 +31,10 @@ pub mod keys {
     pub const RIGHTCTRL: u16 = 97;
     /// Right Alt (AltGr).
     pub const RIGHTALT: u16 = 100;
+    /// Left arrow.
+    pub const LEFT: u16 = 105;
+    /// Right arrow.
+    pub const RIGHT: u16 = 106;
     /// Left Super.
     pub const LEFTMETA: u16 = 125;
     /// Right Super.
@@ -260,7 +264,7 @@ impl Keyboard {
             return None;
         }
         let p = self.press(code);
-        let repeats = p.ch.is_some() || matches!(code, keys::BACKSPACE | 103 | 105 | 106 | 108 | 111);
+        let repeats = p.ch.is_some() || matches!(code, keys::BACKSPACE | 103 | keys::LEFT | keys::RIGHT | 108 | 111);
         self.repeat = repeats.then_some((code, now + REPEAT_DELAY_MS));
         Some(p)
     }

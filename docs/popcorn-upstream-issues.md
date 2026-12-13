@@ -11,7 +11,9 @@ PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
 desktop) and were requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
 Phase 2 milestone 2 smoke test and was requested for **v3.1.2** too. v3.1.2
-fixed all four (PUI-6 to PUI-9); PUI-3 stays open.
+fixed all four (PUI-6 to PUI-9); PUI-3 stays open. PUI-10 was found on
+v3.1.2 by Phase 2 milestone 4 (the terminal ending a shell's session); it
+has a Sovereign-side workaround and is requested for a later release.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -31,6 +33,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#8 |
 | [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
 | [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
+| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Open (worked around)** | Zero19-85/Popcorn#12 |
 
 ---
 
@@ -429,3 +432,58 @@ test of the sink with the flag flipped mid-drain covers it.
 the compositor draws its first frame once and repaints only damage. The
 smoke test's pixel-for-pixel screenshots, starting with the first desktop
 frame, find any console pixel over the desktop.
+
+---
+
+## PUI-10: Process groups are single processes: `kill(-pgid)` returns `EPERM`
+
+**Priority:** P2 (Sovereign works around it). **Status: open** (Zero19-85/Popcorn#12).
+
+**Observed (v3.1.2, `d0576be`).** The Linux personality has sessions but
+no process groups beyond the process itself:
+- `kill(pid, sig)` with `pid <= 0` fails with `EPERM`
+  (`crates/popcorn-linux-abi/src/syscalls.rs:634`): `kill(-pgid)` (a
+  group), `kill(0)` (the caller's group) and `kill(-1)` (everything
+  permitted) all fail, so does `killpg`.
+- `getpgrp()` is the caller's pid, and so is `getpgid(pid)` for *any*
+  `pid` (`syscalls.rs:577`): `getpgid(child)` answers for the caller, where
+  Linux answers with the child's group (or `ESRCH`).
+- `setpgid` succeeds and does nothing (`syscalls.rs:580`); a child never
+  inherits its parent's group, and `setsid` does not make one.
+- `/proc/<pid>/stat` field 5 (`pgrp`) is the pid (`procfs.rs:178`), while
+  field 6 (`session`) is right.
+- The line discipline's `^C` ends only the foreground *process*
+  (`tty.rs:296`); children it started keep running.
+
+Seen in Sovereign Phase 2 milestone 4: `sovereign-terminal` starts
+`sovereign-sh` as a session leader on a pty (`setsid` + `TIOCSCTTY`). Closing
+the window must end everything the shell started, and Popcorn sends no
+`SIGHUP` when the master closes (PUI-6). On Linux that is one
+`kill(-sid, SIGTERM)`, because the leader's group is the session's first
+group and its children inherit it. On Popcorn it fails with `EPERM`.
+
+**Proposed change.** Real process groups:
+- each process has a `pgid`, inherited at `fork`/`clone`, set by
+  `setpgid` (same-session rules) and by `setsid` (= the new sid);
+- `getpgrp`, `getpgid(pid)` and `/proc/<pid>/stat` field 5 report it;
+- `kill(0, sig)`, `kill(-pgid, sig)` and `killpg` signal every live member
+  of the group (`ESRCH` when it has none, `EPERM` only for a permission
+  failure); `kill(-1, sig)` everything but init and the caller;
+- the tty foreground group (`TIOCSPGRP`, `tpgid`) and `^C`/`^\` signal
+  the whole group.
+
+**How to accept.** A host test: a session leader forks two children and a
+grandchild; `getpgid(child) == leader`; `kill(-leader, SIGTERM)` ends all
+four, then fails with `ESRCH`; `kill(0, 0)` from a member succeeds;
+`setpgid(child, child)` moves only that child; `^C` on a pty whose
+foreground group is a parent and its child ends both.
+
+**Sovereign side (worked around, Phase 2 milestone 4).**
+`sovereign_sdk::pty::Child::terminate` signals the session's group first
+(`kill_process_group`; `Ok` counts, `ESRCH` means already gone, any other
+error such as Popcorn's `EPERM` falls through), then sweeps `/proc` for every
+live process whose `session` (field 6) is the child's and signals each one:
+`SIGTERM`, a grace period, then `SIGKILL`. The smoke test checks that
+closing a terminal ends a `sh -c 'sleep 600'` and its `sleep`, and that
+`ps` shows nothing of the desktop afterwards. Once groups are real the
+sweep stays as a fallback; nothing has to change.

@@ -11,6 +11,14 @@
 //! client's entries above the session items), the cursor and the session
 //! hand-off stay here: no client can draw over them or request a hand-off.
 //!
+//! New windows open fully inside the work area (the screen above the
+//! bar), so their title bar and close button can always be reached.
+//! Super+Left / Super+Right, or dropping a dragged window with the pointer
+//! on the left / right screen edge, snaps it to that half of the work area
+//! (moved, not resized: a client chooses its window size); the opposite
+//! shortcut puts it back. Super alone, pressed and released, opens the
+//! Apps menu.
+//!
 //! Pointer events go to the window whose content is under the pointer
 //! (motion coalesced, `Leave` when it moves off); a button pressed there
 //! holds the pointer for that window until every button is up. A press
@@ -62,6 +70,24 @@ const SESSIONS: [(Handoff, &str); 3] = [
     (Handoff::Power(PowerAction::PowerOff), "Power off"),
 ];
 
+/// A half of the work area a window snaps to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Half {
+    /// The left half.
+    Left,
+    /// The right half.
+    Right,
+}
+
+impl Half {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
 /// Where a window is, for tests and the smoke test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowInfo {
@@ -79,6 +105,8 @@ pub struct WindowInfo {
     pub focused: bool,
     /// Hidden to the bar.
     pub minimized: bool,
+    /// The half it is snapped to.
+    pub snapped: Option<Half>,
 }
 
 struct Window {
@@ -90,6 +118,8 @@ struct Window {
     frame: Rect,
     content: Image,
     minimized: bool,
+    /// Snapped to a half, with the frame to restore.
+    snap: Option<(Half, Rect)>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +127,8 @@ struct Drag {
     id: u32,
     dx: i32,
     dy: i32,
+    /// The frame before the drag (restored after a drop-to-edge snap).
+    from: Rect,
 }
 
 /// What is under a point.
@@ -134,6 +166,11 @@ pub struct Desktop {
     buttons: u8,
     /// The bar's CPU/RAM text.
     tray: String,
+    /// Super is down and nothing else was pressed since: its release
+    /// toggles the Apps menu.
+    super_tap: bool,
+    /// A key the desktop took as a shortcut: its release is not sent.
+    swallowed: Option<u16>,
     /// Open menu, with the hovered entry.
     menu: Option<Option<usize>>,
     /// Apps menu entries per client.
@@ -178,6 +215,8 @@ impl Desktop {
             grab: None,
             buttons: 0,
             tray: String::new(),
+            super_tap: false,
+            swallowed: None,
             menu: None,
             launchers: BTreeMap::new(),
             clock: String::new(),
@@ -285,6 +324,12 @@ impl Desktop {
         let k = self.clock_rect();
         let w = TRAY_CHARS * self.m.fw;
         Rect::new(k.x - 2 * self.m.pad - w, k.y, w, k.h)
+    }
+
+    /// The work area: the screen above the bar, where windows open and
+    /// snap.
+    pub const fn work_area(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.bar().y)
     }
 
     /// The largest window content a client may ask for.
@@ -404,25 +449,95 @@ impl Desktop {
         Rect::new(x, y, f.w, f.h)
     }
 
-    /// Where a new window with a `w` x `h` frame goes: the first one
-    /// centred (a third of the way down), later ones beside the oldest
-    /// visible window when the screen has room, else cascaded over it.
+    /// `f` moved (never resized) to lie wholly inside the work area; a
+    /// frame larger than it keeps its top-left corner in it. (Clients
+    /// cannot ask for more than [`Desktop::max_content`], which fits.)
+    fn fit_frame(&self, f: Rect) -> Rect {
+        let a = self.work_area();
+        let x = f.x.min(a.right() - f.w).max(a.x);
+        let y = f.y.min(a.bottom() - f.h).max(a.y);
+        Rect::new(x, y, f.w, f.h)
+    }
+
+    /// Where a new window with a `w` x `h` frame goes, always wholly in the
+    /// work area: the first one centred (a third of the way down), later
+    /// ones beside the oldest visible window when the screen has room, else
+    /// cascaded over it, and a cascade that would leave the work area
+    /// starts again from its top-left corner.
     fn place(&self, w: i32, h: i32) -> Rect {
         let (m, t) = (&self.m, self.m.title_h);
+        let a = self.work_area();
+        let fits = |x: i32, y: i32| x >= a.x && y >= a.y && x + w <= a.right() && y + h <= a.bottom();
         let anchor = self.order.iter().filter_map(|&id| self.find(id)).find(|w| !w.minimized);
         let (x, y) = match anchor {
-            None => ((self.width - w) / 2, ((self.bar().y - h) / 3).max(m.pad)),
-            Some(a) => {
+            None => ((self.width - w) / 2, ((a.bottom() - h) / 3).max(m.pad)),
+            Some(f) => {
+                let f = f.frame;
                 let k = self.order.len() as i32 - 1;
-                let beside = a.frame.right() + 2 * m.pad + k * t;
-                if beside + w <= self.width - m.pad {
-                    (beside, a.frame.y + 2 * t + k * t)
+                let beside = (f.right() + 2 * m.pad + k * t, f.y + 2 * t + k * t);
+                let cascade = (f.x + 4 * t + 2 * k * t, f.y + 2 * t + 2 * k * t);
+                if beside.0 + w <= self.width - m.pad && fits(beside.0, beside.1) {
+                    beside
+                } else if fits(cascade.0, cascade.1) {
+                    cascade
                 } else {
-                    (a.frame.x + 4 * t + 2 * k * t, a.frame.y + 2 * t + 2 * k * t)
+                    (a.x + m.pad + k * t, a.y + m.pad + k * t)
                 }
             }
         };
-        self.clamp_frame(Rect::new(x, y, w, h))
+        self.fit_frame(Rect::new(x, y, w, h))
+    }
+
+    /// Where frame `f` goes snapped to `half`: at the top of the work area,
+    /// against that half's screen edge (a frame wider than the half reaches
+    /// over the middle; it is never resized).
+    fn snapped_frame(&self, half: Half, f: Rect) -> Rect {
+        let a = self.work_area();
+        let x = match half {
+            Half::Left => a.x,
+            Half::Right => a.right() - f.w,
+        };
+        self.fit_frame(Rect::new(x, a.y, f.w, f.h))
+    }
+
+    /// Move window `i` to `to`, damaging both places.
+    fn move_window(&mut self, i: usize, to: Rect) {
+        let f = self.windows[i].frame;
+        if to != f {
+            self.damage.add(self.outer(f));
+            self.damage.add(self.outer(to));
+            self.windows[i].frame = to;
+        }
+    }
+
+    /// Super+Left / Super+Right on window `id`: snap it to that half, or,
+    /// snapped to the other half, put it back where it was.
+    fn snap_key(&mut self, id: u32, half: Half) {
+        let Some(i) = self.index(id) else { return };
+        let w = &self.windows[i];
+        match w.snap {
+            Some((h, _)) if h == half => {}
+            Some((_, back)) => {
+                let to = self.fit_frame(back);
+                self.windows[i].snap = None;
+                self.move_window(i, to);
+                let w = &self.windows[i];
+                self.log.push(format!("restored '{}' to {},{}", w.title, w.frame.x, w.frame.y));
+            }
+            None => {
+                let from = w.frame;
+                self.snap(i, half, from);
+            }
+        }
+    }
+
+    /// Snap window `i` to `half`, to go back to `back` later.
+    fn snap(&mut self, i: usize, half: Half, back: Rect) {
+        let to = self.snapped_frame(half, self.windows[i].frame);
+        self.windows[i].snap = Some((half, back));
+        self.move_window(i, to);
+        let w = &self.windows[i];
+        self.log.push(format!("snapped '{}' {} at {},{}", w.title, half.name(), w.frame.x, w.frame.y));
     }
 
     fn info(&self, w: &Window) -> WindowInfo {
@@ -434,6 +549,7 @@ impl Desktop {
             content: self.content_rect(w.frame),
             focused: self.top_id() == Some(w.id),
             minimized: w.minimized,
+            snapped: w.snap.map(|(h, _)| h),
         }
     }
 
@@ -470,7 +586,7 @@ impl Desktop {
         let b = self.m.border;
         let frame = Rect::new(0, 0, width as i32 + 2 * b, height as i32 + self.m.title_h + 2 * b);
         let content = Image::new(width, height, theme::WINDOW_BG);
-        self.pending.push(Window { id, owner, cid, title: title.into(), frame, content, minimized: false });
+        self.pending.push(Window { id, owner, cid, title: title.into(), frame, content, minimized: false, snap: None });
         id
     }
 
@@ -725,11 +841,18 @@ impl Desktop {
             }
             Input::Key { code, pressed } => {
                 let m = self.keyboard.mods();
-                if pressed && matches!(code, keys::LEFTMETA | keys::RIGHTMETA) && !(m.ctrl || m.alt || m.shift) {
+                let is_super = matches!(code, keys::LEFTMETA | keys::RIGHTMETA);
+                if pressed {
+                    // Super alone (released with nothing pressed meanwhile)
+                    // toggles the menu; Super+key is a shortcut instead.
+                    self.super_tap = is_super && !(m.ctrl || m.alt || m.shift);
+                } else if is_super && std::mem::take(&mut self.super_tap) {
                     self.set_menu(self.menu.is_none());
                 }
                 if let Some(p) = self.keyboard.key(code, pressed, now) {
                     self.key(p, KeyState::Pressed);
+                } else if !pressed && self.swallowed == Some(code) {
+                    self.swallowed = None;
                 } else if !pressed && !is_modifier(code) {
                     let mods = wire_mods(self.keyboard.mods());
                     if let Some(id) = self.top_id() {
@@ -803,6 +926,7 @@ impl Desktop {
         };
         let bit = wire.bit();
         if pressed {
+            self.super_tap = false;
             if self.buttons & bit != 0 {
                 return;
             }
@@ -871,11 +995,7 @@ impl Desktop {
         {
             let f = self.windows[i].frame;
             let to = self.clamp_frame(Rect::new(x - d.dx, y - d.dy, f.w, f.h));
-            if to != f {
-                self.damage.add(self.outer(f));
-                self.damage.add(self.outer(to));
-                self.windows[i].frame = to;
-            }
+            self.move_window(i, to);
         }
         if let Some(hover) = self.menu {
             let now = self.menu_entry_at(x, y);
@@ -939,7 +1059,10 @@ impl Desktop {
             Hit::Title(id) => {
                 self.raise(id);
                 if let Some(w) = self.find(id) {
-                    self.drag = Some(Drag { id, dx: x - w.frame.x, dy: y - w.frame.y });
+                    // A snapped window dragged away goes back to its own
+                    // place only by another snap and restore.
+                    let from = w.snap.map_or(w.frame, |(_, back)| back);
+                    self.drag = Some(Drag { id, dx: x - w.frame.x, dy: y - w.frame.y, from });
                 }
             }
             Hit::Content(id) => self.raise(id),
@@ -947,12 +1070,28 @@ impl Desktop {
         }
     }
 
+    /// The left button went up: a drag ends, snapped to a half when the
+    /// pointer is on the left or right screen edge.
     fn release(&mut self) {
-        if let Some(d) = self.drag.take()
-            && let Some(w) = self.find(d.id)
-        {
-            self.log.push(format!("moved '{}' to {},{}", w.title, w.frame.x, w.frame.y));
+        let Some(d) = self.drag.take() else { return };
+        let Some(i) = self.index(d.id) else { return };
+        let edge = match self.pointer.x {
+            0 => Some(Half::Left),
+            x if x == self.width - 1 => Some(Half::Right),
+            _ => None,
+        };
+        if let Some(half) = edge {
+            self.snap(i, half, d.from);
+            return;
         }
+        // Still where its snap put it, it stays snapped.
+        if let Some((half, _)) = self.windows[i].snap
+            && self.windows[i].frame != self.snapped_frame(half, self.windows[i].frame)
+        {
+            self.windows[i].snap = None;
+        }
+        let w = &self.windows[i];
+        self.log.push(format!("moved '{}' to {},{}", w.title, w.frame.x, w.frame.y));
     }
 
     fn key(&mut self, p: KeyPress, state: KeyState) {
@@ -962,13 +1101,27 @@ impl Desktop {
             return;
         }
         if m.alt && p.code == keys::F4 {
-            if let Some(id) = self.top_id() {
+            self.swallowed = Some(p.code);
+            if state == KeyState::Pressed
+                && let Some(id) = self.top_id()
+            {
                 self.close(id, true);
             }
             return;
         }
         if m.alt && p.code == keys::TAB {
+            self.swallowed = Some(p.code);
             self.cycle();
+            return;
+        }
+        if m.meta && !(m.ctrl || m.alt) && matches!(p.code, keys::LEFT | keys::RIGHT) {
+            self.swallowed = Some(p.code);
+            let half = if p.code == keys::LEFT { Half::Left } else { Half::Right };
+            if state == KeyState::Pressed
+                && let Some(id) = self.top_id()
+            {
+                self.snap_key(id, half);
+            }
             return;
         }
         if p.code == keys::ESC && self.menu.is_some() {
@@ -1190,11 +1343,10 @@ mod tests {
             open(&mut d, 2, "Notes", 42 * fw, 12 * fh, 0xffff_ffff);
             let (mw, mh) = d.max_content();
             open(&mut d, 3, "Huge", mw, mh, 0xffff_ffff);
-            let screen = Rect::new(0, 0, w as i32, h as i32);
+            let area = d.work_area();
             for title in ["Welcome", "Notes", "Huge"] {
                 let f = d.window_titled(title).expect("open").frame;
-                assert!(f.y >= 0 && f.y + d.metrics().title_h < d.bar().y, "{w}x{h} {title} {f:?}");
-                assert!(!f.intersect(&screen).is_empty());
+                assert_eq!(f.intersect(&area), f, "{w}x{h} {title} {f:?} inside the work area");
             }
             launcher(&mut d);
             assert!(d.menu_rect().y >= 0, "{w}x{h} menu fits");
@@ -1214,6 +1366,143 @@ mod tests {
         notes(&mut d);
         let (a, b) = (d.window_titled("Welcome").expect("open"), d.window_titled("Notes").expect("open"));
         assert!(b.frame.x > a.frame.x && b.frame.y > a.frame.y && b.frame.x < a.frame.right());
+    }
+
+    /// Every window a client can open lands wholly in the work area, its
+    /// close button clickable, however many cascade (the smoke test's
+    /// second terminal used to open with its close button off the screen).
+    #[test]
+    fn cascaded_windows_stay_in_the_work_area() {
+        for (sw, sh) in [(640, 480), (800, 600), (1024, 768), (1280, 800), (1920, 1080), (2560, 1440)] {
+            let mut d = Desktop::new(sw, sh);
+            let (fw, fh) = (d.metrics().fw as u32, d.metrics().fh as u32);
+            let (mw, mh) = d.max_content();
+            // Welcome, Monitor- and Terminal-sized windows, then more
+            // terminals than the screen has room for side by side.
+            let sizes = [(46 * fw, 14 * fh), (76 * fw, 30 * fh), (80 * fw, 24 * fh)];
+            for cid in 1..=16 {
+                let (w, h) = sizes[(cid as usize - 1).min(2)];
+                open(&mut d, cid, &format!("W{cid}"), w.min(mw), h.min(mh), 0xffff_ffff);
+            }
+            let area = d.work_area();
+            for cid in 1..=16 {
+                let i = d.window_titled(&format!("W{cid}")).expect("open");
+                assert_eq!(i.frame.intersect(&area), i.frame, "{sw}x{sh} W{cid} {:?}", i.frame);
+                let c = i.close;
+                assert!(area.contains(c.x, c.y) && area.contains(c.right() - 1, c.bottom() - 1), "{sw}x{sh} W{cid}");
+                // and nothing covers its close button once it is on top.
+                d.activate(i.id);
+                assert_eq!(d.hit(c.x + c.w / 2, c.y + c.h / 2), Hit::Close(i.id), "{sw}x{sh} W{cid}");
+            }
+            // Closing the top one by its button works (`point` moves 1:1
+            // only up to 1080 lines).
+            if sh <= 1080 {
+                let top = d.window_titled("W16").expect("open");
+                click(&mut d, top.close);
+                assert!(d.window_titled("W16").is_none(), "{sw}x{sh}");
+            }
+        }
+        // The fit itself: moved, never resized.
+        let d = Desktop::new(1280, 800);
+        let a = d.work_area();
+        assert_eq!(a, Rect::new(0, 0, 1280, d.bar().y));
+        assert_eq!(d.fit_frame(Rect::new(1200, 700, 300, 200)), Rect::new(980, a.bottom() - 200, 300, 200));
+        assert_eq!(d.fit_frame(Rect::new(-50, -9, 300, 200)), Rect::new(0, 0, 300, 200));
+        assert_eq!(d.fit_frame(Rect::new(10, 20, 300, 200)), Rect::new(10, 20, 300, 200));
+        assert_eq!(d.fit_frame(Rect::new(40, 20, 2000, 200)), Rect::new(0, 20, 2000, 200));
+    }
+
+    #[test]
+    fn super_arrows_snap_to_halves_and_back() {
+        let mut d = Desktop::new(1280, 800);
+        let a = d.work_area();
+        welcome(&mut d);
+        let id = notes(&mut d);
+        let n = d.window_titled("Notes").expect("open");
+        d.take_events();
+        d.take_log();
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        assert!(!d.menu_open(), "Super+Left is no menu tap");
+        let l = d.window_titled("Notes").expect("open");
+        assert_eq!(l.snapped, Some(Half::Left));
+        assert_eq!(l.frame, Rect::new(0, 0, n.frame.w, n.frame.h), "top-left of the work area");
+        assert!(l.frame.right() <= a.w / 2, "within the left half");
+        assert_eq!(d.take_log(), ["snapped 'Notes' left at 0,0"]);
+        assert!(d.take_events().is_empty(), "the client sees neither the press nor the release");
+        // Again: nothing more.
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        assert_eq!(d.window_titled("Notes").expect("open").frame, l.frame);
+        // The other way from a snap: back where it was.
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let back = d.window_titled("Notes").expect("open");
+        assert_eq!((back.frame, back.snapped), (n.frame, None));
+        // And again: the right half, against the right edge.
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let r = d.window_titled("Notes").expect("open");
+        assert_eq!(r.frame, Rect::new(a.right() - n.frame.w, 0, n.frame.w, n.frame.h));
+        assert!(r.frame.x >= a.w / 2, "within the right half");
+        assert_eq!(r.snapped, Some(Half::Right));
+        // Two windows tile side by side without overlapping.
+        chord(&mut d, &[keys::LEFTALT, keys::TAB]);
+        chord(&mut d, &[keys::RIGHTMETA, keys::LEFT]);
+        let w = d.window_titled("Welcome").expect("open");
+        assert_eq!(w.snapped, Some(Half::Left));
+        assert!(w.frame.intersect(&r.frame).is_empty());
+        assert!(w.frame.y == 0 && r.frame.y == 0);
+        // Damage covers the old and new places.
+        let _ = d.take_damage();
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let dmg = d.take_damage();
+        assert!(dmg.iter().any(|r| r.contains(w.frame.x, w.frame.y)));
+        // Wider than a half: against its edge, reaching over the middle,
+        // still wholly on the screen.
+        let wide = open(&mut d, 9, "Wide", 900, 300, 0xffff_ffff);
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let f = d.window(wide).expect("open").frame;
+        assert_eq!((f.x, f.right(), f.y), (a.right() - f.w, 1280, 0));
+        let _ = id;
+    }
+
+    #[test]
+    fn dropping_on_a_screen_edge_snaps() {
+        let mut d = Desktop::new(1280, 800);
+        welcome(&mut d);
+        let w = d.window_titled("Welcome").expect("open");
+        d.take_log();
+        // Drag by the title bar until the pointer hits the left edge.
+        point(&mut d, w.title.x + 40, w.title.y + 5);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: -5000, dy: 0 }, 0);
+        assert_eq!(d.pointer().0, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let l = d.window_titled("Welcome").expect("open");
+        assert_eq!((l.frame.x, l.frame.y, l.snapped), (0, 0, Some(Half::Left)));
+        assert_eq!(d.take_log(), ["snapped 'Welcome' left at 0,0"]);
+        // From there to the right edge: the right half.
+        point(&mut d, l.title.x + 40, l.title.y + 5);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: 5000, dy: 100 }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let r = d.window_titled("Welcome").expect("open");
+        assert_eq!((r.frame.right(), r.frame.y, r.snapped), (1280, 0, Some(Half::Right)));
+        // Super+Left from there restores where it was before the first drag.
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        let back = d.window_titled("Welcome").expect("open");
+        assert_eq!((back.frame, back.snapped), (w.frame, None));
+        // A drag that ends off the edges is a plain move and unsnaps.
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        let s = d.window_titled("Welcome").expect("open");
+        point(&mut d, s.title.x + 40, s.title.y + 5);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: 200, dy: 100 }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let m = d.window_titled("Welcome").expect("open");
+        assert_eq!((m.frame, m.snapped), (s.frame.offset(200, 100), None));
+        // A click on a snapped window's title bar keeps it snapped.
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let s = d.window_titled("Welcome").expect("open");
+        click(&mut d, Rect::new(s.title.x + 40, s.title.y + 5, 1, 1));
+        assert_eq!(d.window_titled("Welcome").expect("open").snapped, Some(Half::Right));
     }
 
     #[test]
@@ -1287,7 +1576,15 @@ mod tests {
         let mut d = Desktop::new(1280, 800);
         welcome(&mut d);
         d.handle(Input::Key { code: keys::LEFTMETA, pressed: true }, 0);
-        assert!(d.menu_open(), "Super opens the menu");
+        assert!(!d.menu_open(), "not yet: Super may start a shortcut");
+        d.handle(Input::Key { code: keys::LEFTMETA, pressed: false }, 0);
+        assert!(d.menu_open(), "Super alone opens the menu");
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert!(!d.menu_open(), "and closes it");
+        chord(&mut d, &[keys::LEFTSHIFT, keys::LEFTMETA]);
+        assert!(!d.menu_open(), "Shift+Super is not Super alone");
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert!(d.menu_open());
         chord(&mut d, &[keys::ESC]);
         assert!(!d.menu_open(), "Esc closes it");
         notes(&mut d);
