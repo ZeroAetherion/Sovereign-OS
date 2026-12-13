@@ -1,0 +1,20 @@
+[package]
+name = "sovereign-compositor"
+description = "The Sovereign OS desktop: display backends, input, window manager, bottom bar and software cursor"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sovereign-compositor"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-gfx.workspace = true
+
+[lints]
+workspace = true

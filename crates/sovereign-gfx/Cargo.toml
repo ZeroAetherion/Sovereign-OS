@@ -1,0 +1,14 @@
+[package]
+name = "sovereign-gfx"
+description = "Software 2D drawing for Sovereign OS: clipped canvases, alpha blending, damage tracking and the baked Spleen bitmap fonts"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+# The code is MIT OR Apache-2.0; the baked Spleen glyphs (src/font/spleen_*)
+# are BSD-2-Clause (LICENSE-SPLEEN).
+license = "(MIT OR Apache-2.0) AND BSD-2-Clause"
+publish.workspace = true
+
+[lints]
+workspace = true

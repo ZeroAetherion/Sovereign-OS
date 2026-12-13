@@ -25,6 +25,27 @@ use std::os::unix::fs::OpenOptionsExt;
 pub const KEYBOARD: &str = "/dev/input/event0";
 /// `/dev/input/event1`: the mouse.
 pub const MOUSE: &str = "/dev/input/event1";
+/// Where evdev nodes live.
+pub const INPUT_DIR: &str = "/dev/input";
+
+/// The `/dev/input/event*` nodes present, in numeric order (the fixed
+/// [`KEYBOARD`] and [`MOUSE`] if the directory cannot be listed).
+pub fn devices() -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(INPUT_DIR) else {
+        return vec![KEYBOARD.into(), MOUSE.into()];
+    };
+    let mut found: Vec<(u32, String)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let n = name.strip_prefix("event")?.parse().ok()?;
+            Some((n, format!("{INPUT_DIR}/{name}")))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
 /// `sizeof(struct input_event)` on x86-64.
 pub const EVENT_SIZE: usize = 24;
 
@@ -56,7 +77,7 @@ pub const BTN_RIGHT: u16 = 0x111;
 pub const BTN_MIDDLE: u16 = 0x112;
 
 /// One `struct input_event`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InputEvent {
     /// Timestamp seconds.
     pub sec: i64,

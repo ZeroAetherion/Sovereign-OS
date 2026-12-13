@@ -7,6 +7,7 @@
 //! * `/sbin/init`          sovereign-init
 //! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
 //!   (PopcornFS deduplicates the extents)
+//! * `/bin/sovereign-compositor`  the desktop session
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`
@@ -102,6 +103,7 @@ pub fn make(img: &Path, bins: &Binaries) -> Result {
         ("/sbin/init".into(), init),
         ("/bin/sovereign-sh".into(), sh.clone()),
         ("/bin/sh".into(), sh),
+        ("/bin/sovereign-compositor".into(), read(&bins.compositor)?),
         ("/bin/drmtest".into(), read(&bins.drmtest)?),
     ];
     files.extend(static_files()?);

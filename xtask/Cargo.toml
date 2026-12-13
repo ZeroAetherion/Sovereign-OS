@@ -15,8 +15,13 @@ publish.workspace = true
 [dependencies]
 # Read-only path dependency into the pinned kernel submodule (v3.1.1).
 popcorn-fs = { path = "../kernel/popcorn/crates/popcorn-fs" }
-# What drmtest draws (colour bars, pointer square), to check screenshots.
+# What drmtest draws (colour bars, pointer square), and the compositor's
+# desktop model and renderer: the smoke test compares QMP screenshots with
+# reference frames drawn by the same code.
 sovereign-drmtest.workspace = true
+sovereign-compositor.workspace = true
+sovereign-gfx.workspace = true
+sovereign-sdk.workspace = true
 
 [lints]
 workspace = true

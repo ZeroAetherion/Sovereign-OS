@@ -15,8 +15,12 @@
 //!   untouched, and `--smoke` checks it is byte-identical afterwards;
 //! * serial = the kernel console (and user-space stdout/stderr).
 //!
-//! `--smoke` drives the shell over QMP, checks the serial log, and runs
-//! `drmtest` to check the display (QMP screenshots) and the mouse.
+//! `--smoke` boots to the desktop and drives it with the USB mouse and
+//! keyboard over QMP, checking screenshots against reference frames
+//! (`desktop`); switches to the console shell and drives it, including
+//! `drmtest`; returns to the desktop and powers off from its menu.
+
+mod desktop;
 
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -454,21 +458,31 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
 }
 
 fn smoke_steps(s: &mut Smoke) -> Result {
-    // Boot -> Popcorn -> RAM root -> sovereign-init (pid 1) -> sovereign-sh.
+    // Boot -> Popcorn -> RAM root -> sovereign-init (pid 1) -> the desktop.
     s.wait_for(
         0,
-        &[text(BANNER), text(RAM_ROOT), text("sovereign-init: Sovereign OS"), text(SH_READY), text("# ")],
+        &[
+            text(BANNER),
+            text(RAM_ROOT),
+            text("sovereign-init: Sovereign OS"),
+            text("sovereign-init: first session: desktop session"),
+            text(desktop::READY),
+        ],
         Duration::from_secs(180),
-        "boot to the shell",
+        "boot to the desktop",
     )?;
-    println!("xtask: smoke  shell ready");
+    desktop::first_session(s)?;
+    let console_from = s.log.len();
     // Typed on the USB keyboard; `$SMOKE` keeps the echoed input from matching.
     s.step("export SMOKE=passed; echo smoke-$SMOKE", &[line("smoke-passed")])?;
+    if s.log.since(console_from).contains("command not found") {
+        return Err("text typed on the desktop ran in the console shell".into());
+    }
     s.step("uname -sr", &[line("Linux 6.6.0-popcorn")])?;
     // TIOCGWINSZ is the framebuffer console's grid (PUI-5).
     let (cols, rows) = console_grid(&s.log.text()).ok_or("log lacks the `console CxR cells` boot line")?;
     s.step("stty size", &[line(&format!("{rows} {cols}"))])?;
-    s.step("ls -1 /sbin /bin", &[line("init"), line("sovereign-sh")])?;
+    s.step("ls -1 /sbin /bin", &[line("init"), line("sovereign-sh"), line("sovereign-compositor")])?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
@@ -493,8 +507,9 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // ^D on an empty line is end-of-file: the shell leaves, init restarts it.
     s.ctrl('d', &[text("ended: exit code 0; restarting"), text(SH_READY)])?;
     s.step("exit 7", &[text("ended: exit code 7; restarting"), text(SH_READY)])?;
-    // Clean power-off through init: sync, then ACPI S5.
-    s.step("poweroff", &[text("sovereign-init: shutdown requested: power off"), text("ACPI S5")])?;
+    // Back to the desktop (203), then a clean power-off from its menu (200)
+    // through init: sync, then ACPI S5.
+    desktop::second_session(s)?;
     Ok(())
 }
 

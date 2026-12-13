@@ -94,11 +94,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sovereign-compositor"
+version = "0.1.0"
+dependencies = [
+ "sovereign-gfx",
+ "sovereign-sdk",
+]
+
+[[package]]
 name = "sovereign-drmtest"
 version = "0.1.0"
 dependencies = [
  "sovereign-sdk",
 ]
+
+[[package]]
+name = "sovereign-gfx"
+version = "0.1.0"
 
 [[package]]
 name = "sovereign-init"
@@ -141,5 +153,8 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "popcorn-fs",
+ "sovereign-compositor",
  "sovereign-drmtest",
+ "sovereign-gfx",
+ "sovereign-sdk",
 ]

@@ -95,15 +95,20 @@ impl Qmp {
         Ok(())
     }
 
-    /// Press and release mouse `button` (`left`, `right`, `middle`,
-    /// `wheel-up`, `wheel-down`).
+    /// Press (`down`) or release mouse `button` (`left`, `right`,
+    /// `middle`, `wheel-up`, `wheel-down`).
+    pub fn mouse_button(&mut self, button: &str, down: bool) -> Result {
+        self.command(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":"{button}"}}}}]}}}}"#
+        ))?;
+        std::thread::sleep(Duration::from_millis(u64::from(HOLD_MS)));
+        Ok(())
+    }
+
+    /// Press and release mouse `button`.
     pub fn mouse_click(&mut self, button: &str) -> Result {
-        for down in [true, false] {
-            self.command(&format!(
-                r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":"{button}"}}}}]}}}}"#
-            ))?;
-            std::thread::sleep(Duration::from_millis(u64::from(HOLD_MS)));
-        }
+        self.mouse_button(button, true)?;
+        self.mouse_button(button, false)?;
         std::thread::sleep(GAP);
         Ok(())
     }

@@ -1,11 +1,18 @@
 //! Policy of `sovereign-init`, kept free of system calls so it is host
-//! tested: the service table, restart back-off and what an exit means.
+//! tested: the two sessions, restart back-off, and what an exit means.
 //!
 //! The Popcorn kernel mounts the root PopcornFS volume (NVMe namespace 1,
 //! or else the `rootfs.img` Limine module copied into RAM, writable and
 //! volatile) before it starts `/sbin/init`, and synthesizes `/proc`, `/sys` and
 //! `/dev`; there is no `mount(2)`. So PID 1 verifies the root instead of
 //! mounting it.
+//!
+//! Init runs exactly one *session* on the console at a time: the desktop
+//! (`sovereign-compositor`) or the console shell (`sovereign-sh`). Never
+//! both, because the kernel still feeds grabbed keyboard input to the
+//! console terminal (PUI-7). The session asks for what comes next with its
+//! exit code ([`sovereign_sdk::session`]): 200 power off, 201 restart,
+//! 202 console, 203 desktop; anything else restarts it with back-off.
 
 #![forbid(unsafe_code)]
 
@@ -13,37 +20,80 @@ use std::time::Duration;
 
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::process::Exit;
+use sovereign_sdk::session::Handoff;
 
-/// A supervised program.
+/// A program init runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Service {
+pub struct Program {
     /// Name used in log lines.
     pub name: &'static str,
     /// Absolute path on the root volume.
     pub path: &'static str,
     /// `argv[0]`.
     pub argv0: &'static str,
-    /// Whether it may request a power transition through its exit code
-    /// ([`PowerAction::from_exit_code`]). Only the console shell may.
-    pub may_request_power: bool,
 }
 
-/// Phase 1 service table: the console shell.
-pub const SERVICES: &[Service] =
-    &[Service { name: "sovereign-sh", path: "/bin/sovereign-sh", argv0: "sh", may_request_power: true }];
+/// The desktop compositor.
+pub const COMPOSITOR: Program =
+    Program { name: "sovereign-compositor", path: "/bin/sovereign-compositor", argv0: "sovereign-compositor" };
+/// The console shell.
+pub const SHELL: Program = Program { name: "sovereign-sh", path: "/bin/sovereign-sh", argv0: "sh" };
 
-/// Environment every service starts with.
+/// What runs on the console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    /// The graphical desktop.
+    Desktop,
+    /// The text console shell.
+    Console,
+}
+
+impl Session {
+    /// The program that implements it.
+    pub const fn program(self) -> &'static Program {
+        match self {
+            Session::Desktop => &COMPOSITOR,
+            Session::Console => &SHELL,
+        }
+    }
+
+    /// Name for log lines.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Session::Desktop => "desktop session",
+            Session::Console => "console session",
+        }
+    }
+}
+
+/// The session to start at boot: the desktop when there is a display
+/// device and a compositor to drive it, else the console. (The compositor
+/// itself exits 202 if the display or input turns out unusable.)
+pub const fn first_session(display: bool, compositor: bool) -> Session {
+    if display && compositor { Session::Desktop } else { Session::Console }
+}
+
+/// Every program init may start (checked at boot).
+pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL];
+
+/// Environment every session starts with.
 pub const SERVICE_ENV: &[(&str, &str)] =
     &[("PATH", "/bin:/sbin"), ("HOME", "/root"), ("USER", "root"), ("SHELL", "/bin/sh"), ("TERM", "linux")];
 
-/// Lifetime after which a service counts as healthy and its back-off resets.
+/// Lifetime after which a session counts as healthy and its back-off resets.
 pub const HEALTHY_AFTER: Duration = Duration::from_secs(5);
 /// First restart delay after a quick exit.
 pub const MIN_BACKOFF: Duration = Duration::from_millis(250);
 /// Longest restart delay.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(8);
+/// Quick desktop failures in a row after which init falls back to the
+/// console.
+pub const DESKTOP_FALLBACK_AFTER: u32 = 3;
+/// Quick console exits after which init explains the most likely cause:
+/// no USB keyboard, so the console reads end-of-file at once.
+pub const NO_KEYBOARD_HINT_AFTER: u32 = 3;
 
-/// Restart back-off of one service.
+/// Restart back-off of one session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Backoff {
     quick_exits: u32,
@@ -69,35 +119,89 @@ impl Backoff {
     }
 }
 
-/// What init does after a service ended.
+/// Why init changes session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The session asked for it (202 / 203).
+    Requested,
+    /// The desktop failed [`DESKTOP_FALLBACK_AFTER`] times in a row.
+    DesktopFailing,
+}
+
+/// What init does after the session ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     /// Shut the machine down this way.
     Power(PowerAction),
-    /// Start the service again after the delay.
+    /// Start the same session again after the delay.
     Restart(Duration),
+    /// Start the other session now.
+    Switch(Session, Why),
 }
 
-/// Decide what to do after `svc` ended with `exit` having run for `lived`.
-pub fn decide(svc: &Service, exit: Exit, lived: Duration, backoff: &mut Backoff) -> Decision {
-    if svc.may_request_power
-        && let Exit::Code(c) = exit
-        && let Some(action) = PowerAction::from_exit_code(c)
-    {
-        return Decision::Power(action);
+/// The running session and its back-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Supervisor {
+    session: Session,
+    backoff: Backoff,
+}
+
+impl Supervisor {
+    /// Start with `session`.
+    pub const fn new(session: Session) -> Self {
+        Self { session, backoff: Backoff { quick_exits: 0 } }
     }
-    Decision::Restart(backoff.on_exit(lived))
-}
 
-/// Quick exits after which init explains the most likely cause: no USB
-/// keyboard, so the console reads end-of-file at once.
-pub const NO_KEYBOARD_HINT_AFTER: u32 = 3;
+    /// The session to run.
+    pub const fn session(&self) -> Session {
+        self.session
+    }
+
+    /// Quick exits of the current session in a row.
+    pub const fn quick_exits(&self) -> u32 {
+        self.backoff.quick_exits()
+    }
+
+    fn switch(&mut self, to: Session, why: Why) -> Decision {
+        self.session = to;
+        self.backoff = Backoff::default();
+        Decision::Switch(to, why)
+    }
+
+    /// Switch to `to` without an exit (the desktop could not even start).
+    pub fn force(&mut self, to: Session) {
+        self.session = to;
+        self.backoff = Backoff::default();
+    }
+
+    /// Decide what follows the session ending with `exit` after `lived`.
+    pub fn decide(&mut self, exit: Exit, lived: Duration) -> Decision {
+        let request = match exit {
+            Exit::Code(c) => Handoff::from_exit_code(c),
+            Exit::Signal(_) => None,
+        };
+        match (request, self.session) {
+            (Some(Handoff::Power(a)), _) => Decision::Power(a),
+            (Some(Handoff::Console), Session::Desktop) => self.switch(Session::Console, Why::Requested),
+            (Some(Handoff::Desktop), Session::Console) => self.switch(Session::Desktop, Why::Requested),
+            _ => {
+                let delay = self.backoff.on_exit(lived);
+                if self.session == Session::Desktop && self.backoff.quick_exits() >= DESKTOP_FALLBACK_AFTER {
+                    self.switch(Session::Console, Why::DesktopFailing)
+                } else {
+                    Decision::Restart(delay)
+                }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SH: Service = SERVICES[0];
+    const LONG: Duration = Duration::from_secs(30);
+    const QUICK: Duration = Duration::from_millis(10);
 
     #[test]
     fn healthy_runs_restart_immediately() {
@@ -109,8 +213,7 @@ mod tests {
     #[test]
     fn quick_exits_back_off_and_cap() {
         let mut b = Backoff::default();
-        let quick = Duration::from_millis(10);
-        let delays: Vec<_> = (0..8).map(|_| b.on_exit(quick)).collect();
+        let delays: Vec<_> = (0..8).map(|_| b.on_exit(QUICK)).collect();
         assert_eq!(delays[0], MIN_BACKOFF);
         assert_eq!(delays[1], MIN_BACKOFF * 2);
         assert_eq!(delays[2], MIN_BACKOFF * 4);
@@ -118,27 +221,62 @@ mod tests {
         assert_eq!(*delays.last().expect("8 delays"), MAX_BACKOFF);
         // A healthy run resets it.
         assert_eq!(b.on_exit(HEALTHY_AFTER), Duration::ZERO);
-        assert_eq!(b.on_exit(quick), MIN_BACKOFF);
+        assert_eq!(b.on_exit(QUICK), MIN_BACKOFF);
     }
 
     #[test]
-    fn power_requests_only_from_allowed_services() {
-        let mut b = Backoff::default();
-        let long = Duration::from_secs(30);
-        assert_eq!(decide(&SH, Exit::Code(200), long, &mut b), Decision::Power(PowerAction::PowerOff));
-        assert_eq!(decide(&SH, Exit::Code(201), long, &mut b), Decision::Power(PowerAction::Reboot));
-        assert_eq!(decide(&SH, Exit::Code(0), long, &mut b), Decision::Restart(Duration::ZERO));
-        assert_eq!(decide(&SH, Exit::Signal(2), long, &mut b), Decision::Restart(Duration::ZERO));
-        let daemon = Service { may_request_power: false, ..SH };
-        assert_eq!(decide(&daemon, Exit::Code(200), long, &mut b), Decision::Restart(Duration::ZERO));
+    fn handoff_codes_200_to_203() {
+        for session in [Session::Desktop, Session::Console] {
+            let mut s = Supervisor::new(session);
+            assert_eq!(s.decide(Exit::Code(200), LONG), Decision::Power(PowerAction::PowerOff));
+            assert_eq!(s.decide(Exit::Code(201), LONG), Decision::Power(PowerAction::Reboot));
+            assert_eq!(s.session(), session, "power requests do not switch");
+        }
+        let mut s = Supervisor::new(Session::Desktop);
+        assert_eq!(s.decide(Exit::Code(202), LONG), Decision::Switch(Session::Console, Why::Requested));
+        assert_eq!(s.session(), Session::Console);
+        assert_eq!(s.decide(Exit::Code(203), QUICK), Decision::Switch(Session::Desktop, Why::Requested));
+        assert_eq!(s.session(), Session::Desktop);
+        // Asking for the session already running just restarts it.
+        assert_eq!(s.decide(Exit::Code(203), LONG), Decision::Restart(Duration::ZERO));
+        let mut c = Supervisor::new(Session::Console);
+        assert_eq!(c.decide(Exit::Code(202), LONG), Decision::Restart(Duration::ZERO));
     }
 
     #[test]
-    fn service_table_is_sane() {
-        assert!(!SERVICES.is_empty());
-        for s in SERVICES {
-            assert!(s.path.starts_with('/'));
+    fn console_restarts_forever() {
+        let mut s = Supervisor::new(Session::Console);
+        assert_eq!(s.decide(Exit::Code(0), LONG), Decision::Restart(Duration::ZERO));
+        assert_eq!(s.decide(Exit::Signal(2), LONG), Decision::Restart(Duration::ZERO));
+        for _ in 0..10 {
+            assert!(matches!(s.decide(Exit::Code(0), QUICK), Decision::Restart(_)));
+        }
+        assert_eq!(s.session(), Session::Console);
+        assert!(s.quick_exits() >= NO_KEYBOARD_HINT_AFTER);
+    }
+
+    #[test]
+    fn failing_desktop_falls_back_to_the_console() {
+        let mut s = Supervisor::new(Session::Desktop);
+        assert_eq!(s.decide(Exit::Signal(6), LONG), Decision::Restart(Duration::ZERO), "a crash after a while");
+        assert_eq!(s.decide(Exit::Code(1), QUICK), Decision::Restart(MIN_BACKOFF));
+        assert_eq!(s.decide(Exit::Signal(11), QUICK), Decision::Restart(MIN_BACKOFF * 2));
+        assert_eq!(s.decide(Exit::Code(1), QUICK), Decision::Switch(Session::Console, Why::DesktopFailing));
+        assert_eq!(s.quick_exits(), 0, "fresh back-off for the console");
+        // `desktop` from the shell tries again.
+        assert_eq!(s.decide(Exit::Code(203), LONG), Decision::Switch(Session::Desktop, Why::Requested));
+    }
+
+    #[test]
+    fn first_session_needs_display_and_compositor() {
+        assert_eq!(first_session(true, true), Session::Desktop);
+        assert_eq!(first_session(false, true), Session::Console);
+        assert_eq!(first_session(true, false), Session::Console);
+        for p in PROGRAMS {
+            assert!(p.path.starts_with('/'));
         }
         assert!(SERVICE_ENV.iter().any(|(k, _)| *k == "PATH"));
+        assert_eq!(Session::Desktop.program().path, "/bin/sovereign-compositor");
+        assert_eq!(Session::Console.program().argv0, "sh");
     }
 }

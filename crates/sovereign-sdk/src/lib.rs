@@ -10,6 +10,8 @@
 //! * [`power`]: `sync`, power off / restart, and the exit-code protocol the
 //!   shell uses to ask PID 1 for either.
 //! * [`process`]: reaping children (`wait4(-1)`), exit statuses.
+//! * [`session`]: the exit codes (200-203) a session program uses to ask
+//!   PID 1 to power off, restart, or switch between desktop and console.
 //! * [`sysinfo`]: `uname`, `/proc` parsers (`meminfo`, `uptime`, `stat`).
 //! * [`evdev`]: `/dev/input/event*` (USB HID keyboard and mouse) events,
 //!   capabilities and exclusive grabs.
@@ -37,6 +39,7 @@ pub mod evdev;
 pub mod poll;
 pub mod power;
 pub mod process;
+pub mod session;
 mod sys;
 pub mod sysinfo;
 

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Screenshots from QMP `screendump`: binary PPM (P6, maxval 255).
 
+use std::path::Path;
+
+use sovereign_gfx::{Image, Rect};
+
 use crate::Result;
 
 /// A decoded screenshot.
@@ -72,6 +76,45 @@ impl Screen {
     }
 }
 
+/// Where a screenshot differs from a reference frame.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    /// Differing pixels.
+    pub count: usize,
+    /// The first one, `(x, y, got, want)` as `0xRRGGBB`.
+    pub first: (u32, u32, u32, u32),
+}
+
+impl Screen {
+    /// Compare with `want` pixel for pixel, except inside `ignore`.
+    pub fn compare(&self, want: &Image, ignore: &[Rect]) -> std::result::Result<(), Mismatch> {
+        let mut m: Option<Mismatch> = None;
+        for y in 0..self.height.min(want.height()) {
+            let row = want.row(y);
+            for x in 0..self.width.min(want.width()) {
+                if ignore.iter().any(|r| r.contains(x as i32, y as i32)) {
+                    continue;
+                }
+                let (got, exp) = (self.pixel(x, y).unwrap_or(0), row[x as usize] & 0x00ff_ffff);
+                if got != exp {
+                    let e = m.get_or_insert(Mismatch { count: 0, first: (x, y, got, exp) });
+                    e.count += 1;
+                }
+            }
+        }
+        m.map_or(Ok(()), Err)
+    }
+}
+
+/// Save `img` as a binary PPM (reference frames next to screenshots).
+pub fn write_ppm(path: &Path, img: &Image) -> Result {
+    let mut out = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+    for p in img.pixels() {
+        out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +132,16 @@ mod tests {
         assert!(s.expect(1, 0, 0x0000ff, "blue").is_err());
         assert!(Screen::parse(b"P6 2 2 255\n\x00").is_err());
         assert!(Screen::parse(b"P3 1 1 255\n").is_err());
+    }
+
+    #[test]
+    fn compares_with_reference() {
+        let mut want = Image::new(2, 2, 0xff00_0000);
+        want.canvas().fill(Rect::new(0, 0, 1, 1), 0xffff_0000);
+        let mut ppm = b"P6 2 2 255\n".to_vec();
+        ppm.extend_from_slice(&[255, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9]);
+        let s = Screen::parse(&ppm).expect("parse");
+        assert_eq!(s.compare(&want, &[]), Err(Mismatch { count: 1, first: (1, 1, 0x090909, 0) }));
+        assert_eq!(s.compare(&want, &[Rect::new(1, 1, 1, 1)]), Ok(()));
     }
 }

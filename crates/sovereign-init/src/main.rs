@@ -1,9 +1,12 @@
 //! `sovereign-init`: PID 1 of Sovereign OS on the Popcorn kernel.
 //!
 //! 1. Banner and root-volume checks (the kernel already mounted PopcornFS).
-//! 2. Start every service in [`SERVICES`] on the console.
-//! 3. Reap children; restart services with back-off; on a power request
-//!    from the shell, stop the services, sync and power off / restart.
+//! 2. Run one session on the console: the desktop (`sovereign-compositor`)
+//!    when `/dev/dri/card0` exists, else the console shell.
+//! 3. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
+//!    sync and power off / restart, 202/203 switch session, anything else
+//!    restarts it with back-off. A desktop that keeps failing gives way to
+//!    the console.
 //!
 //! PID 1 must not die: no `unwrap`, every failure is logged and retried.
 
@@ -11,14 +14,16 @@
 
 use std::fs;
 use std::os::unix::process::CommandExt as _;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sovereign_init::{Backoff, Decision, NO_KEYBOARD_HINT_AFTER, SERVICE_ENV, SERVICES, Service, decide};
+use sovereign_init::{
+    Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, SERVICE_ENV, Session, Supervisor, Why, first_session,
+};
 use sovereign_sdk::power::{self, PowerAction};
-use sovereign_sdk::process::Reap;
-use sovereign_sdk::{process, sysinfo};
+use sovereign_sdk::{console, drm, process, sysinfo};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,80 +31,66 @@ macro_rules! log {
     ($($arg:tt)*) => { println!("sovereign-init: {}", format_args!($($arg)*)) };
 }
 
-/// One supervised service's state.
-struct Slot {
-    svc: &'static Service,
-    pid: Option<u32>,
-    started: Instant,
-    runs: u32,
-    backoff: Backoff,
-    hinted: bool,
-}
-
 fn main() -> ExitCode {
     banner();
     check_root();
 
-    let mut slots: Vec<Slot> = SERVICES
-        .iter()
-        .map(|svc| Slot {
-            svc,
-            pid: None,
-            started: Instant::now(),
-            runs: 0,
-            backoff: Backoff::default(),
-            hinted: false,
-        })
-        .collect();
-    for slot in &mut slots {
-        start(slot);
-    }
+    let display = Path::new(drm::CARD0).exists();
+    let compositor = is_file(Session::Desktop.program().path);
+    let mut sup = Supervisor::new(first_session(display, compositor));
+    log!(
+        "first session: {} ({}, {})",
+        sup.session().name(),
+        if display { "display device present" } else { "no display device" },
+        if compositor { "compositor installed" } else { "no compositor" }
+    );
+    let mut runs = [0u32; 2];
+    let mut hinted = false;
+    let mut after_desktop = false;
 
     loop {
-        // Anything that failed to start is retried here.
-        if slots.iter().all(|s| s.pid.is_none()) {
-            thread::sleep(Duration::from_secs(1));
-            for slot in slots.iter_mut() {
-                start(slot);
+        let session = sup.session();
+        if session == Session::Console && after_desktop {
+            // Keys typed on the desktop also reached the console terminal
+            // (PUI-7): the shell must not run them.
+            if let Err(e) = console::discard_input() {
+                log!("could not discard pending console input: {e}");
+            }
+        }
+        let run = &mut runs[usize::from(session == Session::Console)];
+        *run += 1;
+        let Some((pid, started)) = start(session, *run) else {
+            if session == Session::Desktop {
+                log!("switching to the console session");
+                sup.force(Session::Console);
+            } else {
+                thread::sleep(Duration::from_secs(1));
             }
             continue;
-        }
-        let (pid, exit) = match process::reap_any() {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                // No children, though we think some run: resynchronise.
-                for s in &mut slots {
-                    s.pid = None;
-                }
-                continue;
-            }
-            Err(e) => {
-                log!("wait failed: {e}");
-                thread::sleep(Duration::from_millis(500));
-                continue;
-            }
         };
-        let Some(idx) = slots.iter().position(|s| s.pid == Some(pid)) else {
-            continue; // not a service (cannot happen on Popcorn: orphans are kernel-reaped)
-        };
-        let lived = slots[idx].started.elapsed();
-        slots[idx].pid = None;
-        let svc = slots[idx].svc;
-        match decide(svc, exit, lived, &mut slots[idx].backoff) {
+        after_desktop = session == Session::Desktop;
+        let exit = wait_for(pid);
+        let lived = started.elapsed();
+        let name = session.program().name;
+        match sup.decide(exit, lived) {
             Decision::Power(action) => {
-                shutdown(&mut slots, action);
-                // Only reached if the kernel refused: keep the console alive.
-                start(&mut slots[idx]);
+                shutdown(action);
+                // Only reached if the kernel refused: keep a console alive.
+                sup.force(Session::Console);
+            }
+            Decision::Switch(to, Why::Requested) => {
+                log!("{name} (pid {pid}) ended: {exit}; switching to the {}", to.name());
+            }
+            Decision::Switch(to, Why::DesktopFailing) => {
+                log!("{name} (pid {pid}) ended: {exit}; the desktop keeps failing, switching to the {}", to.name());
             }
             Decision::Restart(delay) => {
-                log!("{} (pid {pid}) ended: {exit}; restarting{}", svc.name, delay_note(delay));
-                let slot = &mut slots[idx];
-                if slot.backoff.quick_exits() >= NO_KEYBOARD_HINT_AFTER && !slot.hinted {
-                    slot.hinted = true;
+                log!("{name} (pid {pid}) ended: {exit}; restarting{}", delay_note(delay));
+                if session == Session::Console && sup.quick_exits() >= NO_KEYBOARD_HINT_AFTER && !hinted {
+                    hinted = true;
                     log!("the console keeps reading end-of-file: attach a USB keyboard to a root port (not a hub)");
                 }
                 thread::sleep(delay);
-                start(slot);
             }
         }
     }
@@ -109,19 +100,23 @@ fn delay_note(d: Duration) -> String {
     if d.is_zero() { String::new() } else { format!(" in {} ms", d.as_millis()) }
 }
 
+fn is_file(path: &str) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
 fn banner() {
     let u = sysinfo::uname();
     log!("Sovereign OS {VERSION} (PID {}) on {} {} {} [{}]", process::id(), u.sysname, u.release, u.machine, u.version);
 }
 
-/// Verify the root the kernel mounted: the services exist, the volume
+/// Verify the root the kernel mounted: the programs exist, the volume
 /// takes writes, the kernel's synthetic trees answer.
 fn check_root() {
-    for s in SERVICES {
-        match fs::metadata(s.path) {
+    for p in PROGRAMS {
+        match fs::metadata(p.path) {
             Ok(m) if m.is_file() => {}
-            Ok(_) => log!("warning: {} is not a file", s.path),
-            Err(e) => log!("warning: {} missing: {e}", s.path),
+            Ok(_) => log!("warning: {} is not a file", p.path),
+            Err(e) => log!("warning: {} missing: {e}", p.path),
         }
     }
     let probe = "/tmp/.sovereign-init-probe";
@@ -137,44 +132,48 @@ fn check_root() {
     }
 }
 
-fn start(slot: &mut Slot) {
-    slot.runs += 1;
-    let mut cmd = Command::new(slot.svc.path);
-    cmd.arg0(slot.svc.argv0).env_clear().envs(SERVICE_ENV.iter().copied()).current_dir("/");
+/// Start `session`'s program; its pid and start time.
+fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
+    let p = session.program();
+    let mut cmd = Command::new(p.path);
+    cmd.arg0(p.argv0).env_clear().envs(SERVICE_ENV.iter().copied()).current_dir("/");
     match cmd.spawn() {
         Ok(child) => {
-            slot.pid = Some(child.id());
-            slot.started = Instant::now();
+            let pid = child.id();
             // The child is reaped through `reap_any`, never through `Child`.
             drop(child);
-            log!("started {} (pid {}, run {})", slot.svc.name, slot.pid.unwrap_or(0), slot.runs);
+            log!("started {} (pid {pid}, run {run}): {}", p.name, session.name());
+            Some((pid, Instant::now()))
         }
         Err(e) => {
-            slot.pid = None;
-            log!("cannot start {} ({}): {e}", slot.svc.name, slot.svc.path);
+            log!("cannot start {} ({}): {e}", p.name, p.path);
+            None
         }
     }
 }
 
-/// Stop every service, sync, and power off or restart.
-fn shutdown(slots: &mut [Slot], action: PowerAction) {
+/// Reap children until `pid` ends.
+fn wait_for(pid: u32) -> process::Exit {
+    loop {
+        match process::reap_any() {
+            Ok(Some((p, exit))) if p == pid => return exit,
+            // Not the session (cannot happen on Popcorn: orphans are kernel-reaped).
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                log!("pid {pid} vanished without an exit status");
+                return process::Exit::Code(-1);
+            }
+            Err(e) => {
+                log!("wait failed: {e}");
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Sync and power off or restart (the session has already exited).
+fn shutdown(action: PowerAction) {
     log!("shutdown requested: {action}");
-    for s in slots.iter_mut() {
-        if let Some(pid) = s.pid.take()
-            && let Err(e) = process::terminate(pid)
-        {
-            log!("could not stop {} (pid {pid}): {e}", s.svc.name);
-        }
-    }
-    // Collect what we stopped, without waiting forever.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        match process::try_reap_any() {
-            Ok(Reap::Ended(..)) => {}
-            Ok(Reap::Running) => thread::sleep(Duration::from_millis(50)),
-            Ok(Reap::NoChildren) | Err(_) => break,
-        }
-    }
     log!("syncing the volume, then {action}");
     let err = power::execute(action);
     log!("{action} failed: {err}; staying up");

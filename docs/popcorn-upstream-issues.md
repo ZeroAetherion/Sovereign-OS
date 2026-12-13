@@ -9,7 +9,8 @@ to accept it, and what changed on the Sovereign side.
 
 PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
-desktop) and are requested for **v3.1.2**.
+desktop) and are requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
+Phase 2 milestone 2 smoke test and is requested for **v3.1.2** too.
 
 | ID | Title | Priority | Status | Issue |
 |----|-------|----------|--------|-------|
@@ -21,6 +22,7 @@ desktop) and are requested for **v3.1.2**.
 | [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | Open, for v3.1.2 | Zero19-85/Popcorn#7 |
 | [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#8 |
 | [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#9 |
+| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#10 |
 
 ---
 
@@ -298,3 +300,40 @@ open, requested for v3.1.2** (Zero19-85/Popcorn#9).
 **Sovereign side.** Until it is fixed, `sovereign-monitor` shows memory,
 processes and uptime, and labels CPU usage "unavailable" rather than showing
 0%.
+
+---
+
+## PUI-9: The console keeps drawing over a GOP client during a log drain
+
+**Priority:** P1 for the desktop (the compositor's screen gets the boot log
+drawn over it). **Status: open, requested for v3.1.2** (Zero19-85/Popcorn#10).
+
+**Observed (v3.1.1).** On the GOP fallback, a client's `SETCRTC` sets
+`gpu::GOP_ACTIVE`, and the console is meant to stop drawing on the
+framebuffer. But the decision is taken once per write:
+`console::Outputs::current()` (`popcorn-kernel/src/console.rs:28`) reads
+`GOP_ACTIVE` and captures the framebuffer *before* `LogPipe::write` pumps.
+`LogPipe::pump` (`popcorn-console/src/lib.rs:161`) keeps the drain token and
+loops while other writers append bytes, all through that same sink. A drain
+that began before the client took the screen therefore draws every later
+line onto the framebuffer, the client's own log lines included, and each
+console scroll repaints the whole text area over the client's frame.
+
+Seen in the Sovereign QEMU smoke test: `sovereign-init` starts the
+compositor a few milliseconds after `/sbin/init started as pid 1`, while the
+boot log is still draining. The first screenshot showed the whole boot log
+and the compositor's `ready` line over the desktop. `drmtest` in
+milestone 1 never hit it, because it ran long after boot with no backlog.
+
+**Proposed change.** Decide per byte, not per drain: `Outputs::put` checks
+`GOP_ACTIVE` (and `PANIC_MODE`) before `FBCON.put_byte`, or the drain
+re-evaluates its sink between chunks. Text drained while a client owns the
+screen still goes to serial and stays in the console's own buffer.
+
+**How to accept.** A client that sets a scanout while another CPU is
+draining a large backlog gets no console pixels on screen afterwards. A host
+test of the sink with the flag flipped mid-drain covers it.
+
+**Sovereign side.** `sovereign-compositor` repaints the whole screen at
+0.25, 0.5, 1, 2, 3.5 and 5 seconds after it starts (`CONSOLE_GUARD_MS` in
+`crates/sovereign-compositor/src/main.rs`). Remove that with the kernel fix.

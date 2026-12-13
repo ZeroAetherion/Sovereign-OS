@@ -7,6 +7,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::time::Duration;
 
 use sovereign_sdk::power::PowerAction;
+use sovereign_sdk::session::Handoff;
 use sovereign_sdk::{console, evdev, power, sysinfo};
 
 use crate::exec::{Shell, resolve};
@@ -83,6 +84,7 @@ pub const BUILTINS: &[Builtin] = &[
     Builtin { name: "exit", usage: "exit [N]              leave the shell (init starts a new one)", run: exit },
     Builtin { name: "poweroff", usage: "poweroff              sync and power off", run: poweroff },
     Builtin { name: "reboot", usage: "reboot                sync and restart", run: reboot },
+    Builtin { name: "desktop", usage: "desktop               leave the shell for the graphical desktop", run: desktop },
 ];
 
 /// Look a builtin up by name.
@@ -687,18 +689,27 @@ fn exit(sh: &mut Shell, args: &[String], io: &mut Io<'_>) -> Ret {
     Ret { status: code, exit: Some(code) }
 }
 
-fn request(action: PowerAction, io: &mut Io<'_>) -> Ret {
-    let _ = writeln!(io.out, "sh: asking init to {action}");
-    let code = action.exit_code();
+/// Exit with the hand-off code init maps to `h` (200-203).
+fn request(h: Handoff, io: &mut Io<'_>) -> Ret {
+    let what = match h {
+        Handoff::Power(a) => a.to_string(),
+        other => format!("start the {other}"),
+    };
+    let _ = writeln!(io.out, "sh: asking init to {what}");
+    let code = h.exit_code();
     Ret { status: code, exit: Some(code) }
 }
 
 fn poweroff(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
-    request(PowerAction::PowerOff, io)
+    request(Handoff::Power(PowerAction::PowerOff), io)
 }
 
 fn reboot(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
-    request(PowerAction::Reboot, io)
+    request(Handoff::Power(PowerAction::Reboot), io)
+}
+
+fn desktop(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
+    request(Handoff::Desktop, io)
 }
 
 #[cfg(test)]
@@ -780,6 +791,9 @@ mod tests {
     fn power_requests() {
         assert_eq!(run("poweroff", "").0, sovereign_sdk::power::EXIT_POWEROFF);
         assert_eq!(run("reboot", "").0, sovereign_sdk::power::EXIT_REBOOT);
+        let (status, out, _) = run("desktop", "");
+        assert_eq!(status, sovereign_sdk::session::EXIT_DESKTOP);
+        assert_eq!(out, "sh: asking init to start the desktop session\n");
         assert_eq!(run("exit 300", "").0, 300 & 0xff);
     }
 

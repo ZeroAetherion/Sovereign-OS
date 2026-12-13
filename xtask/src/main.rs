@@ -6,6 +6,7 @@
 
 mod elf;
 mod esp;
+mod fonts;
 mod guard;
 mod image;
 mod kernel;
@@ -26,14 +27,15 @@ const USAGE: &str = "\
 cargo xtask <command> [options]
 
 commands:
-  build          guardrails, Popcorn kernel (pinned submodule), sovereign-init +
-                 sovereign-sh (static x86_64-unknown-linux-musl), PopcornFS root
+  build          guardrails, Popcorn kernel (pinned submodule), sovereign-init,
+                 sovereign-sh, sovereign-compositor, drmtest (static
+                 x86_64-unknown-linux-musl), PopcornFS root
                  volume target/sovereign/rootfs.img, USB image
   check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
                  SDK SAFETY comments, licences
   test           host unit tests (cargo test --workspace)
   qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB
-                 keyboard and no NVMe: the root volume is the image's rootfs.img
+                 keyboard and mouse and no NVMe: the root volume is the image's rootfs.img
                  module, in RAM. Type in the QEMU window, or type lines in this
                  terminal: they are sent as USB key presses (`^C`, `^D` or `^U`
                  alone on a line sends that control key)
@@ -42,8 +44,11 @@ commands:
                  /boot/rootfs.img (mounted in RAM, volatile).
                  Default target/sovereign/sovereign-usb.img
   fetch-limine   fetch the pinned Limine binary release into target/limine
+  fonts          fetch the pinned Spleen release into target/spleen and regenerate
+                 the fonts baked into sovereign-gfx (src/font/spleen_*.{rs,bin})
   ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
-                 AMD-Vi with a foreign NVMe drive)
+                 AMD-Vi with a foreign NVMe drive; desktop, console and drmtest,
+                 checked against reference frames in QMP screenshots)
 
 options:
   --release      release kernel (user space is always built --release)
@@ -109,6 +114,7 @@ fn main() -> ExitCode {
         "qemu" => qemu::run(&opts, &build(&opts)?),
         "usb-image" => usb_image(&opts),
         "fetch-limine" => limine::fetch().map(|_| ()),
+        "fonts" => fonts::generate(),
         "ci" => ci(&opts),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
@@ -202,7 +208,7 @@ fn ci(opts: &Opts) -> Result {
         cargo()
             .current_dir(root())
             .args(["clippy", "--release", "--target", user::TARGET, "-p", "sovereign-init", "-p", "sovereign-sh"])
-            .args(["-p", "sovereign-drmtest"])
+            .args(["-p", "sovereign-drmtest", "-p", "sovereign-compositor", "-p", "sovereign-gfx"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;

@@ -8,7 +8,9 @@
 //!    `#![forbid(unsafe_code)]` in each crate root and contains no `unsafe`.
 //! 3. `sovereign-sdk` is `#![deny(unsafe_code)]`; `unsafe` appears only in
 //!    `src/sys.rs` / `src/sys/`, each use under a `// SAFETY:` comment.
-//! 4. Licences: crates are `MIT OR Apache-2.0`, xtask `GPL-2.0-only`.
+//! 4. Licences: crates are `MIT OR Apache-2.0`, xtask `GPL-2.0-only`;
+//!    `sovereign-gfx` adds `BSD-2-Clause` for the Spleen glyphs it bakes in
+//!    (with `LICENSE-SPLEEN` beside it).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +24,8 @@ pub const POPCORN_TAG: &str = "v3.1.1";
 pub const POPCORN_COMMIT: &str = "e94f209a35813648b4862d174cdedaa4974a63f6";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
+/// The crate that embeds the Spleen fonts, and its licence expression.
+const FONT_CRATE: (&str, &str) = ("sovereign-gfx", "license = \"(MIT OR Apache-2.0) AND BSD-2-Clause\"");
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
@@ -136,7 +140,15 @@ fn check_crates() -> Result {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let sdk = name == SDK;
         let manifest = fs::read_to_string(dir.join("Cargo.toml")).map_err(|e| format!("{name}/Cargo.toml: {e}"))?;
-        if !(manifest.contains("license.workspace = true") || manifest.contains("license = \"MIT OR Apache-2.0\"")) {
+        if name == FONT_CRATE.0 {
+            if !manifest.contains(FONT_CRATE.1) || !dir.join("LICENSE-SPLEEN").is_file() {
+                problems.push(format!(
+                    "crates/{name}: licence must be (MIT OR Apache-2.0) AND BSD-2-Clause, with LICENSE-SPLEEN"
+                ));
+            }
+        } else if !(manifest.contains("license.workspace = true")
+            || manifest.contains("license = \"MIT OR Apache-2.0\""))
+        {
             problems.push(format!("crates/{name}: licence must be MIT OR Apache-2.0"));
         }
         if !sdk && !manifest.contains("[lints]\nworkspace = true") {
