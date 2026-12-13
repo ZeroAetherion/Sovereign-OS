@@ -94,6 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sovereign-drmtest"
+version = "0.1.0"
+dependencies = [
+ "sovereign-sdk",
+]
+
+[[package]]
 name = "sovereign-init"
 version = "0.1.0"
 dependencies = [
@@ -134,4 +141,5 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "popcorn-fs",
+ "sovereign-drmtest",
 ]

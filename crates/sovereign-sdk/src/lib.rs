@@ -11,15 +11,19 @@
 //!   shell uses to ask PID 1 for either.
 //! * [`process`]: reaping children (`wait4(-1)`), exit statuses.
 //! * [`sysinfo`]: `uname`, `/proc` parsers (`meminfo`, `uptime`, `stat`).
-//! * [`evdev`]: `/dev/input/event0` (USB HID keyboard) events.
+//! * [`evdev`]: `/dev/input/event*` (USB HID keyboard and mouse) events,
+//!   capabilities and exclusive grabs.
+//! * [`drm`]: `/dev/dri/card0`: outputs, dumb buffers, mode setting,
+//!   damage (`DIRTYFB`) and page flips.
+//! * [`poll`]: waiting on several of those at once (`epoll`).
 //!
 //! ## Unsafe policy
 //!
 //! This crate is `deny(unsafe_code)`. `unsafe` may only appear inside the
 //! private `sys` module, each block preceded by a `// SAFETY:` comment
 //! (`clippy::undocumented_unsafe_blocks` is denied, and `cargo xtask check`
-//! scans for it). Phase 1 needs none: `rustix` provides safe wrappers for
-//! every call used here.
+//! scans for it). `rustix` provides safe wrappers for almost every syscall, and `sys` wraps the few that need `unsafe`: DRM and evdev
+//! ioctls (raw opcodes with user pointers) and `mmap` of dumb buffers.
 //!
 //! Typed wrappers for `popcorn-ring`, `popcorn-bus`, `popcorn-cap` and
 //! `popcorn-attest` are added once Popcorn exposes their Ring-3 ABI (today
@@ -28,7 +32,9 @@
 #![deny(unsafe_code)]
 
 pub mod console;
+pub mod drm;
 pub mod evdev;
+pub mod poll;
 pub mod power;
 pub mod process;
 mod sys;

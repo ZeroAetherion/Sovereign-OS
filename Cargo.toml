@@ -4,6 +4,7 @@ members = [
     "crates/sovereign-sdk",
     "crates/sovereign-init",
     "crates/sovereign-sh",
+    "crates/sovereign-drmtest",
     "xtask",
 ]
 # The pinned Popcorn kernel is its own workspace. Excluding it keeps the
@@ -20,6 +21,7 @@ publish = false
 
 [workspace.dependencies]
 sovereign-sdk = { path = "crates/sovereign-sdk" }
+sovereign-drmtest = { path = "crates/sovereign-drmtest" }
 
 # Guardrail 1: every crate forbids `unsafe`. Only sovereign-sdk opts out
 # (it declares its own lints) and confines `unsafe` to its `sys` module.

@@ -12,7 +12,7 @@ publish.workspace = true
 # Pure-Rust syscalls (linux_raw backend, no libc calls) with safe APIs. Only
 # this crate depends on it: the rest of Sovereign OS calls the kernel through
 # the SDK.
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process", "system", "termios"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "mm", "process", "system", "termios"] }
 
 # Not `[lints] workspace = true`: the workspace forbids `unsafe`, and this crate
 # is the single place it may appear (`deny`, lifted only inside `sys`).

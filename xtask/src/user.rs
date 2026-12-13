@@ -16,10 +16,12 @@ pub struct Binaries {
     pub init: PathBuf,
     /// `/bin/sovereign-sh` (and `/bin/sh`).
     pub sh: PathBuf,
+    /// `/bin/drmtest`.
+    pub drmtest: PathBuf,
 }
 
-/// Build `sovereign-init` and `sovereign-sh` (release, static musl) and
-/// check both are static, interpreter-free, W^X ELF64 executables.
+/// Build `sovereign-init`, `sovereign-sh` and `drmtest` (release, static
+/// musl) and check each is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
     status(cargo().current_dir(root()).args([
         "build",
@@ -30,10 +32,14 @@ pub fn build() -> Result<Binaries> {
         "sovereign-init",
         "--package",
         "sovereign-sh",
+        "--package",
+        "sovereign-drmtest",
+        "--bins",
     ]))?;
     let dir = root().join("target").join(TARGET).join("release");
-    let bins = Binaries { init: dir.join("sovereign-init"), sh: dir.join("sovereign-sh") };
-    for p in [&bins.init, &bins.sh] {
+    let bins =
+        Binaries { init: dir.join("sovereign-init"), sh: dir.join("sovereign-sh"), drmtest: dir.join("drmtest") };
+    for p in [&bins.init, &bins.sh, &bins.drmtest] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         elf::check_user(&data).map_err(|e| format!("{}: {e}", p.display()))?;
         println!("xtask: user   {} ({} KiB, static ELF64)", p.display(), data.len() / 1024);

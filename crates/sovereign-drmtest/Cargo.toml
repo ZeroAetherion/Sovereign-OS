@@ -1,0 +1,19 @@
+[package]
+name = "sovereign-drmtest"
+description = "Sovereign OS display and input bring-up tool: KMS dumb buffer, test pattern, page flip, DIRTYFB pointer over evdev."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "drmtest"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+
+[lints]
+workspace = true

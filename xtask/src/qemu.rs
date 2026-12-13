@@ -8,13 +8,15 @@
 //! * the USB image `readonly=on` as `usb-storage` on `qemu-xhci`, booted;
 //!   Limine loads its `/boot/rootfs.img` module, which Popcorn copies into
 //!   RAM and mounts as the root (writable, volatile);
-//! * `usb-kbd` on a root port of the same xHCI (the console's input);
+//! * `usb-kbd` and `usb-mouse` on root ports of the same xHCI (the
+//!   console's input; evdev `event0` / `event1`);
 //! * no NVMe, or with `--foreign-nvme` one drive that holds no PopcornFS
 //!   (a stand-in for the desktop's Windows disk): Popcorn must leave it
 //!   untouched, and `--smoke` checks it is byte-identical afterwards;
 //! * serial = the kernel console (and user-space stdout/stderr).
 //!
-//! `--smoke` drives the shell over QMP and checks the serial log.
+//! `--smoke` drives the shell over QMP, checks the serial log, and runs
+//! `drmtest` to check the display (QMP screenshots) and the mouse.
 
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -23,7 +25,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
+
 use crate::qmp::Qmp;
+use crate::screen::Screen;
 use crate::{Artifacts, Opts, Result, image, kernel, out_dir};
 
 /// What the kernel prints on entry (version-free since v3.1.1).
@@ -146,7 +151,8 @@ fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
         .arg(format!("if=none,id=stick,format=raw,readonly=on,file={}", art.usb.display()))
         .args(["-device", "qemu-xhci,id=xhci"])
         .args(["-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"])
-        .args(["-device", "usb-kbd,bus=xhci.0"]);
+        .args(["-device", "usb-kbd,bus=xhci.0"])
+        .args(["-device", "usb-mouse,bus=xhci.0"]);
     if let Some((disk, _)) = &files.foreign {
         // Writable on purpose: the test is that nothing writes it.
         c.arg("-drive")
@@ -269,6 +275,7 @@ fn console_grid(log: &str) -> Option<(u16, u16)> {
 }
 
 struct Smoke {
+    tag: String,
     child: Child,
     log: Log,
     qmp: Option<Qmp>,
@@ -312,6 +319,25 @@ impl Smoke {
         self.wait_for(from, expect, Duration::from_secs(45), line)
     }
 
+    /// A screenshot, kept as `target/sovereign/screen-<tag>-<name>.ppm`.
+    fn screenshot(&mut self, name: &str) -> Result<Screen> {
+        let path = out_dir().join(format!("screen-{}-{name}.ppm", self.tag));
+        self.qmp()?.screendump(&path)?;
+        // QEMU writes the file before it answers; allow for a slow disk.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(b) = fs::read(&path)
+                && let Ok(s) = Screen::parse(&b)
+            {
+                return Ok(s);
+            }
+            if Instant::now() > deadline {
+                return Err(format!("screendump {}: no valid PPM", path.display()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Press Ctrl+`key` and wait for `expect` in what follows.
     fn ctrl(&mut self, key: char, expect: &[Expect]) -> Result<usize> {
         let from = self.log.len();
@@ -345,7 +371,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         }
     });
     let mut stderr = child.stderr.take();
-    let mut s = Smoke { child, log: log.clone(), qmp: None, qmp_path: files.qmp.clone() };
+    let mut s = Smoke { tag: tag.to_string(), child, log: log.clone(), qmp: None, qmp_path: files.qmp.clone() };
     println!("xtask: smoke  [{tag}] booting...");
     let started = Instant::now();
     let result = smoke_steps(&mut s);
@@ -448,6 +474,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
+    drmtest_steps(s)?;
     // ^U erases the typed line (the kernel's line discipline).
     let from = s.log.len();
     println!("xtask: smoke  $ echo erased-$SMOKE ^U echo kept-$SMOKE");
@@ -471,6 +498,82 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     Ok(())
 }
 
+/// `(width, height, x, y)` from `drmtest: ready WxH, pointer at X,Y`.
+fn parse_ready(log: &str) -> Option<(u32, u32, u32, u32)> {
+    let l = log.lines().find_map(|l| l.split_once("drmtest: ready ").map(|(_, r)| r))?;
+    let (size, rest) = l.split_once(", pointer at ")?;
+    let (w, h) = size.split_once('x')?;
+    let pos: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == ',').collect();
+    let (x, y) = pos.split_once(',')?;
+    Some((w.parse().ok()?, h.parse().ok()?, x.parse().ok()?, y.parse().ok()?))
+}
+
+/// `drmtest` from the shell: mode setting, the colour bars on screen, a page
+/// flip event, the mouse moving the pointer through `DIRTYFB`, buttons, the
+/// wheel and a key over grabbed evdev devices, then Esc back to the shell.
+fn drmtest_steps(s: &mut Smoke) -> Result {
+    let from = s.log.len();
+    println!("xtask: smoke  $ drmtest");
+    s.qmp()?.type_text("drmtest\n")?;
+    s.wait_for(
+        from,
+        &[text("grabbed"), text("drmtest: page flip to fb "), text("drmtest: ready ")],
+        Duration::from_secs(60),
+        "drmtest start",
+    )?;
+    let (w, h, px, py) = parse_ready(&s.log.since(from)).ok_or("drmtest: unreadable `ready` line")?;
+    let start = Pointer::centred(w, h);
+    if (start.x, start.y) != (px, py) {
+        return Err(format!("drmtest: pointer starts at {px},{py}, expected the centre"));
+    }
+    let shot = s.screenshot("drmtest-bars")?;
+    if (shot.width, shot.height) != (w, h) {
+        return Err(format!("screenshot is {}x{}, drmtest drives {w}x{h}", shot.width, shot.height));
+    }
+    for (i, &colour) in BARS.iter().enumerate() {
+        let x = (2 * i as u32 + 1) * w / 16;
+        for y in [h / 8, h - h / 8] {
+            shot.expect(x, y, colour, &format!("colour bar {i}"))?;
+        }
+    }
+    shot.expect(px + 8, py + 8, CURSOR, "pointer square")?;
+    println!("xtask: smoke  drmtest: {w}x{h} colour bars and pointer on screen");
+
+    // Relative motion moves the square; only the two squares are redrawn.
+    let next = start.moved(40, -24);
+    let from = s.log.len();
+    s.qmp()?.mouse_move(40, -24)?;
+    let want = format!("drmtest: pointer at {},{}", next.x, next.y);
+    s.wait_for(from, &[Expect::Text(want)], Duration::from_secs(20), "mouse motion")?;
+    let shot = s.screenshot("drmtest-moved")?;
+    shot.expect(next.x + 8, next.y + 8, CURSOR, "moved pointer square")?;
+    shot.expect(px + 8, py + 8, bar_color(px + 8, w), "pointer's old place redrawn")?;
+    println!("xtask: smoke  drmtest: pointer moved to {},{} (DIRTYFB)", next.x, next.y);
+
+    let from = s.log.len();
+    s.qmp()?.mouse_click("left")?;
+    s.wait_for(
+        from,
+        &[text("drmtest: button left down"), text("drmtest: button left up")],
+        Duration::from_secs(20),
+        "left click",
+    )?;
+    let from = s.log.len();
+    s.qmp()?.mouse_click("wheel-up")?;
+    s.wait_for(from, &[text("drmtest: wheel ")], Duration::from_secs(20), "wheel")?;
+    let from = s.log.len();
+    s.qmp()?.type_text("a")?;
+    s.wait_for(from, &[text("drmtest: key 30 pressed")], Duration::from_secs(20), "key over evdev")?;
+
+    // Esc ends it; the display goes back to the console and the keys typed
+    // meanwhile never reach the shell.
+    let from = s.log.len();
+    s.qmp()?.chord(&["esc"])?;
+    s.wait_for(from, &[text("drmtest: Esc pressed"), text("drmtest: done")], Duration::from_secs(20), "Esc")?;
+    s.step("echo back-$SMOKE", &[line("back-passed")])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,6 +584,13 @@ mod tests {
         assert!(has_line(t, "smoke-passed"));
         assert!(!has_line(t, "smoke-"));
         assert!(!has_line("x smoke-passed", "smoke-passed"));
+    }
+
+    #[test]
+    fn drmtest_ready_line() {
+        let log = "x\r\ndrmtest: ready 1280x800, pointer at 640,400 (move the mouse; Esc ends)\r\n";
+        assert_eq!(parse_ready(log), Some((1280, 800, 640, 400)));
+        assert_eq!(parse_ready("drmtest: ready soon"), None);
     }
 
     #[test]

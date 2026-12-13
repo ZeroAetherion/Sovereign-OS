@@ -15,6 +15,8 @@ publish.workspace = true
 [dependencies]
 # Read-only path dependency into the pinned kernel submodule (v3.1.1).
 popcorn-fs = { path = "../kernel/popcorn/crates/popcorn-fs" }
+# What drmtest draws (colour bars, pointer square), to check screenshots.
+sovereign-drmtest.workspace = true
 
 [lints]
 workspace = true

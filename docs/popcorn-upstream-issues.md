@@ -7,8 +7,9 @@ release. Each entry lists what we observed (with the source location in the
 release we were pinned to), why Sovereign OS needs it, the proposed change, how
 to accept it, and what changed on the Sovereign side.
 
-PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`). v3.1.1 fixed four of them;
-only PUI-3 is still open.
+PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
+PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
+desktop) and are requested for **v3.1.2**.
 
 | ID | Title | Priority | Status | Issue |
 |----|-------|----------|--------|-------|
@@ -17,6 +18,9 @@ only PUI-3 is still open.
 | [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Open (deferred)** | Zero19-85/Popcorn#3 |
 | [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#4 |
 | [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#5 |
+| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | Open, for v3.1.2 | Zero19-85/Popcorn#7 |
+| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#8 |
+| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#9 |
 
 ---
 
@@ -205,3 +209,92 @@ the `console CxR cells` boot line shows it (80x25 on a serial-only boot).
 - The new `stty size` builtin prints `ROWS COLUMNS`.
 - The smoke test checks that `stty size` matches the boot line's grid. A
   2560x1440 desktop should show `90 320`.
+
+---
+
+## PUI-6: No pseudo-terminals
+
+**Priority:** P0 for the Terminal window (Phase 2 milestone 5). **Status:
+open, requested for v3.1.2** (Zero19-85/Popcorn#7).
+
+**Observed (v3.1.1).**
+- The device table (`popcorn-linux-abi/src/vfs.rs:87`) has `/dev/tty` and
+  `/dev/console`, but no `/dev/ptmx` and no `/dev/pts`.
+- The only terminal is the console (`input.rs:163`, `Input::tty`).
+- `TIOCSCTTY` is a no-op.
+
+**Why.** `sovereign-terminal` must run `sovereign-sh` with line editing, `^C`,
+`^D` and its own window size. Over pipes, the shell would get no echo and no
+editing, and `^C` would have to be faked with `kill(2)`.
+
+**Proposed change.**
+- Unix98 ptys: `/dev/ptmx` (5:2) with `TIOCGPTN` and `TIOCSPTLCK`, and
+  `/dev/pts/N` (136:N).
+- Each slave gets its own instance of the console's line discipline:
+  termios, `ISIG` to its own foreground group, `ECHOCTL`, `TIOCGWINSZ` and
+  `TIOCSWINSZ`.
+- `poll`/`epoll` and `O_NONBLOCK` on both ends.
+- Hang-up semantics as on Linux.
+- `setsid` + `TIOCSCTTY` gives a controlling terminal.
+
+**Acceptance.** Host tests for line editing, `^C`/`^D`, window size per pair,
+hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
+
+**Sovereign side.** `sovereign-sdk::pty` and `sovereign-terminal` wait for it.
+Milestones 1-4 do not need it.
+
+---
+
+## PUI-7: `EVIOCGRAB` does not stop console text
+
+**Priority:** P1. **Status: open, requested for v3.1.2**
+(Zero19-85/Popcorn#8).
+
+**Observed (v3.1.1).** A grab gives the grabber the keyboard's evdev events
+exclusively (`input.rs:304`). However, `linux::input`
+(`popcorn-kernel/src/linux.rs:619`) still hands every report's text to the
+console terminal (`tty_input`), including `ISIG`.
+
+So text typed into a graphical window piles up in the console's line buffer.
+`^C` typed in the GUI also signals the console's foreground process group. If
+the compositor had been started from the console shell, that group would be
+the compositor itself.
+
+**Proposed change.** While event0 is grabbed, drop the console's text and
+`ISIG` processing. Resume when the grab is released or its description is
+closed. Optionally, discard a partial line when the grab starts.
+
+**Sovereign side.**
+- `sovereign-init` never runs the compositor and a console `sovereign-sh`
+  together.
+- It starts the compositor itself, never as the console shell's foreground
+  child.
+- Typed text still collects in the console buffer (up to 4 KiB) until this
+  is fixed.
+
+---
+
+## PUI-8: CPU time is never accounted
+
+**Priority:** P1 for the System Monitor (Phase 2 milestone 4). **Status:
+open, requested for v3.1.2** (Zero19-85/Popcorn#9).
+
+**Observed (v3.1.1).** These all report zeros or constants:
+- `/proc/stat` is `cpu  0 0 0 ...`, with no `cpuN` lines and `btime 0`
+  (`procfs.rs:106`);
+- `utime` and `stime` in `/proc/<pid>/stat` (`procfs.rs:135`);
+- `/proc/loadavg`, which is always `0.00` (`procfs.rs:105`);
+- `getrusage` and `times` (`syscalls.rs:685-693`);
+- the CPU-time clocks, which return the monotonic clock.
+
+**Proposed change.**
+- The scheduler accounts user, system, idle and irq ticks per CPU, and user
+  and system ticks per thread and per process, with children's time added at
+  reap.
+- `/proc/stat` and `/proc/<pid>/stat`, `getrusage`, `times` and the CPU-time
+  clocks report those counters.
+- Optionally, a real `loadavg`.
+
+**Sovereign side.** Until it is fixed, `sovereign-monitor` shows memory,
+processes and uptime, and labels CPU usage "unavailable" rather than showing
+0%.

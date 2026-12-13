@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! A minimal QMP client: types text on the guest's USB keyboard
-//! (`send-key`), the way a person would. Popcorn reads no serial input, so
-//! this is how the smoke test and the headless console reach the shell.
+//! (`send-key`), the way a person would, moves and clicks the USB mouse
+//! (`input-send-event`) and takes screenshots (`screendump`). Popcorn reads
+//! no serial input, so this is how the smoke test and the headless console
+//! reach the guest.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -81,6 +83,36 @@ impl Qmp {
             let keys = keys_for(c).ok_or_else(|| format!("cannot type {c:?} on a US keyboard"))?;
             self.chord(&keys)?;
         }
+        Ok(())
+    }
+
+    /// Move the USB mouse by (`dx`, `dy`).
+    pub fn mouse_move(&mut self, dx: i32, dy: i32) -> Result {
+        self.command(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"rel","data":{{"axis":"x","value":{dx}}}}},{{"type":"rel","data":{{"axis":"y","value":{dy}}}}}]}}}}"#
+        ))?;
+        std::thread::sleep(GAP);
+        Ok(())
+    }
+
+    /// Press and release mouse `button` (`left`, `right`, `middle`,
+    /// `wheel-up`, `wheel-down`).
+    pub fn mouse_click(&mut self, button: &str) -> Result {
+        for down in [true, false] {
+            self.command(&format!(
+                r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":"{button}"}}}}]}}}}"#
+            ))?;
+            std::thread::sleep(Duration::from_millis(u64::from(HOLD_MS)));
+        }
+        std::thread::sleep(GAP);
+        Ok(())
+    }
+
+    /// Save the primary display as a binary PPM at `path` (absolute).
+    pub fn screendump(&mut self, path: &Path) -> Result {
+        let _ = std::fs::remove_file(path);
+        let p = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        self.command(&format!(r#"{{"execute":"screendump","arguments":{{"filename":"{p}"}}}}"#))?;
         Ok(())
     }
 

@@ -1,0 +1,27 @@
+//! The only module of Sovereign OS user space where `unsafe` is permitted.
+//!
+//! Rules (checked by `cargo xtask check` and clippy):
+//! * every `unsafe` block is annotated `#[allow(unsafe_code)]` individually
+//!   and preceded by a `// SAFETY:` comment that states the invariant it
+//!   relies on;
+//! * there are no `unsafe fn`s and no `unsafe trait`s: each kernel call is
+//!   wrapped where its argument is built, so every pointer handed to the
+//!   kernel is derived from a live Rust value in the same function;
+//! * wrappers exported from here are safe and sound for all inputs.
+//!
+//! What lives here:
+//! * [`drm`]: the `/dev/dri` ioctls whose arguments carry user pointers or
+//!   that rustix only offers as `unsafe` (`ioctl(2)` with a raw opcode);
+//! * [`evdev`]: `EVIOCGRAB` and `EVIOCGBIT`;
+//! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers.
+//!
+//! **Shared-memory rule.** A mapping may be exposed as `&mut [u32]` only if
+//! nothing but this process can write it while the borrow lives. That holds
+//! for a DRM dumb buffer (see [`map::Mapping`]). It does **not** hold for
+//! memory another process can write, such as a client's memfd surface mapped
+//! by the compositor: those must stay behind a copy-out wrapper here (atomic
+//! or volatile reads into private memory) and never become a Rust slice.
+
+pub(crate) mod drm;
+pub(crate) mod evdev;
+pub(crate) mod map;

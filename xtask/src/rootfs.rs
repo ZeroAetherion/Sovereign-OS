@@ -7,6 +7,7 @@
 //! * `/sbin/init`          sovereign-init
 //! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
 //!   (PopcornFS deduplicates the extents)
+//! * `/bin/drmtest`        display and input bring-up tool
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`
 
@@ -97,8 +98,12 @@ pub fn make(img: &Path, bins: &Binaries) -> Result {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let init = read(&bins.init)?;
     let sh = read(&bins.sh)?;
-    let mut files: Vec<(String, Vec<u8>)> =
-        vec![("/sbin/init".into(), init), ("/bin/sovereign-sh".into(), sh.clone()), ("/bin/sh".into(), sh)];
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("/sbin/init".into(), init),
+        ("/bin/sovereign-sh".into(), sh.clone()),
+        ("/bin/sh".into(), sh),
+        ("/bin/drmtest".into(), read(&bins.drmtest)?),
+    ];
     files.extend(static_files()?);
 
     if let Some(parent) = img.parent() {

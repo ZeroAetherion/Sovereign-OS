@@ -13,6 +13,7 @@ mod limine;
 mod qemu;
 mod qmp;
 mod rootfs;
+mod screen;
 mod user;
 
 use std::path::{Path, PathBuf};
@@ -201,6 +202,7 @@ fn ci(opts: &Opts) -> Result {
         cargo()
             .current_dir(root())
             .args(["clippy", "--release", "--target", user::TARGET, "-p", "sovereign-init", "-p", "sovereign-sh"])
+            .args(["-p", "sovereign-drmtest"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;
