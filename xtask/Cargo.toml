@@ -13,7 +13,7 @@ license = "GPL-2.0-only"
 publish.workspace = true
 
 [dependencies]
-# Read-only path dependency into the pinned kernel submodule (v3.1.2).
+# Read-only path dependency into the pinned kernel submodule (v3.2.0).
 popcorn-fs = { path = "../kernel/popcorn/crates/popcorn-fs" }
 # What drmtest draws (colour bars, pointer square), and the compositor's
 # desktop model and renderer with its clients' (shell, terminal, monitor):

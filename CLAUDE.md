@@ -2,7 +2,7 @@
 
 ## Project Identity
 - **Repo:** `Zero19-85/Sovereign-OS` (`/home/bobby/sovereign-os`) — brand-new, isolated repo (NOT a fork of Popcorn).
-- **Kernel Foundation:** `kernel/popcorn` — read-only Git submodule pinned strictly to `Zero19-85/Popcorn` annotated tag `v3.1.2` (`d0576be`).
+- **Kernel Foundation:** `kernel/popcorn` — read-only Git submodule pinned strictly to `Zero19-85/Popcorn` annotated tag `v3.2.0` (`fa8eaaa`).
 - **Isolation Rule:** Never read, modify, or reference `/home/bobby/popcorn` outside the pinned `kernel/popcorn` submodule.
 - **Licensing:** Popcorn kernel remains `GPL-2.0-only` (with Syscall/User-Space/Firmware Boundary Exception); all Sovereign OS user-space crates (`crates/*`) use `MIT OR Apache-2.0`. `xtask/` is a host-only build tool and is `GPL-2.0-only` (it links Popcorn's `popcorn-fs` and carries Popcorn's GPT/FAT32 writer); it is never shipped on an image.
 - **Target Triple (Phase 1):** Pure 64-bit `x86_64-unknown-linux-musl` static ELF64 initially for Popcorn's Priority-1 Linux ABI, migrating hot paths to native `popcorn-ring` / `popcorn-bus` SDK crates.
@@ -10,7 +10,7 @@
 
 ## Non-Negotiable Engineering Guardrails
 1. **100% Pure Rust User-Space:** All core OS crates must enable `#![forbid(unsafe_code)]` by default. Any required FFI, syscall, DRM, or `mmap` calls must live strictly inside `crates/sovereign-sdk` and carry explicit `// SAFETY:` comments.
-2. **Never Mutate `kernel/popcorn` Directly:** Treat `kernel/popcorn` as a read-only pinned dependency at `v3.1.2` (`d0576be`). If a kernel bug or missing syscall is discovered, document it in `docs/popcorn-upstream-issues.md` (and file it on `Zero19-85/Popcorn`) for an upstream Popcorn release instead of patching the submodule. A pin bump changes the submodule, `xtask/src/guard.rs` (`POPCORN_TAG`, `POPCORN_COMMIT`) and this file together.
+2. **Never Mutate `kernel/popcorn` Directly:** Treat `kernel/popcorn` as a read-only pinned dependency at `v3.2.0` (`fa8eaaa`). If a kernel bug or missing syscall is discovered, document it in `docs/popcorn-upstream-issues.md` (and file it on `Zero19-85/Popcorn`) for an upstream Popcorn release instead of patching the submodule. A pin bump changes the submodule, `xtask/src/guard.rs` (`POPCORN_TAG`, `POPCORN_COMMIT`) and this file together.
 3. **Render Backend Abstraction:** Future display code (`sovereign-compositor`) must isolate rendering behind a `DisplayBackend` trait—starting with CPU-blitted `/dev/dri/card0` `simpledrm` (2560×1440) while keeping Vulkan/NVIDIA GSP drop-in ready.
 4. **Dual-Boot & Disk Safety:** `cargo xtask usb-image` must build a self-contained, read-only Limine UEFI USB flash image. Never touch, mount, or write to host NVMe Windows partitions during Phases 1–5.
 5. **Automated Test Gates:** Every milestone must pass host unit tests (`cargo test`) and headless QEMU boot/smoke verification before tagging or pushing.
