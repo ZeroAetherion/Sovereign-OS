@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Build the Popcorn kernel from the pinned, read-only `kernel/popcorn`.
+//!
+//! Cargo runs with the submodule as its working directory (so Popcorn's own
+//! `.cargo/config.toml` supplies the kernel target flags) but `--locked`
+//! (its `Cargo.lock` is never rewritten) and with every output in our
+//! `target/kernel`. Nothing is written inside the submodule.
+
+use std::fs;
+use std::path::PathBuf;
+
+use crate::{Result, cargo, elf, popcorn_dir, root, status};
+
+/// Kernel target triple.
+pub const TARGET: &str = "x86_64-unknown-none";
+/// Kernel package / binary.
+pub const BIN: &str = "popcorn-kernel";
+
+/// The 12-digit commit the kernel reports, as Popcorn's own xtask stamps it.
+pub fn commit_stamp() -> &'static str {
+    &crate::guard::POPCORN_COMMIT[..12]
+}
+
+/// The kernel's release line, e.g. `popcorn     v3.1.1 (e94f209a3581)`.
+pub fn version_line() -> String {
+    format!("popcorn     {} ({})", crate::guard::POPCORN_TAG, commit_stamp())
+}
+
+/// Build the kernel; returns the ELF.
+pub fn build(release: bool) -> Result<PathBuf> {
+    let target_dir = root().join("target").join("kernel");
+    let mut cmd = cargo();
+    cmd.current_dir(popcorn_dir())
+        .args(["build", "--locked", "--package", BIN, "--target", TARGET, "--target-dir"])
+        .arg(&target_dir)
+        // Printed by the kernel as `popcorn     v<version> (<commit>)` (v3.1.1+).
+        // The submodule is verified pristine first, so never `-dirty`.
+        .env("POPCORN_COMMIT", commit_stamp());
+    if release {
+        cmd.arg("--release");
+    }
+    status(&mut cmd)?;
+    let elf_path = target_dir.join(TARGET).join(if release { "release" } else { "debug" }).join(BIN);
+    let data = fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
+    elf::check_kernel(&data).map_err(|e| format!("{}: {e}", elf_path.display()))?;
+    println!("xtask: kernel {} ({} KiB)", elf_path.display(), data.len() / 1024);
+    Ok(elf_path)
+}

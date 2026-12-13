@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Sovereign OS host build runner (`cargo xtask ...`).
+//!
+//! Host-only: never shipped on an image. GPL-2.0-only because it links
+//! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
+
+mod elf;
+mod esp;
+mod guard;
+mod image;
+mod kernel;
+mod limine;
+mod qemu;
+mod qmp;
+mod rootfs;
+mod user;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+/// Result with a human-readable error.
+pub type Result<T = ()> = std::result::Result<T, String>;
+
+const USAGE: &str = "\
+cargo xtask <command> [options]
+
+commands:
+  build          guardrails, Popcorn kernel (pinned submodule), sovereign-init +
+                 sovereign-sh (static x86_64-unknown-linux-musl), PopcornFS root
+                 volume target/sovereign/rootfs.img, USB image
+  check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
+                 SDK SAFETY comments, licences
+  test           host unit tests (cargo test --workspace)
+  qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB
+                 keyboard and no NVMe: the root volume is the image's rootfs.img
+                 module, in RAM. Type in the QEMU window, or type lines in this
+                 terminal: they are sent as USB key presses (`^C`, `^D` or `^U`
+                 alone on a line sends that control key)
+  usb-image      build the read-only Limine UEFI USB image (a regular file only;
+                 never a device), with the root volume as the Limine module
+                 /boot/rootfs.img (mounted in RAM, volatile).
+                 Default target/sovereign/sovereign-usb.img
+  fetch-limine   fetch the pinned Limine binary release into target/limine
+  ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
+                 AMD-Vi with a foreign NVMe drive)
+
+options:
+  --release      release kernel (user space is always built --release)
+  --headless     (qemu) no window: serial console in this terminal
+  --smoke        (qemu) headless automated smoke test (exit status = verdict)
+  --amd-iommu    (qemu) emulate AMD-Vi like the reference desktop (default VT-d)
+  --foreign-nvme (qemu) also attach an NVMe drive without PopcornFS (a stand-in
+                 for a Windows disk); --smoke checks it is never written
+  --no-kvm       (qemu) force TCG
+  --memory SIZE  (qemu) guest RAM (default 1G)
+  --smp N        (qemu) guest CPUs (default 4)
+  --out PATH     (usb-image) output file
+  --force        (usb-image) overwrite an existing file outside target/
+";
+
+/// Parsed command-line options.
+#[derive(Debug, Default)]
+pub struct Opts {
+    pub release: bool,
+    pub headless: bool,
+    pub smoke: bool,
+    pub amd_iommu: bool,
+    pub foreign_nvme: bool,
+    pub no_kvm: bool,
+    pub memory: Option<String>,
+    pub smp: Option<String>,
+    pub out: Option<PathBuf>,
+    pub force: bool,
+}
+
+fn parse_opts(args: &[String]) -> Result<Opts> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--release" => o.release = true,
+            "--headless" => o.headless = true,
+            "--smoke" => o.smoke = true,
+            "--amd-iommu" => o.amd_iommu = true,
+            "--foreign-nvme" => o.foreign_nvme = true,
+            "--no-kvm" => o.no_kvm = true,
+            "--memory" => o.memory = Some(value(a)?),
+            "--smp" => o.smp = Some(value(a)?),
+            "--out" => o.out = Some(PathBuf::from(value(a)?)),
+            "--force" => o.force = true,
+            other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
+        }
+    }
+    Ok(o)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else {
+        println!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
+        "build" => build(&opts).map(|_| ()),
+        "check" => guard::check(),
+        "test" => test(),
+        "qemu" => qemu::run(&opts, &build(&opts)?),
+        "usb-image" => usb_image(&opts),
+        "fetch-limine" => limine::fetch().map(|_| ()),
+        "ci" => ci(&opts),
+        "help" | "-h" | "--help" => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask: error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The Sovereign OS repository root.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask lives in the repository").to_path_buf()
+}
+
+/// `target/sovereign`: every artifact xtask writes.
+pub fn out_dir() -> PathBuf {
+    root().join("target").join("sovereign")
+}
+
+/// The pinned kernel submodule.
+pub fn popcorn_dir() -> PathBuf {
+    root().join("kernel").join("popcorn")
+}
+
+/// A `cargo` command with the outer `cargo xtask` invocation's build
+/// settings removed, so nested builds are not steered by them.
+pub fn cargo() -> Command {
+    let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    for v in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "CARGO_BUILD_RUSTFLAGS"]
+    {
+        c.env_remove(v);
+    }
+    c
+}
+
+/// Run `cmd`, failing on a non-zero exit.
+pub fn status(cmd: &mut Command) -> Result {
+    let what = format!("{:?}", cmd.get_program());
+    let st = cmd.status().map_err(|e| format!("cannot run {what}: {e}"))?;
+    if st.success() { Ok(()) } else { Err(format!("{what} failed: {st}")) }
+}
+
+/// Everything `build` produced.
+#[derive(Debug)]
+pub struct Artifacts {
+    pub kernel: PathBuf,
+    pub usb: PathBuf,
+}
+
+fn build(opts: &Opts) -> Result<Artifacts> {
+    guard::check()?;
+    let kernel = kernel::build(opts.release)?;
+    let bins = user::build()?;
+    let rootfs = out_dir().join("rootfs.img");
+    rootfs::make(&rootfs, &bins)?;
+    let usb = image::write(&kernel, &rootfs, &out_dir().join(image::DEFAULT_NAME), false)?;
+    // A build never leaves anything behind in the pinned submodule.
+    guard::check_submodule()?;
+    Ok(Artifacts { kernel, usb })
+}
+
+fn usb_image(opts: &Opts) -> Result {
+    guard::check()?;
+    let kernel = kernel::build(opts.release)?;
+    let bins = user::build()?;
+    let rootfs = out_dir().join("rootfs.img");
+    rootfs::make(&rootfs, &bins)?;
+    let out = opts.out.clone().unwrap_or_else(|| out_dir().join(image::DEFAULT_NAME));
+    let out = image::write(&kernel, &rootfs, &out, opts.force)?;
+    guard::check_submodule()?;
+    image::print_flash_instructions(&out);
+    Ok(())
+}
+
+fn test() -> Result {
+    status(cargo().current_dir(root()).args(["test", "--workspace"]))
+}
+
+fn ci(opts: &Opts) -> Result {
+    guard::check()?;
+    status(cargo().current_dir(root()).args(["fmt", "--all", "--check"]))?;
+    status(cargo().current_dir(root()).args(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
+    status(
+        cargo()
+            .current_dir(root())
+            .args(["clippy", "--release", "--target", user::TARGET, "-p", "sovereign-init", "-p", "sovereign-sh"])
+            .args(["--", "-D", "warnings"]),
+    )?;
+    test()?;
+    let art = build(opts)?;
+    // Intel: no NVMe at all. AMD (the reference desktop): plus a non-Popcorn
+    // NVMe drive that must come out byte-identical.
+    for amd in [false, true] {
+        let o = Opts {
+            smoke: true,
+            headless: true,
+            amd_iommu: amd,
+            foreign_nvme: amd,
+            no_kvm: opts.no_kvm,
+            ..Opts::default()
+        };
+        qemu::run(&o, &art)?;
+    }
+    println!("xtask: ci passed");
+    Ok(())
+}

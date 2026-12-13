@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! QEMU: the USB image booted the way a desktop boots a stick, with a USB
+//! keyboard and the root volume in RAM.
+//!
+//! * q35 + OVMF (fresh NVRAM copy each run), KVM when usable;
+//! * an IOMMU first (Popcorn attaches xHCI and NVMe only behind one):
+//!   Intel VT-d by default, AMD-Vi with `--amd-iommu`;
+//! * the USB image `readonly=on` as `usb-storage` on `qemu-xhci`, booted;
+//!   Limine loads its `/boot/rootfs.img` module, which Popcorn copies into
+//!   RAM and mounts as the root (writable, volatile);
+//! * `usb-kbd` on a root port of the same xHCI (the console's input);
+//! * no NVMe, or with `--foreign-nvme` one drive that holds no PopcornFS
+//!   (a stand-in for the desktop's Windows disk): Popcorn must leave it
+//!   untouched, and `--smoke` checks it is byte-identical afterwards;
+//! * serial = the kernel console (and user-space stdout/stderr).
+//!
+//! `--smoke` drives the shell over QMP and checks the serial log.
+
+use std::fs;
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::qmp::Qmp;
+use crate::{Artifacts, Opts, Result, image, kernel, out_dir};
+
+/// What the kernel prints on entry (version-free since v3.1.1).
+pub const BANNER: &str = "Popcorn Framekernel: Ring 0 Online";
+/// The RAM root, as the kernel reports it.
+const RAM_ROOT: &str = "popcornfs   mounted module /boot/rootfs.img in RAM (volatile, ";
+/// ... and that the module itself is never written.
+const RAM_ROOT_READ_ONLY: &str = "writes stay in RAM, the module is never written";
+/// A drive without PopcornFS is probed and left alone.
+const FOREIGN_UNTOUCHED: &str = "holds no PopcornFS volume (not formatting): not a Popcorn disk, left untouched";
+/// The shell's ready line (`sovereign_sh::READY`).
+const SH_READY: &str = "sovereign-sh: ready";
+/// Size of the foreign NVMe drive.
+const FOREIGN_MIB: usize = 16;
+/// Never acceptable in a log.
+const FORBIDDEN: &[&str] = &[
+    "KERNEL PANIC",
+    "DOUBLE PANIC",
+    "nested CPU exception",
+    "popcorn-frame: unhandled",
+    "handler returned from",
+    "panicked at",
+    "no /sbin/init on the volume",
+    "/sbin/init failed to start",
+    "finished: exit code",
+    "finished: killed by signal",
+    "is not a root image",
+    "boot module(s) refused",
+    ": not copied: ",
+    "mount failed",
+    "mounted ns1",
+];
+
+fn find_firmware(var: &str, candidates: &[&str]) -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os(var) {
+        return Ok(PathBuf::from(p));
+    }
+    candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("OVMF not found (set {var}); install it with `sudo apt install ovmf`"))
+}
+
+fn kvm_usable() -> bool {
+    fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
+}
+
+/// Scratch files of one run.
+struct RunFiles {
+    vars: PathBuf,
+    /// The foreign NVMe drive and its BLAKE3 before the run.
+    foreign: Option<(PathBuf, String)>,
+    qmp: PathBuf,
+}
+
+/// A deterministic disk that is clearly not PopcornFS: pseudo-random
+/// blocks, a GPT header signature at LBA 1 and an NTFS boot sector at 1 MiB,
+/// like the first partition of a Windows drive.
+fn foreign_disk() -> Vec<u8> {
+    let mut d = vec![0u8; FOREIGN_MIB << 20];
+    for (i, block) in d.chunks_mut(4096).enumerate() {
+        let h = popcorn_fs::blake3::hash(format!("sovereign foreign nvme block {i}").as_bytes());
+        for c in block.chunks_mut(32) {
+            c.copy_from_slice(h.as_bytes());
+        }
+    }
+    d[510..512].copy_from_slice(&[0x55, 0xaa]);
+    d[512..520].copy_from_slice(b"EFI PART");
+    d[(1 << 20) + 3..(1 << 20) + 11].copy_from_slice(b"NTFS    ");
+    d
+}
+
+fn prepare(opts: &Opts, tag: &str) -> Result<RunFiles> {
+    let dir = out_dir().join("run");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let vars_template = find_firmware(
+        "OVMF_VARS",
+        &["/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"],
+    )?;
+    let foreign = if opts.foreign_nvme {
+        let path = dir.join(format!("foreign-nvme-{tag}.img"));
+        let bytes = foreign_disk();
+        let _ = fs::remove_file(&path);
+        fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Some((path, image::blake3_hex(&bytes)))
+    } else {
+        None
+    };
+    let files =
+        RunFiles { vars: dir.join(format!("OVMF_VARS-{tag}.fd")), foreign, qmp: dir.join(format!("qmp-{tag}.sock")) };
+    let copy = |from: &Path, to: &Path| {
+        let _ = fs::remove_file(to);
+        fs::copy(from, to).map(|_| ()).map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))
+    };
+    copy(&vars_template, &files.vars)?;
+    let _ = fs::remove_file(&files.qmp);
+    Ok(files)
+}
+
+fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
+    let code = find_firmware(
+        "OVMF_CODE",
+        &["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd"],
+    )?;
+    let mut c = Command::new(std::env::var_os("QEMU").unwrap_or_else(|| "qemu-system-x86_64".into()));
+    c.args(["-machine", "q35", "-m", opts.memory.as_deref().unwrap_or("1G")])
+        .args(["-smp", opts.smp.as_deref().unwrap_or("4"), "-no-reboot", "-serial", "stdio"])
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,unit=0,readonly=on,file={}", code.display()))
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,unit=1,file={}", files.vars.display()));
+    // The IOMMU comes before every PCI device it translates.
+    if opts.amd_iommu {
+        c.args(["-device", "amd-iommu,dma-remap=on"]);
+    } else {
+        c.args(["-device", "intel-iommu"]);
+    }
+    c.arg("-drive")
+        .arg(format!("if=none,id=stick,format=raw,readonly=on,file={}", art.usb.display()))
+        .args(["-device", "qemu-xhci,id=xhci"])
+        .args(["-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"])
+        .args(["-device", "usb-kbd,bus=xhci.0"]);
+    if let Some((disk, _)) = &files.foreign {
+        // Writable on purpose: the test is that nothing writes it.
+        c.arg("-drive")
+            .arg(format!("if=none,id=nvm,format=raw,file={}", disk.display()))
+            .args(["-device", "nvme,serial=foreign0,drive=nvm"]);
+    }
+    c.arg("-qmp").arg(format!("unix:{},server=on,wait=off", files.qmp.display()));
+    if !opts.no_kvm && kvm_usable() {
+        c.args(["-enable-kvm", "-cpu", "host"]);
+    } else {
+        if !opts.no_kvm {
+            eprintln!("xtask: /dev/kvm not usable, using TCG (slow)");
+        }
+        // TCG's `max` implements x86-64-v3, Popcorn's floor.
+        c.args(["-cpu", "max"]);
+    }
+    if opts.headless || opts.smoke {
+        c.args(["-display", "none"]);
+    }
+    Ok(c)
+}
+
+/// Boot interactively, or run the smoke test with `--smoke`.
+pub fn run(opts: &Opts, art: &Artifacts) -> Result {
+    let tag = match (opts.amd_iommu, opts.foreign_nvme) {
+        (false, false) => "intel",
+        (false, true) => "intel-foreign-nvme",
+        (true, false) => "amd",
+        (true, true) => "amd-foreign-nvme",
+    };
+    let files = prepare(opts, tag)?;
+    let mut cmd = command(opts, art, &files)?;
+    if opts.smoke {
+        return smoke(cmd, &files, tag);
+    }
+    println!(
+        "xtask: booting {} ({} IOMMU, root volume in RAM{}). Type in the QEMU window, or type lines here (sent \
+         as USB key presses; a line `^C`, `^D` or `^U` sends that control key). Ctrl+C here quits QEMU.",
+        art.usb.display(),
+        if opts.amd_iommu { "AMD-Vi" } else { "Intel VT-d" },
+        if opts.foreign_nvme { ", plus a foreign NVMe drive" } else { "" }
+    );
+    let mut child = cmd.stdin(Stdio::null()).spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let qmp_path = files.qmp.clone();
+    std::thread::spawn(move || forward_stdin(&qmp_path));
+    let st = child.wait().map_err(|e| e.to_string())?;
+    println!("\nxtask: QEMU exited ({st})");
+    Ok(())
+}
+
+/// Send each line typed in this terminal to the guest keyboard.
+fn forward_stdin(qmp: &Path) {
+    let mut q = match Qmp::connect(qmp, Duration::from_secs(30)) {
+        Ok(q) => q,
+        Err(e) => {
+            eprintln!("xtask: terminal input disabled: {e}");
+            return;
+        }
+    };
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { return };
+        let r = match line.trim().strip_prefix('^').map(|k| k.chars().collect::<Vec<_>>()) {
+            Some(k) if k.len() == 1 && k[0].is_ascii_alphabetic() => q.ctrl(k[0]),
+            _ => q.type_text(&format!("{line}\n")),
+        };
+        if let Err(e) = r {
+            eprintln!("xtask: {e}");
+        }
+    }
+}
+
+/// The serial log, collected by a reader thread.
+#[derive(Clone)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().map(|g| g.clone()).unwrap_or_default()).into_owned()
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    /// Log text from byte `from` on.
+    fn since(&self, from: usize) -> String {
+        let g = self.0.lock().map(|g| g.clone()).unwrap_or_default();
+        String::from_utf8_lossy(g.get(from..).unwrap_or_default()).into_owned()
+    }
+}
+
+/// Whether `text` has a line that is exactly `line` (ignoring `\r`).
+fn has_line(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l.trim_end_matches('\r') == line)
+}
+
+/// What a smoke step waits for.
+enum Expect {
+    /// A substring of the log after the step started.
+    Text(String),
+    /// A whole output line after the step started.
+    Line(String),
+}
+
+fn text(t: &str) -> Expect {
+    Expect::Text(t.to_string())
+}
+
+fn line(l: &str) -> Expect {
+    Expect::Line(l.to_string())
+}
+
+/// `(columns, rows)` from the kernel's `..., console CxR cells` boot line.
+fn console_grid(log: &str) -> Option<(u16, u16)> {
+    let l =
+        log.lines().map(|l| l.trim_end_matches('\r')).find(|l| l.contains("framebuffer ") && l.ends_with(" cells"))?;
+    let grid = l.rsplit("console ").next()?.strip_suffix(" cells")?;
+    let (c, r) = grid.split_once('x')?;
+    Some((c.parse().ok()?, r.parse().ok()?))
+}
+
+struct Smoke {
+    child: Child,
+    log: Log,
+    qmp: Option<Qmp>,
+    qmp_path: PathBuf,
+}
+
+impl Smoke {
+    fn wait_for(&mut self, from: usize, expect: &[Expect], timeout: Duration, what: &str) -> Result {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let text = self.log.since(from);
+            let ok = expect.iter().all(|e| match e {
+                Expect::Text(t) => text.contains(t.as_str()),
+                Expect::Line(l) => has_line(&text, l),
+            });
+            if ok {
+                return Ok(());
+            }
+            if let Ok(Some(st)) = self.child.try_wait() {
+                return Err(format!("{what}: QEMU exited early ({st})"));
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{what}: timed out after {}s", timeout.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn qmp(&mut self) -> Result<&mut Qmp> {
+        if self.qmp.is_none() {
+            self.qmp = Some(Qmp::connect(&self.qmp_path, Duration::from_secs(30))?);
+        }
+        self.qmp.as_mut().ok_or_else(|| "qmp unavailable".to_string())
+    }
+
+    /// Type `line` + Enter and wait for `expect` in what follows.
+    fn step(&mut self, line: &str, expect: &[Expect]) -> Result {
+        let from = self.log.len();
+        println!("xtask: smoke  $ {line}");
+        self.qmp()?.type_text(&format!("{line}\n"))?;
+        self.wait_for(from, expect, Duration::from_secs(45), line)
+    }
+
+    /// Press Ctrl+`key` and wait for `expect` in what follows.
+    fn ctrl(&mut self, key: char, expect: &[Expect]) -> Result<usize> {
+        let from = self.log.len();
+        println!("xtask: smoke  ^{}", key.to_ascii_uppercase());
+        self.qmp()?.ctrl(key)?;
+        self.wait_for(from, expect, Duration::from_secs(30), &format!("Ctrl+{}", key.to_ascii_uppercase()))?;
+        Ok(from)
+    }
+}
+
+fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
+    let log_path = out_dir().join(format!("smoke-{tag}.log"));
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let log = Log(Arc::new(Mutex::new(Vec::new())));
+    let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
+    let sink = log.clone();
+    let reader = std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut g) = sink.0.lock() {
+                g.extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
+    let mut stderr = child.stderr.take();
+    let mut s = Smoke { child, log: log.clone(), qmp: None, qmp_path: files.qmp.clone() };
+    println!("xtask: smoke  [{tag}] booting...");
+    let started = Instant::now();
+    let result = smoke_steps(&mut s);
+
+    // Make sure QEMU is gone, then judge the whole log.
+    if result.is_err() {
+        let _ = s.child.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exit = loop {
+        match s.child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() > deadline => {
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break None,
+        }
+    };
+    let _ = reader.join();
+    let mut err_text = String::new();
+    if let Some(e) = stderr.as_mut() {
+        let _ = e.read_to_string(&mut err_text);
+    }
+    let text = log.text();
+    let _ = fs::File::create(&log_path).and_then(|mut f| f.write_all(text.as_bytes()));
+
+    let mut problems = Vec::new();
+    if let Err(e) = result {
+        problems.push(e);
+    } else {
+        match exit {
+            Some(st) if st.success() => {}
+            Some(st) => problems.push(format!("QEMU exited with {st} after poweroff")),
+            None => problems.push("QEMU did not exit after poweroff".into()),
+        }
+    }
+    let version = kernel::version_line();
+    let storage = if files.foreign.is_some() { FOREIGN_UNTOUCHED } else { "storage     no NVMe controller" };
+    for want in [
+        BANNER,
+        version.as_str(),
+        storage,
+        RAM_ROOT,
+        RAM_ROOT_READ_ONLY,
+        "/sbin/init started as pid",
+        "sovereign-init: Sovereign OS",
+    ] {
+        if !text.contains(want) {
+            problems.push(format!("log lacks {want:?}"));
+        }
+    }
+    if let Some((disk, before)) = &files.foreign {
+        match fs::read(disk) {
+            Ok(b) if image::blake3_hex(&b) == *before => {
+                println!("xtask: smoke  [{tag}] foreign NVMe drive unchanged (BLAKE3 {})", &before[..16]);
+            }
+            Ok(_) => problems.push(format!("the foreign NVMe drive {} was WRITTEN", disk.display())),
+            Err(e) => problems.push(format!("{}: {e}", disk.display())),
+        }
+    }
+    for bad in FORBIDDEN {
+        if text.contains(bad) {
+            problems.push(format!("log contains {bad:?}"));
+        }
+    }
+    if problems.is_empty() {
+        println!("xtask: smoke  [{tag}] PASS in {}s (log {})", started.elapsed().as_secs(), log_path.display());
+        Ok(())
+    } else {
+        let tail: Vec<&str> = text.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        eprintln!("---- last lines of {} ----\n{}\n----", log_path.display(), tail.join("\n"));
+        if !err_text.trim().is_empty() {
+            eprintln!("---- QEMU stderr ----\n{}\n----", err_text.trim());
+        }
+        Err(format!("smoke [{tag}] FAILED:\n  {}", problems.join("\n  ")))
+    }
+}
+
+fn smoke_steps(s: &mut Smoke) -> Result {
+    // Boot -> Popcorn -> RAM root -> sovereign-init (pid 1) -> sovereign-sh.
+    s.wait_for(
+        0,
+        &[text(BANNER), text(RAM_ROOT), text("sovereign-init: Sovereign OS"), text(SH_READY), text("# ")],
+        Duration::from_secs(180),
+        "boot to the shell",
+    )?;
+    println!("xtask: smoke  shell ready");
+    // Typed on the USB keyboard; `$SMOKE` keeps the echoed input from matching.
+    s.step("export SMOKE=passed; echo smoke-$SMOKE", &[line("smoke-passed")])?;
+    s.step("uname -sr", &[line("Linux 6.6.0-popcorn")])?;
+    // TIOCGWINSZ is the framebuffer console's grid (PUI-5).
+    let (cols, rows) = console_grid(&s.log.text()).ok_or("log lacks the `console CxR cells` boot line")?;
+    s.step("stty size", &[line(&format!("{rows} {cols}"))])?;
+    s.step("ls -1 /sbin /bin", &[line("init"), line("sovereign-sh")])?;
+    s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
+    // The RAM root is writable.
+    s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
+    s.step("ps", &[text(" init"), text("sovereign-sh")])?;
+    s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
+    // ^U erases the typed line (the kernel's line discipline).
+    let from = s.log.len();
+    println!("xtask: smoke  $ echo erased-$SMOKE ^U echo kept-$SMOKE");
+    s.qmp()?.type_text("echo erased-$SMOKE")?;
+    s.qmp()?.ctrl('u')?;
+    s.step("echo kept-$SMOKE", &[line("kept-passed")])?;
+    if has_line(&s.log.since(from), "erased-passed") {
+        return Err("^U: the erased line still ran".into());
+    }
+    // ^C (ISIG) reaches the foreground child, not the shell; echoed as ^C.
+    println!("xtask: smoke  $ /bin/sh -c 'sleep 30'");
+    s.qmp()?.type_text("/bin/sh -c 'sleep 30'\n")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    s.ctrl('c', &[text("^C")])?;
+    s.step("echo int-$?", &[line("int-130")])?;
+    // ^D on an empty line is end-of-file: the shell leaves, init restarts it.
+    s.ctrl('d', &[text("ended: exit code 0; restarting"), text(SH_READY)])?;
+    s.step("exit 7", &[text("ended: exit code 7; restarting"), text(SH_READY)])?;
+    // Clean power-off through init: sync, then ACPI S5.
+    s.step("poweroff", &[text("sovereign-init: shutdown requested: power off"), text("ACPI S5")])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_matching() {
+        let t = "sovereign:/# echo smoke-$SMOKE\r\nsmoke-passed\r\nsovereign:/# ";
+        assert!(has_line(t, "smoke-passed"));
+        assert!(!has_line(t, "smoke-"));
+        assert!(!has_line("x smoke-passed", "smoke-passed"));
+    }
+
+    #[test]
+    fn grid_from_the_boot_line() {
+        let log = "  popcorn     v3.1.1 (e94f209a3581)\r\n  framebuffer 2560x1440 32bpp (r8@16 g8@8 b8@0), console 320x90 cells\r\n";
+        assert_eq!(console_grid(log), Some((320, 90)));
+        assert_eq!(console_grid("no framebuffer"), None);
+    }
+
+    #[test]
+    fn foreign_disk_is_deterministic_and_not_popcornfs() {
+        let d = foreign_disk();
+        assert_eq!(d.len(), FOREIGN_MIB << 20);
+        assert_eq!(&d[512..520], b"EFI PART");
+        assert_eq!(image::blake3_hex(&d), image::blake3_hex(&foreign_disk()));
+    }
+}

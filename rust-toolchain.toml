@@ -1,0 +1,9 @@
+[toolchain]
+# Must match kernel/popcorn/rust-toolchain.toml exactly: xtask links Popcorn's
+# `popcorn-fs` (which needs the same nightly) and builds the pinned kernel.
+channel = "nightly-2026-12-10"
+components = ["rust-src", "llvm-tools", "rustfmt", "clippy"]
+# x86_64-unknown-linux-musl: Sovereign OS user space (static ELF64).
+# x86_64-unknown-none: the Popcorn kernel, built from the pinned submodule.
+targets = ["x86_64-unknown-linux-musl", "x86_64-unknown-none"]
+profile = "minimal"

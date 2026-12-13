@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! The PopcornFS root volume, written on the host with Popcorn's own
+//! `popcorn-fs` (the same copy-on-write tree the kernel mounts from NVMe
+//! namespace 1).
+//!
+//! Layout:
+//! * `/sbin/init`          sovereign-init
+//! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
+//!   (PopcornFS deduplicates the extents)
+//! * everything under the repository's `rootfs/` (except `README.md`)
+//! * empty `/root`, `/tmp`, `/var`, `/var/log`
+
+use std::fs::{self, File};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+use popcorn_fs::{BLOCK_SIZE, BlockDevice, IoError, PopcornFs};
+
+use crate::user::Binaries;
+use crate::{Result, root};
+
+/// Volume size. PopcornFS needs room for copy-on-write commits.
+pub const SIZE_MIB: u64 = 64;
+
+const DIRS: &[&str] = &["/bin", "/sbin", "/etc", "/root", "/tmp", "/var", "/var/log"];
+
+/// A raw image file as a PopcornFS block device.
+struct FileDisk {
+    file: File,
+    blocks: u64,
+}
+
+fn io_err(e: std::io::Error) -> IoError {
+    IoError::Device(e.raw_os_error().unwrap_or(0x1_0000) as u32)
+}
+
+impl FileDisk {
+    fn offset(&self, start: u64, len: usize) -> std::result::Result<u64, IoError> {
+        let n = (len / BLOCK_SIZE) as u64;
+        if len == 0 || !len.is_multiple_of(BLOCK_SIZE) || start.checked_add(n).is_none_or(|e| e > self.blocks) {
+            return Err(IoError::OutOfRange);
+        }
+        Ok(start * BLOCK_SIZE as u64)
+    }
+}
+
+impl BlockDevice for FileDisk {
+    fn block_count(&self) -> u64 {
+        self.blocks
+    }
+
+    fn read_blocks(&mut self, start: u64, buf: &mut [u8]) -> std::result::Result<(), IoError> {
+        let at = self.offset(start, buf.len())?;
+        self.file.read_exact_at(buf, at).map_err(io_err)
+    }
+
+    fn write_blocks(&mut self, start: u64, data: &[u8]) -> std::result::Result<(), IoError> {
+        let at = self.offset(start, data.len())?;
+        self.file.write_all_at(data, at).map_err(io_err)
+    }
+
+    fn flush(&mut self) -> std::result::Result<(), IoError> {
+        self.file.sync_data().map_err(io_err)
+    }
+}
+
+/// Files from the repository's `rootfs/` directory: `(volume path, contents)`.
+fn static_files() -> Result<Vec<(String, Vec<u8>)>> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, base, out)?;
+            } else if p.is_file() {
+                let rel = p.strip_prefix(base).map_err(|e| e.to_string())?;
+                if rel == Path::new("README.md") {
+                    continue;
+                }
+                let data = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                out.push((format!("/{}", rel.display()), data));
+            }
+        }
+        Ok(())
+    }
+    let base = root().join("rootfs");
+    let mut out = Vec::new();
+    walk(&base, &base, &mut out)?;
+    Ok(out)
+}
+
+/// Write a fresh root volume to `img`.
+pub fn make(img: &Path, bins: &Binaries) -> Result {
+    let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let init = read(&bins.init)?;
+    let sh = read(&bins.sh)?;
+    let mut files: Vec<(String, Vec<u8>)> =
+        vec![("/sbin/init".into(), init), ("/bin/sovereign-sh".into(), sh.clone()), ("/bin/sh".into(), sh)];
+    files.extend(static_files()?);
+
+    if let Some(parent) = img.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    // A brand-new file every time (never an old image modified in place).
+    let _ = fs::remove_file(img);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(img)
+        .map_err(|e| format!("{}: {e}", img.display()))?;
+    file.set_len(SIZE_MIB << 20).map_err(|e| e.to_string())?;
+    let mut disk = FileDisk { file, blocks: (SIZE_MIB << 20) / BLOCK_SIZE as u64 };
+
+    // Deterministic volume UUID from the contents.
+    let mut seed = b"sovereign-os rootfs\0".to_vec();
+    for (p, d) in &files {
+        seed.extend_from_slice(p.as_bytes());
+        seed.extend_from_slice(popcorn_fs::blake3::hash(d).as_bytes());
+    }
+    let uuid: [u8; 16] =
+        *popcorn_fs::blake3::hash(&seed).as_bytes().first_chunk().ok_or("blake3 digest shorter than 16 bytes")?;
+
+    PopcornFs::format(&mut disk, uuid).map_err(|e| format!("format: {e:?}"))?;
+    // The MAC key only authenticates extended attributes; none are written.
+    let mut fs = PopcornFs::mount(disk, [0; 32]).map_err(|e| format!("mount: {e:?}"))?;
+    let fail = |what: &str, e: popcorn_fs::FsError| format!("{what}: {e:?}");
+    for d in DIRS {
+        fs.mkdir(d).map_err(|e| fail(d, e))?;
+    }
+    for (path, data) in &files {
+        // Parent directories of rootfs/ files (e.g. /etc/sovereign).
+        let mut parent = String::new();
+        for comp in path.trim_start_matches('/').split('/').collect::<Vec<_>>().split_last().map_or(&[][..], |(_, d)| d)
+        {
+            parent.push('/');
+            parent.push_str(comp);
+            if !DIRS.contains(&parent.as_str()) {
+                let _ = fs.mkdir(&parent);
+            }
+        }
+        fs.write_file(path, data).map_err(|e| fail(path, e))?;
+    }
+    fs.commit().map_err(|e| fail("commit", e))?;
+    let info = fs.info();
+    let disk = fs.unmount().map_err(|e| fail("unmount", e))?;
+
+    // Read it back through a fresh mount: every file must match.
+    let mut fs = PopcornFs::mount(disk, [0; 32]).map_err(|e| format!("re-mount: {e:?}"))?;
+    for (path, data) in &files {
+        let back = fs.read_file(path).map_err(|e| fail(path, e))?;
+        if &back != data {
+            return Err(format!("{path}: read back differs from what was written"));
+        }
+    }
+    fs.unmount().map_err(|e| fail("unmount", e))?;
+
+    println!(
+        "xtask: rootfs {} ({SIZE_MIB} MiB PopcornFS, {} of {} blocks used, {} files verified)",
+        img.display(),
+        info.used_blocks,
+        info.total_blocks,
+        files.len()
+    );
+    Ok(())
+}

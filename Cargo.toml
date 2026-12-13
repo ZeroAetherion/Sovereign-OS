@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sovereign-sdk",
+    "crates/sovereign-init",
+    "crates/sovereign-sh",
+    "xtask",
+]
+# The pinned Popcorn kernel is its own workspace. Excluding it keeps the
+# `popcorn-fs` path dependency of xtask inside Popcorn's workspace (read-only).
+exclude = ["kernel/popcorn"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["The Sovereign OS Contributors"]
+repository = "https://github.com/Zero19-85/Sovereign-OS"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+sovereign-sdk = { path = "crates/sovereign-sdk" }
+
+# Guardrail 1: every crate forbids `unsafe`. Only sovereign-sdk opts out
+# (it declares its own lints) and confines `unsafe` to its `sys` module.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,27 @@
+[package]
+name = "sovereign-sdk"
+description = "Sovereign OS SDK: typed, safe wrappers over Popcorn's Linux personality (console, power, processes, system info, evdev). The only Sovereign crate permitted controlled `unsafe`."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Pure-Rust syscalls (linux_raw backend, no libc calls) with safe APIs. Only
+# this crate depends on it: the rest of Sovereign OS calls the kernel through
+# the SDK.
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process", "system", "termios"] }
+
+# Not `[lints] workspace = true`: the workspace forbids `unsafe`, and this crate
+# is the single place it may appear (`deny`, lifted only inside `sys`).
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"

@@ -1,0 +1,19 @@
+[package]
+name = "sovereign-sh"
+description = "Sovereign OS bring-up and recovery shell: pipelines, redirection, variables and built-in tools on Popcorn's console and USB HID keyboard."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sovereign-sh"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+
+[lints]
+workspace = true
