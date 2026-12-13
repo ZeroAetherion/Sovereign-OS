@@ -135,7 +135,7 @@ impl Engine {
     ) -> io::Result<Self> {
         let audit = Audit::open(&state.join("audit.jsonl"), redactor.clone())?;
         let history = History::open(&state.join("history.jsonl"), redactor.clone())?;
-        let snapshots = Snapshots::new(&state.join("snapshots"))?;
+        let snapshots = Snapshots::new(&state.join("snapshots"), &[state, &tools.keys_dir])?;
         Ok(Self {
             provider,
             transport,
@@ -226,8 +226,17 @@ impl Engine {
             let snap = if tier == Tier::Guarded {
                 let paths: Vec<&str> = p.plan.paths.iter().map(String::as_str).collect();
                 match self.snapshots.take(&paths) {
-                    Ok(s) => {
-                        self.audit("snapshot", &format!("{s} before #{id}: {}", p.plan.paths.join(", ")));
+                    Ok((s, record)) => {
+                        let why = self.snapshots.fallback().map(|w| format!(" (not a kernel snapshot: {w})"));
+                        self.audit(
+                            "snapshot",
+                            &format!(
+                                "{s} before #{id}: {}: {}{}",
+                                record.describe(),
+                                p.plan.paths.join(", "),
+                                why.unwrap_or_default()
+                            ),
+                        );
                         Some(s)
                     }
                     Err(e) => {
@@ -276,9 +285,8 @@ impl Engine {
     /// Undo a Tier-3 action with its snapshot.
     pub fn rollback(&mut self, snapshot: &str) -> Result<String, String> {
         match self.snapshots.rollback(snapshot) {
-            Ok(m) => {
-                let paths: Vec<String> = m.iter().map(|s| s.path.clone()).collect();
-                let msg = format!("{snapshot} restored: {}", paths.join(", "));
+            Ok(record) => {
+                let msg = format!("{snapshot} restored ({}): {}", record.describe(), record.paths().join(", "));
                 self.audit("rollback", &msg);
                 Ok(msg)
             }

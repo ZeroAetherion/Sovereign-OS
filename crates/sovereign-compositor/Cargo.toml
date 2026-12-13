@@ -16,6 +16,9 @@ path = "src/main.rs"
 sovereign-sdk.workspace = true
 sovereign-gfx.workspace = true
 sovereign-wire.workspace = true
+# The private protocol to /bin/sovereign-ai (`sovereign_ai::ipc`): the
+# Quick Box and the approval prompts are the compositor's.
+sovereign-ai.workspace = true
 
 [lints]
 workspace = true

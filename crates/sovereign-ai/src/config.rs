@@ -58,6 +58,14 @@ pub fn check_local_url(url: &Url) -> Result<(), String> {
     }
 }
 
+/// A model name: 1..=128 visible ASCII characters.
+pub fn check_model(m: &str) -> Result<(), String> {
+    if m.is_empty() || m.len() > 128 || !m.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("not a model name".into());
+    }
+    Ok(())
+}
+
 impl Config {
     /// A provider's settings.
     pub fn get(&self, id: ProviderId) -> &Settings {
@@ -82,6 +90,18 @@ impl Config {
     /// Set a key (typed into the Quick Box).
     pub fn set_key(&mut self, id: ProviderId, key: Secret) {
         self.get_mut(id).key = Some(key);
+    }
+
+    /// Use the model server at `url` (checked like `local_url`) with
+    /// `model` (typed into the Quick Box).
+    pub fn set_local(&mut self, url: &str, model: &str) -> Result<(), String> {
+        let url = Url::parse(url).map_err(|e| format!("local_url: {e}"))?;
+        check_local_url(&url)?;
+        check_model(model)?;
+        let s = self.get_mut(ProviderId::Local);
+        s.base = url;
+        s.model = model.to_string();
+        Ok(())
     }
 
     /// Every configured secret.
@@ -117,9 +137,7 @@ impl Config {
                     c.get_mut(ProviderId::Local).base = url;
                 }
                 "claude_model" | "gemini_model" | "xai_model" | "local_model" => {
-                    if v.len() > 128 || !v.bytes().all(|b| b.is_ascii_graphic()) {
-                        return Err(format!("line {at}: `{k}` is not a model name"));
-                    }
+                    check_model(v).map_err(|_| format!("line {at}: `{k}` is not a model name"))?;
                     let id = ProviderId::from_name(k.trim_end_matches("_model")).unwrap_or(ProviderId::Local);
                     c.get_mut(id).model = v.to_string();
                 }
@@ -159,5 +177,13 @@ mod tests {
             assert!(!e.contains("sk-"), "errors never echo values: {e}");
         }
         assert!(Config::parse("local_url = https://models.example.com/v1").is_ok(), "https anywhere");
+
+        let mut c = Config::default();
+        assert!(!c.usable(ProviderId::Local));
+        c.set_local("http://10.0.2.102:8080/v1", "smoke-model").expect("private LAN");
+        assert!(c.usable(ProviderId::Local));
+        assert_eq!(c.get(ProviderId::Local).model, "smoke-model");
+        assert!(c.set_local("http://8.8.8.8/v1", "m").is_err(), "plain http to the internet");
+        assert!(c.set_local("http://10.0.0.1/v1", "two words").is_err(), "model name");
     }
 }

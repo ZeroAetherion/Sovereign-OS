@@ -16,13 +16,16 @@
 //! * a `virtio-net-pci` NIC (behind the IOMMU) on QEMU's user-mode network:
 //!   DHCP lease 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3, and two
 //!   test services forwarded to the host: an echo (`cat`) at
-//!   [`ECHO_ADDR`]:7 and `cargo xtask tls-serve` (TLS 1.3 with the
-//!   TEST-ONLY certificate) at [`tls_serve::ADDR`]:443;
+//!   [`ECHO_ADDR`]:7, `cargo xtask tls-serve` (TLS 1.3 with the
+//!   TEST-ONLY certificate) at [`tls_serve::ADDR`]:443 and `cargo xtask
+//!   ai-mock` (a scripted OpenAI-compatible model server) at
+//!   [`ai_mock::ADDR`]:[`ai_mock::PORT`];
 //! * serial = the kernel console (and user-space stdout/stderr).
 //!
 //! `--smoke` boots to the desktop and drives it with the USB mouse and
 //! keyboard over QMP, checking screenshots against reference frames
-//! (`desktop`); switches to the console shell and drives it, including
+//! (`desktop`), including the Quick Box asking `sovereign-ai` (on
+//! `ai-mock`) to inspect the machine and, approved, write a file; switches to the console shell and drives it, including
 //! `drmtest`, the `sovereign-netd` and `sovereign-ai` selftests and live
 //! networking (`nettest`: lease, DNS, sinkhole, TCP echo, TLS 1.3 HTTPS,
 //! deny list, the kernel's policy);
@@ -41,7 +44,7 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, image, kernel, out_dir, tls_serve};
+use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, out_dir, tls_serve};
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
 pub const ECHO_ADDR: &str = "10.0.2.100";
@@ -55,8 +58,10 @@ fn netdev() -> Result<String> {
         format!("xtask's path {} cannot go into a QEMU option (comma, space or not UTF-8)", exe.display())
     })?;
     Ok(format!(
-        "user,id=net0,guestfwd=tcp:{ECHO_ADDR}:7-cmd:cat,guestfwd=tcp:{}:443-cmd:{exe} tls-serve",
-        tls_serve::ADDR
+        "user,id=net0,guestfwd=tcp:{ECHO_ADDR}:7-cmd:cat,guestfwd=tcp:{}:443-cmd:{exe} tls-serve,guestfwd=tcp:{}:{}-cmd:{exe} ai-mock",
+        tls_serve::ADDR,
+        ai_mock::ADDR,
+        ai_mock::PORT
     ))
 }
 
@@ -467,6 +472,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         "sovereign-netd: using NIC ",
         "sovereign-netd: DHCP lease 10.0.2.15/24",
         "sovereign-netd: link configured: address 10.0.2.15",
+        "sovereign-ai: kernel capabilities: kept ",
     ] {
         if !text.contains(want) {
             problems.push(format!("log lacks {want:?}"));
@@ -547,6 +553,27 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // What `stty size` said in the terminal snapped to half the screen: the
     // pty took the resized grid (TIOCSWINSZ).
     s.step("cat /tmp/snap.txt", &[line(&snapped_size)])?;
+    // What the assistant wrote on the desktop once approved, and its audit
+    // log: the hash chain holds, and the approval and the write are in it.
+    s.step(&format!("cat {}", ai_mock::NOTE_PATH), &[line(ai_mock::NOTE.trim_end())])?;
+    let note = format!("{} ({} bytes)", ai_mock::NOTE_PATH, ai_mock::NOTE.len());
+    s.step(
+        "sovereign-ai --audit",
+        &[
+            text("sovereign-ai: audit /var/lib/sovereign-ai/audit.jsonl: "),
+            text(" entries, hash chain verified"),
+            text(&format!(
+                "provider: local model server http://{}:{}/v1, model {}",
+                ai_mock::ADDR,
+                ai_mock::PORT,
+                ai_mock::MODEL
+            )),
+            text("tool: system_info (tier 1)"),
+            text(&format!("approval: #1 requested (tier 2): create {note}")),
+            text(&format!("approval: #1 approved: create {note}")),
+            text(&format!("tool: write_file (tier 2): wrote {note}")),
+        ],
+    )?;
     let from = s.log.len();
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
     leftovers(&s.log.since(from))?;
@@ -560,7 +587,13 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // The assistant end to end against a scripted provider: tiers,
     // approvals, snapshot and rollback, the audit chain, key redaction,
     // inspecting this machine's /proc.
-    s.step("sovereign-ai --selftest", &[text("sovereign-ai: selftest ok: ")])?;
+    let from = s.log.len();
+    // Tier 3 must be a real PopcornFS directory snapshot ('P' ioctls),
+    // never the copy fallback (the selftest refuses it on Popcorn too).
+    s.step("sovereign-ai --selftest", &[text("sovereign-ai: selftest ok: "), text("tier 3 kernel snapshot+rollback")])?;
+    let summary = s.log.since(from);
+    let summary = summary.lines().find(|l| l.contains("selftest ok: ")).unwrap_or("").trim().to_string();
+    println!("xtask: smoke  {summary}");
     if s.log.text().contains("selftest FAILED") {
         return Err("a daemon selftest failed".into());
     }
@@ -649,7 +682,7 @@ fn leftovers(ps: &str) -> Result {
             _ => None,
         })
         .collect();
-    for gone in ["sovereign-shell", "sovereign-terminal", "sovereign-monitor", "sh"] {
+    for gone in ["sovereign-shell", "sovereign-terminal", "sovereign-monitor", "sovereign-ai", "sh"] {
         if comms.contains(&gone) {
             return Err(format!("{gone} outlived the desktop session (ps: {comms:?})"));
         }

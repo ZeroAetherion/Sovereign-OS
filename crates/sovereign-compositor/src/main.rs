@@ -4,7 +4,11 @@
 //!    and grabs every keyboard and mouse under `/dev/input`.
 //! 2. Listens at `sovereign_wire::SOCKET` and starts [`SHELL`], the first
 //!    client (restarted with back-off if it dies, at most
-//!    [`SHELL_RESTARTS`] times).
+//!    [`SHELL_RESTARTS`] times), and [`AI`], the assistant service behind
+//!    the Quick Box (the same back-off). It connects to the assistant's
+//!    private socket (`sovereign_ai::ipc::SOCKET`, which only accepts its
+//!    parent) and talks to nothing there but the process it started; the
+//!    Quick Box is offline while that link is down.
 //! 3. Runs one epoll loop: input events, client requests and key-repeat /
 //!    clock / tray timers update the [`Desktop`] (the tray samples
 //!    `/proc/stat` and `/proc/meminfo` every [`TELEMETRY_MS`]); its damage
@@ -14,7 +18,7 @@
 //!    reading or breaks the protocol is disconnected, never waited for.
 //! 4. Exits with the hand-off code the user chose (202 console session,
 //!    201 restart, 200 power off), after closing every client and ending
-//!    the shell. If the desktop cannot run here (no display, no input), it
+//!    the shell and the assistant. If the desktop cannot run here (no display, no input), it
 //!    exits 202 at once so init starts the console.
 //!
 //! Log lines go to stdout (the serial console keeps them while the screen
@@ -26,6 +30,7 @@ use std::collections::VecDeque;
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sovereign_ai::ipc;
 use sovereign_compositor::backend::{DisplayBackend, draw_frame};
 use sovereign_compositor::desktop::Desktop;
 use sovereign_compositor::input::Translator;
@@ -50,6 +55,12 @@ const TELEMETRY_MS: u64 = 1000;
 const SHELL: &str = "/bin/sovereign-shell";
 /// How often the shell is restarted after dying, per session.
 const SHELL_RESTARTS: u32 = 5;
+/// The assistant service.
+const AI: &str = "/bin/sovereign-ai";
+/// How often [`AI`] is restarted after it ends unasked.
+const AI_RESTARTS: u32 = 5;
+/// Pause between attempts to connect to the assistant (ms).
+const AI_RETRY_MS: u64 = 200;
 /// Most clients connected at once.
 const MAX_CLIENTS: usize = 8;
 /// Most bytes queued for a client that is not reading.
@@ -60,6 +71,7 @@ const READS_PER_WAKE: usize = 16;
 /// epoll tokens: input devices are their index.
 const LISTEN: u64 = 1 << 32;
 const CLIENT: u64 = 2 << 32;
+const AI_LINK: u64 = 3 << 32;
 
 macro_rules! log {
     ($($t:tt)*) => { println!("sovereign-compositor: {}", format_args!($($t)*)) };
@@ -91,38 +103,52 @@ struct Conn {
     watching_out: bool,
 }
 
-/// The shell process.
-struct ShellProc {
+/// A program the compositor keeps running: the shell or the assistant.
+struct Proc {
+    path: &'static str,
+    max_restarts: u32,
+    /// How long it may take to exit by itself at the end.
+    linger: Duration,
     child: Option<Child>,
     restarts: u32,
     restart_at: Option<u64>,
 }
 
-impl ShellProc {
+impl Proc {
+    const fn new(path: &'static str, max_restarts: u32, linger: Duration) -> Self {
+        Self { path, max_restarts, linger, child: None, restarts: 0, restart_at: None }
+    }
+
     fn start(&mut self) {
-        match Command::new(SHELL).spawn() {
+        match Command::new(self.path).spawn() {
             Ok(c) => {
-                log!("started {SHELL} (pid {})", c.id());
+                log!("started {} (pid {})", self.path, c.id());
                 self.child = Some(c);
             }
-            Err(e) => log!("cannot start {SHELL}: {e}"),
+            Err(e) => log!("cannot start {}: {e}", self.path),
         }
     }
 
-    /// Notice the shell ending; restart it when due.
+    /// Its pid, while it runs.
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// Notice it ending; restart it when due.
     fn check(&mut self, now: u64) {
         if let Some(c) = self.child.as_mut()
             && let Ok(Some(status)) = c.try_wait()
         {
             let pid = c.id();
             self.child = None;
-            if self.restarts < SHELL_RESTARTS {
+            let path = self.path;
+            if self.restarts < self.max_restarts {
                 self.restarts += 1;
                 let wait = 250u64 << self.restarts;
-                log!("{SHELL} (pid {pid}) ended: {status}; restarting in {wait} ms");
+                log!("{path} (pid {pid}) ended: {status}; restarting in {wait} ms");
                 self.restart_at = Some(now + wait);
             } else {
-                log!("{SHELL} (pid {pid}) ended: {status}; not restarting it again");
+                log!("{path} (pid {pid}) ended: {status}; not restarting it again");
             }
         }
         if self.restart_at.is_some_and(|at| at <= now) {
@@ -132,21 +158,112 @@ impl ShellProc {
     }
 }
 
-impl Drop for ShellProc {
+impl Drop for Proc {
     /// Clients are closed first (declared later), so the shell sees the
-    /// end of its connection and exits; it is killed if it lingers.
+    /// end of its connection and exits; anything that lingers is killed.
     fn drop(&mut self) {
         let Some(mut c) = self.child.take() else { return };
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + self.linger;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = c.try_wait() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        log!("{SHELL} (pid {}) did not exit; killing it", c.id());
+        if !self.linger.is_zero() {
+            log!("{} (pid {}) did not exit; killing it", self.path, c.id());
+        }
         let _ = c.kill();
         let _ = c.wait();
+    }
+}
+
+/// Why [`AiLink::connect`] did not connect.
+enum AiConnect {
+    /// The assistant is not listening yet.
+    NotYet,
+    /// Something else.
+    Failed(String),
+}
+
+/// The connection to the assistant service.
+struct AiLink {
+    stream: Stream,
+    inbox: Vec<u8>,
+    outbox: Vec<u8>,
+    watching_out: bool,
+}
+
+impl AiLink {
+    /// Connect to the assistant `pid` (and to nothing else at its socket).
+    fn connect(pid: u32, poller: &Poller) -> Result<Self, AiConnect> {
+        let stream = Stream::connect(ipc::SOCKET).map_err(|e| {
+            use std::io::ErrorKind::{ConnectionRefused, NotFound};
+            if matches!(e.kind(), ConnectionRefused | NotFound) {
+                AiConnect::NotYet
+            } else {
+                AiConnect::Failed(e.to_string())
+            }
+        })?;
+        if stream.peer_pid() != Some(pid) {
+            return Err(AiConnect::Failed(format!("@{} is not served by {AI} (pid {pid})", ipc::SOCKET)));
+        }
+        let fail = |e: String| AiConnect::Failed(e);
+        stream.set_nonblocking(true).map_err(|e| fail(e.to_string()))?;
+        poller.add(&stream, AI_LINK).map_err(|e| fail(format!("epoll: {e}")))?;
+        let outbox = ipc::Request::Hello { version: ipc::VERSION }.encode();
+        let mut link = Self { stream, inbox: Vec::new(), outbox, watching_out: false };
+        link.flush(poller).map_err(fail)?;
+        Ok(link)
+    }
+
+    /// Read and apply what the assistant sent. `Ok(false)`: it closed.
+    fn read(&mut self, desktop: &mut Desktop) -> Result<bool, String> {
+        let mut buf = [0u8; 16384];
+        let mut open = true;
+        for _ in 0..READS_PER_WAKE {
+            let mut fds = Vec::new();
+            match self.stream.recv(&mut buf, &mut fds) {
+                Ok(0) => {
+                    open = false;
+                    break;
+                }
+                Ok(n) => self.inbox.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(format!("recv: {e}")),
+            }
+            if !fds.is_empty() {
+                return Err("sent a descriptor".into());
+            }
+        }
+        while let Some((op, payload, used)) = ipc::split(&self.inbox).map_err(|e| e.to_string())? {
+            let event = ipc::Event::decode(op, payload).map_err(|e| e.to_string())?;
+            self.inbox.drain(..used);
+            desktop.ai_event(event);
+        }
+        Ok(open)
+    }
+
+    /// Send what is queued.
+    fn flush(&mut self, poller: &Poller) -> Result<(), String> {
+        while !self.outbox.is_empty() {
+            match self.stream.send(&self.outbox, None) {
+                Ok(n) => {
+                    self.outbox.drain(..n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(format!("send: {e}")),
+            }
+        }
+        if self.outbox.len() > MAX_OUTBOX {
+            return Err("not reading its requests".into());
+        }
+        let want = !self.outbox.is_empty();
+        if want != self.watching_out {
+            poller.watch_writable(&self.stream, AI_LINK, want).map_err(|e| format!("epoll: {e}"))?;
+            self.watching_out = want;
+        }
+        Ok(())
     }
 }
 
@@ -293,8 +410,12 @@ fn run() -> Result<Handoff, Fatal> {
     let (px, py) = desktop.pointer();
     log!("ready {w}x{h} on {}, font {}, pointer at {px},{py}", backend.describe(), desktop.metrics().font.name);
     // Declared before the connections, so dropped after them.
-    let mut shell = ShellProc { child: None, restarts: 0, restart_at: None };
+    let mut shell = Proc::new(SHELL, SHELL_RESTARTS, Duration::from_secs(1));
     shell.start();
+    let mut ai = Proc::new(AI, AI_RESTARTS, Duration::ZERO);
+    ai.start();
+    let mut ai_link: Option<AiLink> = None;
+    let mut ai_retry_at = 0u64;
     let mut server: Server<SharedImage> = Server::new();
     let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut last_frame = ms();
@@ -343,7 +464,24 @@ fn run() -> Result<Handoff, Fatal> {
                 }
                 continue;
             }
-            if token >= CLIENT {
+            if token == AI_LINK {
+                let Some(link) = ai_link.as_mut() else { continue };
+                let gone = match link.read(&mut desktop) {
+                    Ok(true) => link.flush(&poller).err(),
+                    Ok(false) => Some("closed the connection".to_string()),
+                    Err(e) => Some(e),
+                };
+                if let Some(why) = gone
+                    && let Some(link) = ai_link.take()
+                {
+                    log!("{AI}: {why}; the Quick Box is offline");
+                    let _ = poller.remove(&link.stream);
+                    desktop.set_ai_online(false);
+                    ai_retry_at = now + AI_RETRY_MS;
+                }
+                continue;
+            }
+            if (CLIENT..AI_LINK).contains(&token) {
                 let slot = (token - CLIENT) as usize;
                 let Some(conn) = conns.get_mut(slot).and_then(Option::as_mut) else { continue };
                 let gone = match read_client(conn, &mut server, &mut desktop) {
@@ -405,11 +543,44 @@ fn run() -> Result<Handoff, Fatal> {
             }
         }
         shell.check(now);
+        ai.check(now);
+        if ai_link.is_none()
+            && now >= ai_retry_at
+            && let Some(pid) = ai.pid()
+        {
+            ai_retry_at = now + AI_RETRY_MS;
+            match AiLink::connect(pid, &poller) {
+                Ok(link) => {
+                    log!("connected to {AI} (pid {pid})");
+                    ai_link = Some(link);
+                }
+                // Not listening yet: try again shortly.
+                Err(AiConnect::NotYet) => {}
+                Err(AiConnect::Failed(e)) => log!("{AI}: {e}"),
+            }
+        }
+        let requests = desktop.take_ai_requests();
+        if let Some(link) = ai_link.as_mut()
+            && !requests.is_empty()
+        {
+            for r in &requests {
+                link.outbox.extend_from_slice(&r.encode());
+            }
+            if let Err(why) = link.flush(&poller)
+                && let Some(link) = ai_link.take()
+            {
+                log!("{AI}: {why}; the Quick Box is offline");
+                let _ = poller.remove(&link.stream);
+                desktop.set_ai_online(false);
+            }
+        }
         for line in desktop.take_log() {
             log!("{line}");
         }
         if let Some(handoff) = desktop.exit_request() {
             drop(conns);
+            drop(ai_link);
+            drop(ai);
             drop(shell);
             return Ok(handoff);
         }

@@ -12,13 +12,19 @@
 //! once. On a mismatch the reference frame is saved next to the screenshot
 //! (`screen-<tag>-<name>-expected.ppm`). That includes the Quick Box's
 //! frosted glass: it is integer arithmetic over the pixels below it, so the
-//! model's glass and the compositor's are the same pixels.
+//! model's glass and the compositor's are the same pixels. The assistant's
+//! answers reach the model as the events `sovereign-ai` sends for
+//! [`ai_mock`]'s script, once the compositor's log shows they arrived.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use sovereign_ai::config::Config;
+use sovereign_ai::ipc::{Event as AiEvent, Request as AiRequest};
+use sovereign_ai::provider::ProviderId;
+use sovereign_ai::tools::Tier;
 use sovereign_compositor::desktop::{Desktop, Half, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
 use sovereign_compositor::server::{Pixels, Server};
@@ -32,7 +38,7 @@ use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
 use super::{Expect, SH_READY, Smoke, text};
 use crate::screen::write_ppm;
-use crate::{Result, out_dir};
+use crate::{Result, ai_mock, out_dir};
 
 /// The compositor's ready line.
 pub const READY: &str = "sovereign-compositor: ready ";
@@ -127,13 +133,19 @@ pub struct Model {
     server: Server<Mem>,
     clients: Vec<Client>,
     log: Vec<String>,
+    ai_requests: Vec<AiRequest>,
 }
 
 impl Model {
     /// A fresh `width` x `height` session once the shell connected.
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        let mut m =
-            Self { d: Desktop::new(width, height), server: Server::new(), clients: Vec::new(), log: Vec::new() };
+        let mut m = Self {
+            d: Desktop::new(width, height),
+            server: Server::new(),
+            clients: Vec::new(),
+            log: Vec::new(),
+            ai_requests: Vec::new(),
+        };
         m.connect(App::Shell(Shell::new()));
         m.pump()?;
         Ok(m)
@@ -238,6 +250,7 @@ impl Model {
                 }
             }
             self.log.extend(self.d.take_log());
+            self.ai_requests.extend(self.d.take_ai_requests());
             if !busy {
                 return Ok(());
             }
@@ -249,6 +262,17 @@ impl Model {
     pub fn input(&mut self, i: Input) -> Result {
         self.d.handle(i, 0);
         self.pump()
+    }
+
+    /// An event from the assistant service.
+    pub fn ai(&mut self, e: AiEvent) -> Result {
+        self.d.ai_event(e);
+        self.pump()
+    }
+
+    /// What the Quick Box sent the assistant service so far.
+    pub fn take_ai_requests(&mut self) -> Vec<AiRequest> {
+        std::mem::take(&mut self.ai_requests)
     }
 
     /// The compositor's log lines so far.
@@ -279,6 +303,8 @@ impl Model {
 /// One desktop session: the model kept in step with the guest.
 struct Session {
     m: Model,
+    /// Where its log starts.
+    from: usize,
 }
 
 impl Session {
@@ -308,7 +334,7 @@ impl Session {
             "the shell's Welcome window",
         )?;
         println!("xtask: smoke  desktop {w}x{h} ({}), shell connected", m.d.metrics().font.name);
-        Ok(Self { m })
+        Ok(Self { m, from })
     }
 
     fn input(&mut self, i: Input) -> Result {
@@ -427,6 +453,7 @@ fn line_of(what: &str) -> Expect {
 pub fn first_session(s: &mut Smoke) -> Result<String> {
     let mut ds = Session::start(s, 0)?;
     ds.expect_screen(s, "desktop")?;
+    ai_steps(s, &mut ds)?;
 
     let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
     ds.move_to(s, w.title.x + 40, w.title.y + w.title.h / 2)?;
@@ -657,13 +684,146 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     Ok(format!("{rows} {cols}"))
 }
 
-/// What the smoke test asks the Quick Box.
+/// The assistant answered `Hello`: `Ready` for the provider its keys file
+/// (none in the smoke test) chooses, with no key.
+fn ai_ready(s: &mut Smoke, ds: &mut Session) -> Result {
+    let model = Config::default().get(ProviderId::Claude).model.clone();
+    s.wait_for(
+        ds.from,
+        &[
+            line_of("started /bin/sovereign-ai (pid "),
+            line_of("connected to /bin/sovereign-ai (pid "),
+            line_of(&format!("sovereign-ai ready (claude, {model})")),
+        ],
+        Duration::from_secs(30),
+        "the assistant service",
+    )?;
+    ds.m.ai(AiEvent::Ready { provider: ProviderId::Claude, model, usable: 0 })
+}
+
+/// Enter in the Quick Box; the model must send `want`.
+fn quick_enter(s: &mut Smoke, ds: &mut Session, want: &AiRequest) -> Result {
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    let sent = ds.m.take_ai_requests();
+    if sent.len() != 1 || sent[0] != *want {
+        return Err(format!("the model's Quick Box sent {sent:?}, expected {want:?}"));
+    }
+    Ok(())
+}
+
+/// The Quick Box and the assistant end to end: Ctrl+Space; `/local`
+/// points `sovereign-ai` at [`ai_mock`] (through `sovereign-netd` on the
+/// virtio NIC); the question makes it run a Tier-1 inspection and ask for a
+/// Tier-2 file write, whose summary and diff the compositor shows; Enter
+/// approves it and the answer appears; Esc closes the box. Nothing typed
+/// reaches the log. The console later reads the file and the audit log.
+fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    ai_ready(s, ds)?;
+    let caps = s.log.text();
+    let caps = caps.lines().find(|l| l.contains("sovereign-ai: kernel capabilit")).unwrap_or("").trim().to_string();
+    println!("xtask: smoke  {caps}");
+    s.wait_for(0, &[text("sovereign-netd: DHCP lease 10.0.2.15/24")], Duration::from_secs(60), "the DHCP lease")?;
+
+    let typed_from = s.log.len();
+    ds.chord(s, &["ctrl", "spc"], &[keys::LEFTCTRL, keys::SPACE])?;
+    s.wait_for(typed_from, &[line_of("quick box opened (Ctrl+Space)")], STEP, "Ctrl+Space")?;
+    ds.expect_screen(s, "ai-nokey")?;
+
+    let local = ai_mock::local_command();
+    let url = format!("http://{}:{}/v1", ai_mock::ADDR, ai_mock::PORT);
+    println!("xtask: smoke  Quick Box: {local}");
+    ds.type_text(s, &local)?;
+    let from = s.log.len();
+    quick_enter(s, ds, &AiRequest::SetLocal { url: url.clone(), model: ai_mock::MODEL.into() })?;
+    s.wait_for(
+        from,
+        &[line_of("quick box: command /local"), line_of(&format!("sovereign-ai ready (local, {})", ai_mock::MODEL))],
+        STEP,
+        "/local",
+    )?;
+    ds.m.ai(AiEvent::Ready {
+        provider: ProviderId::Local,
+        model: ai_mock::MODEL.into(),
+        usable: 1 << ProviderId::Local.code(),
+    })?;
+
+    println!("xtask: smoke  Quick Box: {:?}", ai_mock::QUESTION);
+    ds.type_text(s, ai_mock::QUESTION)?;
+    ds.expect_screen(s, "ai-typed")?;
+    let from = s.log.len();
+    quick_enter(s, ds, &AiRequest::Ask(ai_mock::QUESTION.into()))?;
+    let summary = format!("create {} ({} bytes)", ai_mock::NOTE_PATH, ai_mock::NOTE.len());
+    s.wait_for(
+        from,
+        &[
+            line_of(&format!("quick box: request of {} characters", ai_mock::QUESTION.chars().count())),
+            line_of("quick box: tool ran (tier 1)"),
+            line_of("quick box: approval #1 (tier 2) waits"),
+        ],
+        Duration::from_secs(60),
+        "the assistant's Tier-1 inspection and Tier-2 request",
+    )?;
+    for e in [
+        AiEvent::Tool { tier: Tier::Inspect, summary: "system_info".into() },
+        AiEvent::Text(ai_mock::INTRO.into()),
+        AiEvent::Approval {
+            id: 1,
+            tier: Tier::Confirm,
+            tool: "write_file".into(),
+            summary: summary.clone(),
+            diff: sovereign_ai::diff::unified(ai_mock::NOTE_PATH, None, Some(ai_mock::NOTE)),
+        },
+    ] {
+        ds.m.ai(e)?;
+    }
+    ds.expect_screen(s, "ai-approval")?;
+
+    let from = s.log.len();
+    println!("xtask: smoke  Quick Box: Enter approves #1 ({summary})");
+    quick_enter(s, ds, &AiRequest::Decide { id: 1, approve: true })?;
+    s.wait_for(
+        from,
+        &[
+            line_of("quick box: approval #1 approved"),
+            line_of("quick box: tool ran (tier 2)"),
+            line_of(&format!("quick box: answer of {} characters", ai_mock::ANSWER.chars().count())),
+        ],
+        Duration::from_secs(60),
+        "the approved action and the answer",
+    )?;
+    for e in [
+        AiEvent::Tool { tier: Tier::Confirm, summary: format!("{summary} (approved)") },
+        AiEvent::Text(ai_mock::ANSWER.into()),
+        AiEvent::Answer(ai_mock::ANSWER.into()),
+    ] {
+        ds.m.ai(e)?;
+    }
+    ds.expect_screen(s, "ai-answer")?;
+
+    let from = s.log.len();
+    ds.chord(s, &["esc"], &[keys::ESC])?;
+    s.wait_for(from, &[line_of("quick box closed")], STEP, "Esc")?;
+    ds.expect_screen(s, "ai-closed")?;
+    let log = s.log.since(typed_from);
+    for typed in [ai_mock::QUESTION, ai_mock::INTRO, ai_mock::ANSWER, ai_mock::NOTE.trim()] {
+        if log.contains(typed) {
+            return Err(format!("{typed:?} (Quick Box text) reached the log"));
+        }
+    }
+    println!(
+        "xtask: smoke  Quick Box: sovereign-ai on the mock model ran a Tier-1 inspection and, approved, a Tier-2 write; the glass, diff and answer matched the model"
+    );
+    Ok(())
+}
+
+/// What the smoke test asks the Quick Box in the second session.
 const QUICK_TYPED: &str = "What CPU is this?";
 
-/// Ctrl+Space opens the frosted-glass Quick Box over the desktop; what is
-/// typed goes into it (not the Welcome window, not the log); Enter submits
-/// it (no AI service runs yet: the status line says so); Esc closes it.
+/// A fresh desktop starts a fresh assistant (no key, the conversation of
+/// the first session gone with it): Ctrl+Space opens the box, which says
+/// no key is set; a question is refused for that reason; Esc closes it.
 fn quick_box_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    ai_ready(s, ds)?;
     let from = s.log.len();
     ds.chord(s, &["ctrl", "spc"], &[keys::LEFTCTRL, keys::SPACE])?;
     if !ds.d().quick_open() {
@@ -678,15 +838,17 @@ fn quick_box_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     ds.expect_screen(s, "quickbox-typed")?;
     let from = s.log.len();
-    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    quick_enter(s, ds, &AiRequest::Ask(QUICK_TYPED.into()))?;
     let n = QUICK_TYPED.chars().count();
     s.wait_for(
         from,
-        &[line_of(&format!("quick box: request of {n} characters; Sovereign AI is not running"))],
+        &[line_of(&format!("quick box: request of {n} characters")), line_of("quick box: the request failed")],
         STEP,
         "Enter in the Quick Box",
     )?;
-    ds.expect_screen(s, "quickbox-offline")?;
+    let why = format!("no API key for {}: type one into the Quick Box first", ProviderId::Claude);
+    ds.m.ai(AiEvent::Failed(why))?;
+    ds.expect_screen(s, "quickbox-nokey")?;
     let from = s.log.len();
     ds.chord(s, &["esc"], &[keys::ESC])?;
     s.wait_for(from, &[line_of("quick box closed")], STEP, "Esc")?;
@@ -694,7 +856,7 @@ fn quick_box_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     if s.log.since(typed_from).contains(QUICK_TYPED) {
         return Err("text typed into the Quick Box reached the log".into());
     }
-    println!("xtask: smoke  Quick Box: Ctrl+Space, a {n}-character request, Esc; the glass matched the model");
+    println!("xtask: smoke  Quick Box: Ctrl+Space, a {n}-character request refused for want of a key, Esc");
     Ok(())
 }
 

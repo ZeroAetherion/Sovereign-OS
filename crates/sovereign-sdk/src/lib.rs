@@ -24,6 +24,11 @@
 //! * [`poll`]: waiting on several of those at once (`epoll`).
 //! * [`pty`]: pseudo-terminals: a program started on one as the leader
 //!   of its own session, and ending that whole session.
+//! * [`net`]: `/dev/popcorn-net`: NICs, the kernel's blackhole rules and
+//!   raw-frame lanes.
+//! * [`caps`]: the kernel capabilities this process holds
+//!   (`PR_POPCORN_CAPS`): list, drop, scope its children.
+//! * [`snapshot`]: PopcornFS directory snapshots and rollback.
 //!
 //! ## Unsafe policy
 //!
@@ -36,12 +41,13 @@
 //! write, and the `setsid` + `TIOCSCTTY` hook a child runs between `fork`
 //! and `exec`.
 //!
-//! Typed wrappers for `popcorn-ring`, `popcorn-bus`, `popcorn-cap` and
-//! `popcorn-attest` are added once Popcorn exposes their Ring-3 ABI (today
-//! only `/dev/popcorn-attest` and the bypass lanes reach Ring 3).
+//! Popcorn's own interfaces are written from its ABI documents
+//! (`docs/abi/*.md` in the pinned kernel), never by linking a Popcorn
+//! crate.
 
 #![deny(unsafe_code)]
 
+pub mod caps;
 pub mod console;
 pub mod drm;
 pub mod evdev;
@@ -52,6 +58,7 @@ pub mod process;
 pub mod pty;
 pub mod session;
 pub mod shm;
+pub mod snapshot;
 mod sys;
 pub mod sysinfo;
 pub mod unix;

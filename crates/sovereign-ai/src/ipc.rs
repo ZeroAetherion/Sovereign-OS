@@ -13,7 +13,7 @@ use crate::tools::Tier;
 /// The daemon's socket (abstract).
 pub const SOCKET: &str = "sovereign/ai-1";
 /// Protocol version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Largest payload.
 pub const MAX_PAYLOAD: usize = 512 << 10;
 /// Largest string.
@@ -51,6 +51,13 @@ pub enum Request {
     Rollback(String),
     /// Start a new conversation.
     Reset,
+    /// Use a model server on the LAN (OpenAI-compatible) and switch to it.
+    SetLocal {
+        /// Its base URL (`http://` only to a private address).
+        url: String,
+        /// The model to ask.
+        model: String,
+    },
 }
 
 /// Daemon to compositor.
@@ -224,6 +231,7 @@ impl Request {
             Self::UseProvider(p) => W::new(5).u8(p.code()),
             Self::Rollback(s) => W::new(6).s(s),
             Self::Reset => W::new(7),
+            Self::SetLocal { url, model } => W::new(8).s(url).s(model),
         }
         .done()
     }
@@ -239,6 +247,7 @@ impl Request {
             5 => Self::UseProvider(r.provider()?),
             6 => Self::Rollback(r.s()?),
             7 => Self::Reset,
+            8 => Self::SetLocal { url: r.s()?, model: r.s()? },
             _ => return Err(Error("unknown request")),
         };
         r.end()?;
@@ -295,6 +304,7 @@ mod tests {
             Request::UseProvider(ProviderId::Local),
             Request::Rollback("snap-1".into()),
             Request::Reset,
+            Request::SetLocal { url: "http://192.168.1.20:11434/v1".into(), model: "llama3.1".into() },
         ] {
             let f = r.encode();
             let (op, p, n) = split(&f).expect("ok").expect("whole");

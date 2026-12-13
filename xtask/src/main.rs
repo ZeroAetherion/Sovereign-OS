@@ -4,6 +4,7 @@
 //! Host-only: never shipped on an image. GPL-2.0-only because it links
 //! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
 
+mod ai_mock;
 mod deps;
 mod elf;
 mod esp;
@@ -135,6 +136,7 @@ fn main() -> ExitCode {
         "ci" => ci(&opts),
         // Internal: QEMU runs it per guest connection (`guestfwd`).
         "tls-serve" => tls_serve::run(),
+        "ai-mock" => ai_mock::run(),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())

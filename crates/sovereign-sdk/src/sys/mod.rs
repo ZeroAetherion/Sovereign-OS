@@ -16,6 +16,9 @@
 //! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers and surface memfds;
 //! * [`net`]: `/dev/popcorn-net` ioctls and a raw lane's shared rings and
 //!   slots (written by the kernel: copied in and out, never borrowed);
+//! * [`popcorn`]: `prctl(PR_POPCORN_CAPS)` (a raw x86-64 `syscall`:
+//!   rustix has no generic `prctl`) and the `'P'` directory-snapshot
+//!   ioctls;
 //! * [`pty`]: the hook that runs in a forked child before `exec`
 //!   (`setsid` + `TIOCSCTTY`), for programs started on a pseudo-terminal.
 //!
@@ -32,4 +35,5 @@ pub(crate) mod drm;
 pub(crate) mod evdev;
 pub(crate) mod map;
 pub(crate) mod net;
+pub(crate) mod popcorn;
 pub(crate) mod pty;

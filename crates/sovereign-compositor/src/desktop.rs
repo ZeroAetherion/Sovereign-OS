@@ -25,7 +25,10 @@
 //! The Sovereign AI Quick Box ([`crate::quickbox`]) opens with Ctrl+Space
 //! (or the AI / assistant key) as frosted glass above the bar. While it is
 //! open it has the keyboard (the focused window is told it lost it), the
-//! pointer belongs to no client, and a click outside closes it.
+//! pointer belongs to no client, and a click outside closes it. The
+//! conversation with `/bin/sovereign-ai` ([`quickbox::Assistant`]) stays
+//! while it is closed; an action waiting for approval opens it, and then
+//! Enter approves and Esc denies.
 //!
 //! Pointer events go to the window whose content is under the pointer
 //! (motion coalesced, `Leave` when it moves off); a button pressed there
@@ -45,8 +48,9 @@ use sovereign_sdk::session::Handoff;
 use sovereign_wire::{Event, KeyState, PointerButton, mods};
 
 use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
-use crate::quickbox::{self, Action, Hotkey, QuickBox};
+use crate::quickbox::{self, Action, Assistant, Hotkey, QuickBox};
 use crate::theme::{self, Metrics};
+use sovereign_ai::ipc;
 
 /// What a launcher menu item does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,10 +194,8 @@ pub struct Desktop {
     menu: Option<Option<usize>>,
     /// The Quick Box, while open.
     quick: Option<QuickBox>,
-    /// Requests submitted in the Quick Box for the AI service.
-    ai_requests: Vec<String>,
-    /// Whether a Sovereign AI service takes requests.
-    ai_online: bool,
+    /// The conversation with the AI service.
+    ai: Assistant,
     /// The window last told it has the keyboard.
     kb_focus: Option<u32>,
     /// Apps menu entries per client.
@@ -242,8 +244,7 @@ impl Desktop {
             swallowed: None,
             menu: None,
             quick: None,
-            ai_requests: Vec::new(),
-            ai_online: false,
+            ai: Assistant::new(),
             kb_focus: None,
             launchers: BTreeMap::new(),
             clock: String::new(),
@@ -366,9 +367,12 @@ impl Desktop {
         Rect::new(0, 0, self.width, self.bar().y)
     }
 
-    /// Where the Quick Box goes (whether open or not).
+    /// Where the Quick Box goes (whether open or not), as tall as the
+    /// conversation.
     pub fn quick_layout(&self) -> quickbox::Layout {
-        quickbox::Layout::new(&self.m, self.width, self.bar().y)
+        let bar_y = self.bar().y;
+        let cells = quickbox::Layout::new(&self.m, self.width, bar_y, 0).cells(&self.m);
+        quickbox::Layout::new(&self.m, self.width, bar_y, self.ai.lines(cells).len())
     }
 
     /// Whether the Quick Box is open.
@@ -377,19 +381,47 @@ impl Desktop {
     }
 
     /// The Quick Box's line and status, while it is open.
-    pub fn quick_state(&self) -> Option<(&str, &str)> {
-        self.quick.as_ref().map(|q| (q.text(), q.status()))
+    pub fn quick_state(&self) -> Option<(&str, String)> {
+        self.quick.as_ref().map(|q| (q.text(), self.ai.status()))
     }
 
-    /// Requests submitted in the Quick Box since the last call (only while
-    /// [`Desktop::set_ai_online`] says a service takes them).
-    pub fn take_ai_requests(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.ai_requests)
+    /// The conversation with the AI service.
+    pub const fn assistant(&self) -> &Assistant {
+        &self.ai
     }
 
-    /// Whether a Sovereign AI service takes requests.
+    /// Requests for the AI service since the last call (only while
+    /// [`Desktop::set_ai_online`] says one is connected).
+    pub fn take_ai_requests(&mut self) -> Vec<ipc::Request> {
+        self.ai.take_requests()
+    }
+
+    /// Whether a Sovereign AI service is connected.
     pub fn set_ai_online(&mut self, online: bool) {
-        self.ai_online = online;
+        if online != self.ai.online() {
+            self.ai_changed(|a| a.set_online(online));
+        }
+    }
+
+    /// An event from the AI service. An action waiting for approval
+    /// opens the Quick Box.
+    pub fn ai_event(&mut self, e: ipc::Event) {
+        let approval = matches!(e, ipc::Event::Approval { .. });
+        self.ai_changed(|a| a.event(e));
+        if approval && self.quick.is_none() {
+            self.open_quick("approval");
+        }
+    }
+
+    /// Change the conversation; redraw the box where it was and is.
+    fn ai_changed(&mut self, f: impl FnOnce(&mut Assistant)) {
+        let before = self.quick_layout().frame;
+        f(&mut self.ai);
+        self.log.extend(self.ai.take_log());
+        if self.quick.is_some() {
+            self.damage.add(before);
+            self.damage.add(self.quick_layout().frame);
+        }
     }
 
     /// The largest window content a client may ask for.
@@ -999,10 +1031,14 @@ impl Desktop {
             self.close_quick();
             return;
         }
+        self.open_quick(how.name());
+    }
+
+    fn open_quick(&mut self, how: &str) {
         self.set_menu(false);
         self.quick = Some(QuickBox::new());
         self.damage.add(self.quick_layout().frame);
-        self.log.push(format!("quick box opened ({})", how.name()));
+        self.log.push(format!("quick box opened ({how})"));
         self.sync_keyboard();
     }
 
@@ -1014,8 +1050,18 @@ impl Desktop {
         }
     }
 
-    /// A key for the open Quick Box (never logged).
+    /// A key for the open Quick Box (never logged). While an action waits,
+    /// Enter approves it and Esc denies it.
     fn quick_key(&mut self, p: KeyPress, state: KeyState) {
+        if self.ai.approval().is_some()
+            && state == KeyState::Pressed
+            && matches!(p.code, keys::ENTER | keys::KPENTER | keys::ESC)
+        {
+            self.swallowed = Some(p.code);
+            let approve = p.code != keys::ESC;
+            self.ai_changed(|a| a.decide(approve));
+            return;
+        }
         let Some(q) = self.quick.as_mut() else { return };
         match q.key(&p, state == KeyState::Repeated) {
             Action::None => {}
@@ -1028,17 +1074,7 @@ impl Desktop {
                 self.close_quick();
             }
             Action::Submit(line) => {
-                let n = line.chars().count();
-                if self.ai_online {
-                    self.ai_requests.push(line);
-                    self.log.push(format!("quick box: request of {n} characters"));
-                } else {
-                    q.set_status(quickbox::OFFLINE_STATUS);
-                    self.log.push(format!("quick box: request of {n} characters; Sovereign AI is not running"));
-                }
-                let l = self.quick_layout();
-                self.damage.add(l.field);
-                self.damage.add(l.status);
+                self.ai_changed(|a| a.submit(&line));
             }
         }
     }
@@ -1406,7 +1442,7 @@ impl Desktop {
         if let Some((q, l)) = &quick
             && !l.frame.intersect(&c.clip()).is_empty()
         {
-            quickbox::paint(&mut c, &self.m, l, q);
+            quickbox::paint(&mut c, &self.m, l, q, &self.ai);
         }
         self.paint_bar(&mut c, top);
         if let Some(hover) = self.menu {
@@ -1498,6 +1534,9 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::input::us_key;
+    use sovereign_ai::ipc as ai;
+    use sovereign_ai::provider::ProviderId;
+    use sovereign_ai::tools::Tier;
     use sovereign_gfx::color::Color;
 
     const OWNER: u32 = 1;
@@ -2020,19 +2059,24 @@ mod tests {
                 chord(&mut d, &[code]);
             }
         }
-        assert_eq!(d.quick_state(), Some(("cpu?", quickbox::IDLE_STATUS)));
+        assert_eq!(d.quick_state(), Some(("cpu?", quickbox::OFFLINE_STATUS.to_string())));
         assert!(d.take_events().is_empty());
         chord(&mut d, &[keys::ENTER]);
-        assert_eq!(d.quick_state(), Some(("", quickbox::OFFLINE_STATUS)));
+        assert_eq!(d.quick_state(), Some(("", quickbox::OFFLINE_STATUS.to_string())));
         assert_eq!(d.take_log(), ["quick box: request of 4 characters; Sovereign AI is not running"]);
         assert!(d.take_ai_requests().is_empty(), "nothing queued while no service runs");
-        // Online, a request is queued for it.
-        d.set_ai_online(true);
+        // Online, a request is queued for it, and the answer grows the box.
+        d.ai_event(ai::Event::Ready { provider: ProviderId::Local, model: "m".into(), usable: 1 << 4 });
+        assert_eq!(d.take_log(), ["sovereign-ai ready (local, m)"]);
+        let small = d.quick_layout().frame;
         for code in [46, 25, 22] {
             chord(&mut d, &[code]);
         }
         chord(&mut d, &[keys::ENTER]);
-        assert_eq!(d.take_ai_requests(), ["cpu"]);
+        assert_eq!(d.take_ai_requests(), [ai::Request::Ask("cpu".into())]);
+        assert!(d.quick_layout().frame.h > small.h, "the question shows above the field");
+        d.ai_event(ai::Event::Answer("A Ryzen.".into()));
+        assert_eq!(d.take_log(), ["quick box: request of 3 characters", "quick box: answer of 8 characters"]);
         // The pointer belongs to no client; Esc closes and gives the
         // keyboard back (its release does not reach the window either).
         let n = d.window(id).expect("open");
@@ -2064,6 +2108,53 @@ mod tests {
         assert!(d.quick_open() && !d.menu_open(), "and the other way round");
         let log = d.take_log().join("\n");
         assert!(!log.contains("cpu"), "typed text is never logged");
+    }
+
+    #[test]
+    fn an_approval_opens_the_box_and_takes_enter_and_esc() {
+        let mut d = Desktop::new(1280, 800);
+        let id = notes(&mut d);
+        d.set_ai_online(true);
+        d.ai_event(ai::Event::Ready { provider: ProviderId::Local, model: "m".into(), usable: 1 << 4 });
+        d.take_events();
+        d.take_log();
+        let approval = |id| ai::Event::Approval {
+            id,
+            tier: Tier::Confirm,
+            tool: "write_file".into(),
+            summary: "create /tmp/x (2 bytes)".into(),
+            diff: "--- /dev/null\n+++ b/tmp/x\n@@ -0,0 +1 @@\n+x\n".into(),
+        };
+        d.ai_event(approval(1));
+        assert!(d.quick_open(), "an approval opens the box");
+        assert_eq!(d.take_log(), ["quick box: approval #1 (tier 2) waits", "quick box opened (approval)"]);
+        assert_eq!(d.quick_state().map(|s| s.1), Some(quickbox::APPROVAL_STATUS.to_string()));
+        // Typing does not decide; Enter approves (its release goes nowhere).
+        chord(&mut d, &[30]);
+        assert!(d.take_ai_requests().is_empty());
+        chord(&mut d, &[keys::ENTER]);
+        assert_eq!(d.take_ai_requests(), [ai::Request::Decide { id: 1, approve: true }]);
+        assert!(d.quick_open(), "Enter keeps the box open");
+        // Esc denies and does not close.
+        d.ai_event(approval(2));
+        chord(&mut d, &[keys::ESC]);
+        assert_eq!(d.take_ai_requests(), [ai::Request::Decide { id: 2, approve: false }]);
+        assert!(d.quick_open());
+        assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Key { .. })), "no key reached {id}");
+        // A rendered approval equals a full redraw after the damage.
+        d.ai_event(approval(3));
+        let mut screen = render_full(&d);
+        chord(&mut d, &[keys::ENTER]);
+        d.ai_event(ai::Event::Answer("Done.".into()));
+        for r in d.take_damage() {
+            d.render(&mut screen.canvas(), r);
+        }
+        assert!(screen == render_full(&d), "incremental redraw equals a full one");
+        // Losing the service clears the approval.
+        d.ai_event(approval(4));
+        d.set_ai_online(false);
+        assert!(d.assistant().approval().is_none());
+        assert_eq!(d.quick_state().map(|s| s.1), Some(quickbox::OFFLINE_STATUS.to_string()));
     }
 
     #[test]

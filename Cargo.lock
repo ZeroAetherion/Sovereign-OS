@@ -991,6 +991,7 @@ dependencies = [
 name = "sovereign-compositor"
 version = "0.1.0"
 dependencies = [
+ "sovereign-ai",
  "sovereign-gfx",
  "sovereign-sdk",
  "sovereign-wire",

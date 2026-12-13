@@ -44,6 +44,14 @@ pub const GLASS_TINT: Color = argb(0xa8, 0x0e, 0x14, 0x22);
 pub const GLASS_EDGE: Color = argb(0x78, 0x8a, 0xb4, 0xff);
 /// The Quick Box text field.
 pub const GLASS_FIELD: Color = argb(0x90, 0x05, 0x08, 0x10);
+/// Quick Box: an added line of a diff.
+pub const DIFF_ADD: Color = rgb(0x6f, 0xd6, 0x8a);
+/// Quick Box: a removed line of a diff.
+pub const DIFF_DEL: Color = rgb(0xff, 0x7a, 0x7a);
+/// Quick Box: an action waiting for approval.
+pub const WARN: Color = rgb(0xff, 0xc8, 0x57);
+/// Quick Box: a failure.
+pub const ERROR: Color = rgb(0xff, 0x8a, 0x80);
 /// Drop shadow.
 pub const SHADOW: Color = argb(0x58, 0, 0, 0);
 

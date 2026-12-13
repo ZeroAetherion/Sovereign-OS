@@ -6,7 +6,15 @@
 //! Quick Box; state (history, audit log, snapshots) is under
 //! `/var/lib/sovereign-ai`, on the RAM root: gone at power-off.
 //!
-//! `--selftest` runs the engine end to end against a scripted provider.
+//! At start it drops every kernel capability it does not need (Popcorn
+//! v3.2.0 `PR_POPCORN_CAPS`): it keeps the volume (files, and EXECUTE for
+//! Tier-3 directory snapshots) and gives up the GPU, input devices, power,
+//! the network device and its policy (it reaches the network through
+//! netd's socket), block lanes, attestation and the bus namespace; the
+//! processes it could fork get nothing.
+//!
+//! `--selftest` runs the engine end to end against a scripted provider;
+//! `--audit [FILE]` verifies the audit log's hash chain and prints it.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +23,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use sovereign_ai::audit;
 use sovereign_ai::config::{self, Config};
 use sovereign_ai::engine::{self, Engine, Outcome};
 use sovereign_ai::ipc::{self, Event, Request};
@@ -22,17 +31,31 @@ use sovereign_ai::provider::ProviderId;
 use sovereign_ai::secret::{Redactor, Secret};
 use sovereign_ai::tools::Tools;
 use sovereign_ai::transport::NetTransport;
+use sovereign_sdk::caps::{self, Kind};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::unix::{Listener, Stream};
 
 const NAME: &str = "sovereign-ai";
+
+/// One console line in one `write`, so it never splits another process's
+/// line (the daemon shares the console with the desktop session).
+macro_rules! say {
+    ($($arg:tt)*) => { say(&format!($($arg)*)) };
+}
+
+fn say(line: &str) {
+    let _ = io::stderr().write_all(format!("{NAME}: {line}\n").as_bytes());
+}
 const STATE_DIR: &str = "/var/lib/sovereign-ai";
 const KEYS_DIR: &str = "/etc/sovereign-ai";
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("-h" | "--help") => {
-            println!("usage: {NAME} [--selftest]\n  serve the assistant to the compositor on @{}", ipc::SOCKET);
+            println!(
+                "usage: {NAME} [--selftest | --audit [FILE]]\n  serve the assistant to the compositor on @{}",
+                ipc::SOCKET
+            );
             ExitCode::SUCCESS
         }
         Some("--selftest") => match sovereign_ai::selftest::run(&std::env::temp_dir()) {
@@ -41,18 +64,35 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{NAME}: selftest FAILED: {e}");
+                say!("selftest FAILED: {e}");
                 ExitCode::FAILURE
             }
         },
+        Some("--audit") => {
+            let default = format!("{STATE_DIR}/audit.jsonl");
+            let path = std::env::args().nth(2).unwrap_or(default);
+            match audit::verify(Path::new(&path)) {
+                Ok(entries) => {
+                    println!("{NAME}: audit {path}: {} entries, hash chain verified", entries.len());
+                    for e in &entries {
+                        println!("  #{} {}: {}", e.seq, e.kind, e.detail);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    say!("audit {path}: FAILED: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(other) => {
-            eprintln!("{NAME}: unknown argument {other:?} (try --help)");
+            say!("unknown argument {other:?} (try --help)");
             ExitCode::from(2)
         }
         None => match serve() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{NAME}: {e}");
+                say!("{e}");
                 ExitCode::FAILURE
             }
         },
@@ -63,18 +103,40 @@ fn load_config() -> Config {
     match std::fs::read_to_string(config::KEYS_FILE) {
         Ok(text) => Config::parse(&text).unwrap_or_else(|e| {
             // Line and setting only: never a value.
-            eprintln!("{NAME}: {}: {e}; ignoring the file", config::KEYS_FILE);
+            say!("{}: {e}; ignoring the file", config::KEYS_FILE);
             Config::default()
         }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
         Err(e) => {
-            eprintln!("{NAME}: {}: {e}", config::KEYS_FILE);
+            say!("{}: {e}", config::KEYS_FILE);
             Config::default()
         }
     }
 }
 
+/// Keep only what the assistant needs of the kernel's capabilities.
+fn drop_capabilities() {
+    if !caps::supported() {
+        say!("kernel capability scopes unavailable; tiers are enforced in this process only");
+        return;
+    }
+    let mut dropped = Vec::new();
+    for k in Kind::RESTRICTABLE.into_iter().filter(|k| *k != Kind::Volume) {
+        match caps::restrict(k, 0) {
+            Ok(()) => dropped.push(k.name()),
+            Err(e) if e.raw_os_error() == Some(2) => {} // not held
+            Err(e) => say!("could not drop the {} capability: {e}", k.name()),
+        }
+    }
+    if let Err(e) = caps::set_child_scope(None, 0) {
+        say!("could not empty the child scope: {e}");
+    }
+    let kept: Vec<String> = caps::list().unwrap_or_default().iter().map(ToString::to_string).collect();
+    say!("kernel capabilities: kept {}; dropped {}", kept.join(", "), dropped.join(", "));
+}
+
 fn serve() -> io::Result<()> {
+    drop_capabilities();
     let mut config = load_config();
     let redactor = Redactor::new();
     for s in config.secrets() {
@@ -88,7 +150,7 @@ fn serve() -> io::Result<()> {
 
     let listener = Listener::bind(ipc::SOCKET).map_err(io::Error::other)?;
     let parent = std::os::unix::process::parent_id();
-    eprintln!("{NAME}: serving @{} (providers ready: {})", ipc::SOCKET, usable_names(&config));
+    say!("serving @{} (providers ready: {})", ipc::SOCKET, usable_names(&config));
     let mut poller = Poller::new().map_err(io::Error::other)?;
     poller.add(&listener, 0).map_err(io::Error::other)?;
     loop {
@@ -97,11 +159,11 @@ fn serve() -> io::Result<()> {
         client.set_nonblocking(false).map_err(io::Error::other)?;
         // Only the compositor that started us may ask (or approve).
         if client.peer_pid() != Some(parent) {
-            eprintln!("{NAME}: refused a client that is not the compositor");
+            say!("refused a client that is not the compositor");
             continue;
         }
         if let Err(e) = session(&client, &mut engine, &mut config) {
-            eprintln!("{NAME}: client gone: {e}");
+            say!("client gone: {e}");
         }
     }
 }
@@ -216,6 +278,15 @@ fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<(
                 engine.reset();
                 send(s, &Event::Status("new conversation".into()))?;
             }
+            Request::SetLocal { url, model } => match config.set_local(&url, &model) {
+                Ok(()) => {
+                    config.current = ProviderId::Local;
+                    engine.set_provider(config.get(ProviderId::Local).build());
+                    engine.audit("provider", &format!("local model server {url}, model {model}"));
+                    send(s, &ready(config))?;
+                }
+                Err(e) => send(s, &Event::Failed(e))?,
+            },
         }
         if let Some(e) = send_err.borrow_mut().take() {
             return Err(e);

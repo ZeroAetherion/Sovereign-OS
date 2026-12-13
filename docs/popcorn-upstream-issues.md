@@ -20,7 +20,9 @@ networking, the Quick Box and the tiered AI assistant) and are requested for
 test (`sovereign-ai --selftest` on the guest) and was requested for
 **v3.2.0** too. v3.2.0 fixed all four (PUI-11 to PUI-14); the
 consumer-control half of PUI-12 (`KEY_ASSISTANT`) moved to its own
-follow-up issue, PUI-15 (Zero19-85/Popcorn#17).
+follow-up issue, PUI-15 (Zero19-85/Popcorn#17). PUI-16 was found on v3.2.0
+while building Phase 3 milestone 4 (`sovereign-ai` dropping its
+capabilities); it is recorded as an open item and not filed yet.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -46,6 +48,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Popcorn#15 |
 | [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Popcorn#16 |
 | [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Open** | Zero19-85/Popcorn#17 |
+| [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
 
 ---
 
@@ -699,3 +702,38 @@ report at least `0x1CB` as `KEY_ASSISTANT`.
 
 **Sovereign side.** The compositor already binds `KEY_ASSISTANT` to the
 Quick Box; it fires as soon as this ships.
+
+## PUI-16: A process cannot drop its own intent capabilities
+
+**Priority:** P3 (the intents involved are read-only kernel queries).
+**Status: open, not filed yet.**
+
+**Observed (v3.2.0, `fa8eaaa`).** `docs/abi/popcorn-bus.md` section 4:
+`RESTRICT(kind, keep)` accepts kinds 1..=10 only (`EINVAL` otherwise), and
+`popcorn-linux-abi/src/caps.rs` `Proc::cap_of` maps no slot for kind 16
+(`INTENT`). `SET_CHILD_SCOPE(16, mask)` covers only the process's
+*children*. So a process that wants least privilege keeps the `INTENT`
+capabilities it started with: EXECUTE on the kernel intents `sys.status`
+(milliseconds since boot) and `agent.query` (whether an agent is alive).
+It also gains a new one whenever it calls a `PUBLIC` `app.*` intent, and
+cannot give that up either. `sovereign-ai` drops every other capability at
+start and reports `kept volume rwx, intent --x, intent --x`.
+
+**Why Sovereign OS needs it.** The assistant daemon should hold exactly what
+its tools use. Neither kernel intent leaks anything sensitive today, but a
+narrowed process should be able to refuse future `PUBLIC` intents too, and
+an audit of its capabilities should show only what it chose to keep.
+
+**Proposed change.** Either accept kind 16 in `RESTRICT` (drop or narrow
+every `INTENT` capability the process holds, and refuse gaining new ones
+afterwards unless granted), or add an op that drops one capability by the
+`handle` that `LIST` reports.
+
+**How to accept.** A process restricts kind 16 to 0: `LIST` shows no
+`INTENT` entry, `CALL sys.status` answers `EACCES` (audited
+`IntentDenied`), and a first `CALL` of a `PUBLIC` intent no longer mints a
+capability.
+
+**Sovereign side.** None needed now: `sovereign-ai` never opens
+`/dev/popcorn-bus`, and its tools are enforced in the daemon. Once this
+ships, `drop_capabilities` restricts kind 16 too.
