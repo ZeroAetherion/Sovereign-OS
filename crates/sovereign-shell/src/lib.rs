@@ -292,7 +292,9 @@ impl Shell {
             Event::Button { id, x, y, button: PointerButton::Left, pressed } => {
                 self.pointer(id, Some((x, y)), Some(pressed));
             }
-            Event::Button { .. } | Event::Scroll { .. } => {}
+            // Welcome and Notes have a fixed size (never `Resizable`), so the
+            // compositor never configures them.
+            Event::Button { .. } | Event::Scroll { .. } | Event::Configure { .. } => {}
             Event::Closed { id } => self.windows.retain(|w| w.id != id),
             Event::Done { id, .. } => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {

@@ -13,6 +13,10 @@ pub mod keys {
     pub const TAB: u16 = 15;
     /// Enter.
     pub const ENTER: u16 = 28;
+    /// U (Ctrl+U clears a line).
+    pub const U: u16 = 22;
+    /// Keypad Enter.
+    pub const KPENTER: u16 = 96;
     /// Left Ctrl.
     pub const LEFTCTRL: u16 = 29;
     /// Left Shift.
@@ -39,6 +43,10 @@ pub mod keys {
     pub const LEFTMETA: u16 = 125;
     /// Right Super.
     pub const RIGHTMETA: u16 = 126;
+    /// F23 (the "AI key" sends Super+Shift+F23).
+    pub const F23: u16 = 193;
+    /// A dedicated assistant key (`KEY_ASSISTANT`).
+    pub const ASSISTANT: u16 = 0x247;
 }
 
 /// A mouse button.

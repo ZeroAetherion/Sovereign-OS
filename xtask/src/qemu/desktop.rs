@@ -10,7 +10,9 @@
 //! for pixel, except the clock, so the check covers the wallpaper, windows,
 //! title bars, client content, the bar, the menu and the software cursor at
 //! once. On a mismatch the reference frame is saved next to the screenshot
-//! (`screen-<tag>-<name>-expected.ppm`).
+//! (`screen-<tag>-<name>-expected.ppm`). That includes the Quick Box's
+//! frosted glass: it is integer arithmetic over the pixels below it, so the
+//! model's glass and the compositor's are the same pixels.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -154,6 +156,14 @@ impl Model {
     pub fn monitor(&self) -> Option<&Monitor> {
         self.clients.iter().rev().find_map(|c| match &c.app {
             App::Monitor(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The grid of the newest terminal window: `(columns, rows)`.
+    pub fn terminal_grid(&self) -> Option<(usize, usize)> {
+        self.clients.iter().rev().find_map(|c| match &c.app {
+            App::Terminal(t) if t.image(sovereign_terminal::WINDOW).is_some() => Some(t.screen().size()),
             _ => None,
         })
     }
@@ -412,7 +422,9 @@ fn line_of(what: &str) -> Expect {
 
 /// Boot lands on the desktop: drag a window, open Notes from the Apps menu,
 /// type, Alt+Tab, close a window, then Ctrl+Alt+Backspace to the console.
-pub fn first_session(s: &mut Smoke) -> Result {
+/// Returns what `stty size` printed in the snapped terminal (`ROWS COLS`),
+/// for the console to check in the file it wrote.
+pub fn first_session(s: &mut Smoke) -> Result<String> {
     let mut ds = Session::start(s, 0)?;
     ds.expect_screen(s, "desktop")?;
 
@@ -461,7 +473,7 @@ pub fn first_session(s: &mut Smoke) -> Result {
     s.wait_for(from, &[line_of("closed 'Notes'")], STEP, "close button")?;
     ds.expect_screen(s, "closed")?;
 
-    apps_steps(s, &mut ds)?;
+    let snapped_size = apps_steps(s, &mut ds)?;
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -484,7 +496,7 @@ pub fn first_session(s: &mut Smoke) -> Result {
     )?;
     no_console_leak(&s.log.since(typed_from))?;
     println!("xtask: smoke  console session after the desktop; no desktop keystroke reached the console terminal");
-    Ok(())
+    Ok(snapped_size)
 }
 
 /// Open an app from the Apps menu.
@@ -507,8 +519,11 @@ fn terminal_shell_pid(log: &str) -> Option<u32> {
 /// open the Terminal; the Monitor sorts on a click), a terminal runs
 /// `sovereign-sh` on a pty and closes when it exits, and closing a
 /// terminal window ends the program's whole session (Popcorn sends no
-/// `SIGHUP`, PUI-6), grandchildren included.
-fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+/// `SIGHUP`, PUI-6), grandchildren included. A snapped terminal fills its
+/// half (`sovereign-wire` v3 `Configure`) and its pty takes the new size.
+/// Returns the `stty size` line the snapped terminal's shell wrote to
+/// `/tmp/snap.txt`.
+fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
     let b = ds.m.shell().button_rect(ShellApp::Terminal).ok_or("no Terminal button")?;
     let b = b.offset(w.content.x, w.content.y);
@@ -590,24 +605,41 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     if t.frame.intersect(&area) != t.frame {
         return Err(format!("the second terminal {:?} is not inside the work area {area:?}", t.frame));
     }
-    println!("xtask: smoke  terminal: /bin/sh -c 'sleep 600'");
-    ds.type_text(s, "/bin/sh -c 'sleep 600'\n")?;
-    std::thread::sleep(Duration::from_millis(1500));
 
-    // Super+Left snaps it to the left half (no Apps menu: Super was not alone).
+    // Super+Left snaps it to the left half (no Apps menu: Super was not
+    // alone). It is resizable: it fills the half, its grid grows to fit, and
+    // the pty gets the new size.
     let from = s.log.len();
     ds.chord(s, &["meta_l", "left"], &[keys::LEFTMETA, keys::LEFT])?;
     let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
     if t.snapped != Some(Half::Left) || ds.d().menu_open() {
         return Err("Super+Left did not snap the terminal in the model".into());
     }
+    let half = Rect::new(area.x, area.y, area.w / 2, area.h);
+    if t.frame != half {
+        return Err(format!("the snapped terminal {:?} does not fill the left half {half:?} in the model", t.frame));
+    }
+    let (cols, rows) = ds.m.terminal_grid().ok_or("no terminal grid in the model")?;
     s.wait_for(
         from,
-        &[line_of(&format!("snapped 'Terminal' left at {},{}", t.frame.x, t.frame.y))],
+        &[
+            line_of(&format!("snapped 'Terminal' left at {},{}", area.x, area.y)),
+            line_of(&format!("resized 'Terminal' to {}x{} at {},{}", t.content.w, t.content.h, t.frame.x, t.frame.y)),
+            text(&format!("sovereign-terminal: resized to {cols}x{rows} cells")),
+        ],
         STEP,
         "Super+Left",
     )?;
+    println!(
+        "xtask: smoke  snapped terminal fills the left half: {}x{} pixels, {cols}x{rows} cells",
+        t.frame.w, t.frame.h
+    );
     ds.expect_screen(s, "terminal-snapped")?;
+    println!("xtask: smoke  terminal: stty size > /tmp/snap.txt; /bin/sh -c 'sleep 600'");
+    ds.type_text(s, "stty size > /tmp/snap.txt\n/bin/sh -c 'sleep 600'\n")?;
+    // Two commands, the second starting two processes: give the guest time
+    // to run them before the window closes (nothing of it shows in the log).
+    std::thread::sleep(Duration::from_millis(4000));
 
     // Its close button: the terminal ends the program's whole session.
     let from = s.log.len();
@@ -622,6 +654,47 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     println!("xtask: smoke  terminal closed: session {pid} ended ({signals} signals, no SIGHUP needed)");
     ds.expect_screen(s, "terminal-closed")?;
+    Ok(format!("{rows} {cols}"))
+}
+
+/// What the smoke test asks the Quick Box.
+const QUICK_TYPED: &str = "What CPU is this?";
+
+/// Ctrl+Space opens the frosted-glass Quick Box over the desktop; what is
+/// typed goes into it (not the Welcome window, not the log); Enter submits
+/// it (no AI service runs yet: the status line says so); Esc closes it.
+fn quick_box_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "spc"], &[keys::LEFTCTRL, keys::SPACE])?;
+    if !ds.d().quick_open() {
+        return Err("Ctrl+Space did not open the Quick Box in the model".into());
+    }
+    s.wait_for(from, &[line_of("quick box opened (Ctrl+Space)")], STEP, "Ctrl+Space")?;
+    ds.expect_screen(s, "quickbox")?;
+    let typed_from = s.log.len();
+    ds.type_text(s, QUICK_TYPED)?;
+    if ds.d().quick_state().map(|q| q.0) != Some(QUICK_TYPED) {
+        return Err("the model's Quick Box did not take the typed text".into());
+    }
+    ds.expect_screen(s, "quickbox-typed")?;
+    let from = s.log.len();
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    let n = QUICK_TYPED.chars().count();
+    s.wait_for(
+        from,
+        &[line_of(&format!("quick box: request of {n} characters; Sovereign AI is not running"))],
+        STEP,
+        "Enter in the Quick Box",
+    )?;
+    ds.expect_screen(s, "quickbox-offline")?;
+    let from = s.log.len();
+    ds.chord(s, &["esc"], &[keys::ESC])?;
+    s.wait_for(from, &[line_of("quick box closed")], STEP, "Esc")?;
+    ds.expect_screen(s, "quickbox-closed")?;
+    if s.log.since(typed_from).contains(QUICK_TYPED) {
+        return Err("text typed into the Quick Box reached the log".into());
+    }
+    println!("xtask: smoke  Quick Box: Ctrl+Space, a {n}-character request, Esc; the glass matched the model");
     Ok(())
 }
 
@@ -658,6 +731,7 @@ pub fn second_session(s: &mut Smoke) -> Result {
     )?;
     let mut ds = Session::start(s, from)?;
     ds.expect_screen(s, "desktop-again")?;
+    quick_box_steps(s, &mut ds)?;
 
     let from = s.log.len();
     ds.chord(s, &["meta_l"], &[keys::LEFTMETA])?;
@@ -774,6 +848,31 @@ mod tests {
         assert_eq!(m.monitor().map(Monitor::sort), Some(MonitorColumn::Mem));
         assert_eq!(m.live_areas().len(), 3, "clock, tray, Monitor content");
         check(&mut m, &mut screen, "monitor");
+        // A terminal snapped to the left half fills it: the model's terminal
+        // answers the Configure with a surface of that size.
+        let apps = m.d.apps_button();
+        click(&mut m, apps);
+        let item = m.d.menu_item_labeled("Terminal").expect("menu entry");
+        click(&mut m, item);
+        let before = m.terminal_grid().expect("terminal");
+        for (code, pressed) in
+            [(keys::LEFTMETA, true), (keys::LEFT, true), (keys::LEFT, false), (keys::LEFTMETA, false)]
+        {
+            m.input(Input::Key { code, pressed }).expect("key");
+        }
+        let a = m.d.work_area();
+        let t = m.d.window_titled("Terminal").expect("terminal");
+        assert_eq!(t.frame, Rect::new(0, 0, a.w / 2, a.h));
+        let after = m.terminal_grid().expect("terminal");
+        assert!(after.1 > before.1, "more rows: {before:?} -> {after:?}");
+        check(&mut m, &mut screen, "snapped");
+        // The Quick Box over it all.
+        m.input(Input::Key { code: keys::LEFTCTRL, pressed: true }).expect("key");
+        m.input(Input::Key { code: keys::SPACE, pressed: true }).expect("key");
+        m.input(Input::Key { code: keys::SPACE, pressed: false }).expect("key");
+        m.input(Input::Key { code: keys::LEFTCTRL, pressed: false }).expect("key");
+        assert!(m.d.quick_open());
+        check(&mut m, &mut screen, "quick box");
     }
 
     #[test]

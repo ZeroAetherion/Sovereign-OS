@@ -112,23 +112,59 @@ impl<'a> Canvas<'a> {
     /// Fill `r` with corners rounded to `radius` (no anti-aliasing; `c`'s
     /// alpha is applied).
     pub fn fill_rounded(&mut self, r: Rect, radius: i32, c: Color) {
-        let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
         let clip = r.intersect(&self.clip);
         for y in clip.y..clip.bottom() {
-            // Horizontal inset of this row from the corner circles.
-            let dy = if y < r.y + rad {
-                r.y + rad - y
-            } else if y >= r.bottom() - rad {
-                y - (r.bottom() - rad - 1)
-            } else {
-                0
-            };
-            let inset = if dy == 0 { 0 } else { rad - isqrt(rad * rad - (dy - 1) * (dy - 1)).min(rad) };
+            let inset = rounded_inset(r, radius, y);
             let (x0, x1) = ((r.x + inset).max(clip.x), (r.right() - inset).min(clip.right()));
             if x0 < x1 {
                 for p in self.row_mut(y, x0, x1) {
                     *p = color::blend(*p, c);
                 }
+            }
+        }
+    }
+
+    /// Frosted glass: what is already drawn in `source` (the pixels, clip
+    /// ignored), blurred `blur` pixels each way (two box-blur passes in each
+    /// direction, edges clamped to `source`), then each of `tints` blended
+    /// over it in order, goes into `r` with corners rounded to `radius`;
+    /// `edge` is blended on its outline. Pure integer arithmetic, so the same
+    /// pixels give the same glass. `source` should cover `r` and reach
+    /// `2 * blur` beyond it wherever the glass may blur in what lies there;
+    /// parts of `r` outside `source` (or the canvas) keep their pixels.
+    pub fn frost(&mut self, r: Rect, radius: i32, source: Rect, blur: i32, tints: &[Color], edge: Color) {
+        let src = source.intersect(&Rect::new(0, 0, self.width, self.height));
+        let target = r.intersect(&self.clip).intersect(&src);
+        if target.is_empty() {
+            return;
+        }
+        let (w, h) = (src.w as usize, src.h as usize);
+        let mut px = Vec::with_capacity(w * h);
+        for y in src.y..src.bottom() {
+            let start = y as usize * self.stride + src.x as usize;
+            px.extend_from_slice(&self.px[start..start + w]);
+        }
+        let b = blur.max(0) as usize;
+        if b > 0 {
+            for _ in 0..2 {
+                box_blur(&mut px, w, h, b, 1, w);
+                box_blur(&mut px, h, w, b, w, 1);
+            }
+        }
+        for y in target.y..target.bottom() {
+            let inset = rounded_inset(r, radius, y);
+            let (rx0, rx1) = (r.x + inset, r.right() - inset);
+            let (x0, x1) = (rx0.max(target.x), rx1.min(target.right()));
+            let rim = y == r.y || y == r.bottom() - 1;
+            for x in x0..x1 {
+                let mut c = px[(y - src.y) as usize * w + (x - src.x) as usize] | 0xff00_0000;
+                for &t in tints {
+                    c = color::blend(c, t);
+                }
+                if rim || x == rx0 || x == rx1 - 1 {
+                    c = color::blend(c, edge);
+                }
+                self.px[y as usize * self.stride + x as usize] = c;
             }
         }
     }
@@ -190,6 +226,49 @@ impl<'a> Canvas<'a> {
                     self.blend(Rect::new(x + i as i32 * s, y + j as i32 * s, s, s), c);
                 }
             }
+        }
+    }
+}
+
+/// How far row `y` of `r`, its corners rounded to `radius`, starts in
+/// from each side.
+pub fn rounded_inset(r: Rect, radius: i32, y: i32) -> i32 {
+    let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let dy = if y < r.y + rad {
+        r.y + rad - y
+    } else if y >= r.bottom() - rad {
+        y - (r.bottom() - rad - 1)
+    } else {
+        0
+    };
+    if dy == 0 { 0 } else { rad - isqrt(rad * rad - (dy - 1) * (dy - 1)).min(rad) }
+}
+
+/// One box-blur pass over `lines` lines of `len` pixels each, `step` apart
+/// within a line and `pitch` apart between lines: every pixel becomes the
+/// mean of the `2 * b + 1` around it on its line (edges clamped).
+fn box_blur(px: &mut [Color], len: usize, lines: usize, b: usize, step: usize, pitch: usize) {
+    let k = (2 * b + 1) as u32;
+    let mut line = vec![0u32; len];
+    for l in 0..lines {
+        let at = |i: usize| l * pitch + i * step;
+        for (i, v) in line.iter_mut().enumerate() {
+            *v = px[at(i)];
+        }
+        let get = |i: isize| line[i.clamp(0, len as isize - 1) as usize];
+        let mut sum = [0u32; 3];
+        for i in -(b as isize)..=b as isize {
+            let c = get(i);
+            sum[0] += (c >> 16) & 0xff;
+            sum[1] += (c >> 8) & 0xff;
+            sum[2] += c & 0xff;
+        }
+        for i in 0..len {
+            px[at(i)] = 0xff00_0000 | ((sum[0] / k) << 16) | ((sum[1] / k) << 8) | (sum[2] / k);
+            let (add, sub) = (get(i as isize + b as isize + 1), get(i as isize - b as isize));
+            sum[0] = sum[0] + ((add >> 16) & 0xff) - ((sub >> 16) & 0xff);
+            sum[1] = sum[1] + ((add >> 8) & 0xff) - ((sub >> 8) & 0xff);
+            sum[2] = sum[2] + (add & 0xff) - (sub & 0xff);
         }
     }
 }
@@ -283,7 +362,50 @@ mod tests {
         assert_eq!(img.pixel(5, 5), Some(rgb(255, 255, 255)));
         assert_eq!(img.pixel(0, 5), Some(rgb(255, 255, 255)));
         assert_eq!(img.pixel(9, 9), Some(rgb(0, 0, 0)));
+        assert_eq!(rounded_inset(Rect::new(0, 0, 10, 10), 4, 0), 4 - isqrt(7));
+        assert_eq!(rounded_inset(Rect::new(0, 0, 10, 10), 4, 5), 0);
         assert_eq!(isqrt(15), 3);
         assert_eq!(isqrt(16), 4);
+    }
+
+    #[test]
+    fn frost_blurs_tints_and_rounds() {
+        // Left half black, right half white.
+        let mut img = Image::new(40, 20, rgb(0, 0, 0));
+        img.canvas().fill(Rect::new(20, 0, 20, 20), rgb(255, 255, 255));
+        let mut a = img.clone();
+        a.canvas().frost(Rect::new(4, 4, 32, 12), 3, Rect::new(0, 0, 40, 20), 3, &[], 0);
+        // Far from the boundary: unchanged; at it: grey; monotonic across.
+        assert_eq!(a.pixel(5, 10), Some(rgb(0, 0, 0)));
+        assert_eq!(a.pixel(34, 10), Some(rgb(255, 255, 255)));
+        let g = |x: u32| a.pixel(x, 10).map_or(0, |c| c & 0xff);
+        assert!(g(19) > 0 && g(19) < 255 && g(20) > 0 && g(20) < 255, "blurred edge");
+        assert!((5..35).all(|x| g(x) <= g(x + 1)), "a smooth ramp");
+        // Corners stay outside; tints and the edge apply in order.
+        assert_eq!(a.pixel(4, 4), Some(rgb(0, 0, 0)), "corner cut (it was black anyway)");
+        let mut b = img.clone();
+        b.canvas().frost(Rect::new(4, 4, 32, 12), 3, Rect::new(0, 0, 40, 20), 0, &[argb(128, 255, 0, 0)], 0);
+        assert_eq!(b.pixel(10, 10), Some(rgb(128, 0, 0)));
+        assert_eq!(b.pixel(35, 4), Some(rgb(255, 255, 255)), "rounded corner keeps the backdrop");
+        let mut e = img.clone();
+        e.canvas().frost(Rect::new(4, 4, 32, 12), 0, Rect::new(0, 0, 40, 20), 0, &[], rgb(0, 0, 255));
+        assert_eq!(e.pixel(10, 4), Some(rgb(0, 0, 255)), "top edge");
+        assert_eq!(e.pixel(4, 10), Some(rgb(0, 0, 255)), "left edge");
+        assert_eq!(e.pixel(10, 10), Some(rgb(0, 0, 0)), "inside");
+        // Only the clip changes; the same pixels give the same glass.
+        let mut c = img.clone();
+        c.canvas().clipped(Rect::new(0, 0, 20, 20)).frost(
+            Rect::new(4, 4, 32, 12),
+            3,
+            Rect::new(0, 0, 40, 20),
+            3,
+            &[],
+            0,
+        );
+        assert_eq!(c.pixel(19, 10), a.pixel(19, 10));
+        assert_eq!(c.pixel(25, 10), Some(rgb(255, 255, 255)), "outside the clip");
+        // A source off the canvas is clamped, never read out of bounds.
+        let mut d = img.clone();
+        d.canvas().frost(Rect::new(-5, -5, 60, 40), 0, Rect::new(-9, -9, 99, 99), 40, &[], 0);
     }
 }

@@ -146,6 +146,34 @@ impl Screen {
         s.trim_end().to_string()
     }
 
+    /// Change the size to `cols` x `rows` (each at least 1), as a resized
+    /// window does: the text keeps its place from the top-left, rows that
+    /// no longer fit go off the top when the cursor would fall below the
+    /// screen (so the cursor's line stays in view), the scroll region
+    /// becomes the whole screen and everything is redrawn.
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        if (cols, rows) == (self.cols, self.rows) {
+            return;
+        }
+        let drop = (self.y + 1).saturating_sub(rows);
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        for y in 0..rows.min(self.rows - drop) {
+            let n = cols.min(self.cols);
+            let src = (y + drop) * self.cols;
+            cells[y * cols..y * cols + n].copy_from_slice(&self.cells[src..src + n]);
+        }
+        self.cells = cells;
+        (self.cols, self.rows) = (cols, rows);
+        self.y -= drop;
+        self.x = self.x.min(cols - 1);
+        self.wrap_pending = false;
+        self.saved.0 = self.saved.0.min(cols - 1);
+        self.saved.1 = self.saved.1.saturating_sub(drop).min(rows - 1);
+        (self.top, self.bottom) = (0, rows - 1);
+        self.dirty = vec![true; rows];
+    }
+
     /// Rows changed since the last call, as a flag per row.
     pub fn take_dirty(&mut self) -> Vec<bool> {
         std::mem::replace(&mut self.dirty, vec![false; self.rows])
@@ -593,5 +621,26 @@ mod tests {
         assert_eq!(s.take_dirty(), [false, true, false]);
         s.feed(b"\x1b[3;1H\n");
         assert_eq!(s.take_dirty(), [true, true, true], "scrolling moves every row");
+    }
+
+    #[test]
+    fn resizing_keeps_the_text_and_the_cursor_line() {
+        let mut s = screen(10, 4, "one\r\ntwo\r\nthree");
+        s.take_dirty();
+        // Wider and taller: same text from the top-left, all redrawn.
+        s.resize(20, 6);
+        assert_eq!(s.size(), (20, 6));
+        assert_eq!((s.row_text(0), s.row_text(2)), ("one".into(), "three".into()));
+        assert_eq!(s.cursor(), (5, 2));
+        assert!(s.take_dirty().iter().all(|d| *d));
+        // Shorter than the cursor row: lines leave from the top.
+        s.resize(3, 2);
+        assert_eq!((s.row_text(0), s.row_text(1)), ("two".into(), "thr".into()));
+        assert_eq!(s.cursor(), (2, 1));
+        // Output scrolls in the whole new screen.
+        s.feed(b"\r\nfo");
+        assert_eq!((s.row_text(0), s.row_text(1)), ("thr".into(), "fo".into()));
+        s.resize(0, 0);
+        assert_eq!(s.size(), (1, 1));
     }
 }

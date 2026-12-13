@@ -130,6 +130,13 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
             if term.closed() {
                 return Ok(End::Closed);
             }
+            if let Some((cols, rows, width, height)) = term.take_resize() {
+                // Programs read it with TIOCGWINSZ (`stty size`); Popcorn
+                // sends no SIGWINCH.
+                pty.resize(WinSize { cols, rows, width, height }).map_err(|e| format!("resize the pty: {e}"))?;
+                log!("resized to {cols}x{rows} cells");
+            }
+            term.take_log();
         }
         if ready.contains(&PTY) {
             let mut taken = 0;

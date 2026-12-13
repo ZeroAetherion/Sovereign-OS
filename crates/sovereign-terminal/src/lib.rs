@@ -10,6 +10,13 @@
 //! ([`Terminal::take_input`]: keys, and answers to status requests). The
 //! screen itself is [`vt::Screen`].
 //!
+//! The window is resizable (`sovereign-wire` v3): when the compositor
+//! configures a new size (a snap to half the screen, and back), the grid
+//! becomes as many cells as fit, the text keeps its place
+//! ([`vt::Screen::resize`]), a surface of exactly that size goes out, and
+//! [`Terminal::take_resize`] tells the binary to set the pty's size
+//! (`TIOCSWINSZ`), which programs read with `stty size`.
+//!
 //! The binary (`src/main.rs`) runs the program and the loop. When the
 //! window closes, Popcorn sends the program no `SIGHUP` (closing a pty
 //! master only ends the slave side), so the binary ends the program's
@@ -34,6 +41,8 @@ pub const TITLE: &str = "Terminal";
 pub const WINDOW: u32 = 1;
 /// Columns and rows, when the screen has room.
 pub const CELLS: (usize, usize) = (80, 24);
+/// The smallest grid the window may be resized to.
+pub const MIN_CELLS: (usize, usize) = (20, 5);
 
 /// Default background.
 pub const BG: Color = rgb(0x16, 0x19, 0x21);
@@ -165,6 +174,13 @@ struct Metrics {
     rows: usize,
 }
 
+impl Metrics {
+    /// The window size for a `cols` x `rows` grid.
+    const fn window_size(&self, cols: usize, rows: usize) -> (u32, u32) {
+        ((cols as i32 * self.fw + 2 * self.pad) as u32, (rows as i32 * self.fh + 2 * self.pad) as u32)
+    }
+}
+
 /// The terminal's state.
 pub struct Terminal {
     m: Option<Metrics>,
@@ -181,6 +197,8 @@ pub struct Terminal {
     input: Vec<u8>,
     log: Vec<String>,
     closed: bool,
+    /// A new size for the pty, not yet taken.
+    resized: Option<(u16, u16, u16, u16)>,
 }
 
 impl std::fmt::Debug for Terminal {
@@ -211,6 +229,7 @@ impl Terminal {
             input: Vec::new(),
             log: Vec::new(),
             closed: false,
+            resized: None,
         }
     }
 
@@ -220,6 +239,12 @@ impl Terminal {
         let m = self.m?;
         let px = |n: usize, cell: i32| u16::try_from(n as i32 * cell).unwrap_or(u16::MAX);
         Some((m.cols as u16, m.rows as u16, px(m.cols, m.fw), px(m.rows, m.fh)))
+    }
+
+    /// The grid's new size after a resize (as [`Terminal::size`]), once:
+    /// the binary sets the pty's size from it.
+    pub fn take_resize(&mut self) -> Option<(u16, u16, u16, u16)> {
+        self.resized.take()
     }
 
     /// The screen.
@@ -302,6 +327,7 @@ impl Terminal {
                 self.image = None;
             }
             Event::Done { id: WINDOW, .. } => self.waiting = false,
+            Event::Configure { id: WINDOW, width, height, .. } => self.configure(width, height),
             Event::Error { message } => return Err(format!("the compositor refused the terminal: {message}")),
             _ => {}
         }
@@ -317,15 +343,38 @@ impl Terminal {
         let rows = CELLS.1.min(((height as i32 - 8 * fh) / fh).max(5) as usize);
         let m = Metrics { font, fw, fh, pad, cols, rows };
         self.m = Some(m);
+        let (w, h) = m.window_size(cols, rows);
         self.screen = Screen::new(cols, rows);
-        let (w, h) = ((cols as i32 * fw + 2 * pad) as u32, (rows as i32 * fh + 2 * pad) as u32);
         self.image = Some(Image::new(w, h, BG));
         let mut damage = Damage::new(w, h);
         damage.add_screen();
         self.damage = Some(damage);
         self.log.push(format!("connected: {width}x{height}, {cols}x{rows} cells, font {}", font.name));
         self.out.push(Request::CreateWindow { id: WINDOW, title: TITLE.into(), width: w, height: h });
+        let (min_w, min_h) = m.window_size(MIN_CELLS.0.min(cols), MIN_CELLS.1.min(rows));
+        self.out.push(Request::Resizable { id: WINDOW, min_width: min_w, min_height: min_h });
         self.out.push(Request::Attach { id: WINDOW, width: w, height: h, stride: w });
+    }
+
+    /// The compositor asks for a `width` x `height` window: as many cells
+    /// as fit, the rest is padding.
+    fn configure(&mut self, width: u32, height: u32) {
+        let Some(m) = self.m.as_mut() else { return };
+        if self.image.is_none() {
+            return;
+        }
+        let cells = |px: u32, cell: i32| ((px as i32 - 2 * m.pad) / cell).max(1) as usize;
+        (m.cols, m.rows) = (cells(width, m.fw), cells(height, m.fh));
+        let (cols, rows) = (m.cols, m.rows);
+        self.screen.resize(cols, rows);
+        self.image = Some(Image::new(width, height, BG));
+        let mut damage = Damage::new(width, height);
+        damage.add_screen();
+        self.damage = Some(damage);
+        self.painted_cursor = None;
+        self.out.push(Request::Attach { id: WINDOW, width, height, stride: width });
+        self.resized = self.size();
+        self.log.push(format!("resized to {cols}x{rows} cells"));
     }
 
     /// Paint the rows that changed (and where the cursor was and is).
@@ -411,8 +460,9 @@ mod tests {
         let r = t.take_requests();
         // 80x24 cells of 8x16 plus 4 pixels of padding each side.
         assert_eq!(r[0], Request::CreateWindow { id: WINDOW, title: TITLE.into(), width: 648, height: 392 });
-        assert_eq!(r[1], Request::Attach { id: WINDOW, width: 648, height: 392, stride: 648 });
-        assert!(matches!(r[2], Request::Commit { id: WINDOW, serial: 1, .. }));
+        assert_eq!(r[1], Request::Resizable { id: WINDOW, min_width: 168, min_height: 88 });
+        assert_eq!(r[2], Request::Attach { id: WINDOW, width: 648, height: 392, stride: 648 });
+        assert!(matches!(r[3], Request::Commit { id: WINDOW, serial: 1, .. }));
         assert_eq!(t.take_log(), ["connected: 1280x800, 80x24 cells, font Spleen 8x16"]);
         // A small screen gets fewer cells.
         let mut t = Terminal::new();
@@ -480,5 +530,32 @@ mod tests {
         t.close();
         assert_eq!(t.take_requests(), [Request::Destroy { id: WINDOW }]);
         assert!(t.handle(Event::Error { message: "no".into() }).is_err());
+    }
+
+    #[test]
+    fn configure_resizes_the_grid() {
+        let mut t = connected();
+        t.take_requests();
+        t.take_log();
+        t.feed(b"hello");
+        // A configure while a commit is in flight: the new surface goes out
+        // at once, its commit after Done.
+        t.handle(Event::Configure { id: WINDOW, serial: 1, width: 636, height: 760 }).expect("configure");
+        assert_eq!(t.screen().size(), (78, 47));
+        assert_eq!(t.take_resize(), Some((78, 47, 624, 752)));
+        assert_eq!(t.take_resize(), None, "once");
+        assert_eq!(t.take_log(), ["resized to 78x47 cells"]);
+        assert_eq!(t.take_requests(), [Request::Attach { id: WINDOW, width: 636, height: 760, stride: 636 }]);
+        t.handle(Event::Done { id: WINDOW, serial: 1 }).expect("done");
+        let r = t.take_requests();
+        assert!(matches!(&r[..], [Request::Commit { id: WINDOW, serial: 2, .. }]));
+        let img = t.image(WINDOW).expect("image");
+        assert_eq!((img.width(), img.height()), (636, 760));
+        assert_eq!(t.screen().row_text(0), "hello", "the text keeps its place");
+        // Configures for other windows, or after the window closed, change nothing.
+        t.handle(Event::Configure { id: 9, serial: 2, width: 100, height: 100 }).expect("other");
+        t.handle(Event::Closed { id: WINDOW }).expect("closed");
+        t.handle(Event::Configure { id: WINDOW, serial: 3, width: 100, height: 100 }).expect("late");
+        assert!(t.take_requests().is_empty() && t.take_resize().is_none());
     }
 }

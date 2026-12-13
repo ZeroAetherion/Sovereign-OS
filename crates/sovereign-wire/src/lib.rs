@@ -49,6 +49,13 @@
 //!    borders, the bar, the menu and the cursor stay the compositor's.
 //! 6. When the user closes a window it is gone at once and its owner gets
 //!    [`Event::Closed`]; requests that still name it are ignored.
+//! 7. Resizing (version 3): a window whose owner sent [`Request::Resizable`]
+//!    may get [`Event::Configure`] with a new content size (when the user
+//!    snaps it to half the screen, and back when it is restored). The owner
+//!    answers with an [`Request::Attach`] of exactly that size and a
+//!    [`Request::Commit`]; the window takes the new size with that commit.
+//!    Until then it keeps the old one. Other windows keep the size their
+//!    owner chose: a snap only moves them.
 //!
 //! A client that breaks the rules gets [`Event::Error`] and is
 //! disconnected; its windows close.
@@ -57,8 +64,11 @@
 
 use std::fmt;
 
-/// Protocol version (2: pointer events).
-pub const VERSION: u16 = 2;
+/// Protocol version (2: pointer events; 3: [`Request::Resizable`] and
+/// [`Event::Configure`]).
+pub const VERSION: u16 = 3;
+/// The oldest version the compositor still accepts in [`Request::Hello`].
+pub const MIN_VERSION: u16 = 2;
 /// The compositor's abstract socket name.
 pub const SOCKET: &str = "sovereign/wire-1";
 /// Header bytes (`op`, `len`).
@@ -173,6 +183,16 @@ pub enum Request {
     Destroy {
         /// Window.
         id: u32,
+    },
+    /// The window may be resized by the compositor ([`Event::Configure`]),
+    /// never below this content size (version 3).
+    Resizable {
+        /// Window.
+        id: u32,
+        /// Narrowest content width.
+        min_width: u32,
+        /// Lowest content height.
+        min_height: u32,
     },
 }
 
@@ -307,6 +327,19 @@ pub enum Event {
     Closed {
         /// Window.
         id: u32,
+    },
+    /// The window's content should become `width` x `height` (version 3,
+    /// [`Request::Resizable`] windows only): answer with an `Attach` of
+    /// that size and a `Commit`.
+    Configure {
+        /// Window.
+        id: u32,
+        /// Counts the window's configures.
+        serial: u32,
+        /// Content width.
+        width: u32,
+        /// Content height.
+        height: u32,
     },
     /// A commit's pixels were taken.
     Done {
@@ -453,6 +486,7 @@ mod op {
     pub const SET_TITLE: u16 = 0x06;
     pub const ACTIVATE: u16 = 0x07;
     pub const DESTROY: u16 = 0x08;
+    pub const RESIZABLE: u16 = 0x09;
 
     pub const WELCOME: u16 = 0x81;
     pub const LAUNCH: u16 = 0x82;
@@ -465,6 +499,7 @@ mod op {
     pub const BUTTON: u16 = 0x89;
     pub const SCROLL: u16 = 0x8a;
     pub const LEAVE: u16 = 0x8b;
+    pub const CONFIGURE: u16 = 0x8c;
 }
 
 impl Request {
@@ -515,6 +550,11 @@ impl Message for Request {
             }),
             Request::Activate { id } => frame(op::ACTIVATE, out, |w| w.u32(*id)),
             Request::Destroy { id } => frame(op::DESTROY, out, |w| w.u32(*id)),
+            Request::Resizable { id, min_width, min_height } => frame(op::RESIZABLE, out, |w| {
+                for v in [*id, *min_width, *min_height] {
+                    w.u32(v);
+                }
+            }),
         }
     }
 
@@ -546,6 +586,7 @@ impl Message for Request {
             op::SET_TITLE => Request::SetTitle { id: r.u32()?, title: r.str()? },
             op::ACTIVATE => Request::Activate { id: r.u32()? },
             op::DESTROY => Request::Destroy { id: r.u32()? },
+            op::RESIZABLE => Request::Resizable { id: r.u32()?, min_width: r.u32()?, min_height: r.u32()? },
             other => return Err(WireError::UnknownOp(other)),
         };
         r.end()?;
@@ -594,6 +635,11 @@ impl Message for Event {
             }),
             Event::Leave { id } => frame(op::LEAVE, out, |w| w.u32(*id)),
             Event::Closed { id } => frame(op::CLOSED, out, |w| w.u32(*id)),
+            Event::Configure { id, serial, width, height } => frame(op::CONFIGURE, out, |w| {
+                for v in [*id, *serial, *width, *height] {
+                    w.u32(v);
+                }
+            }),
             Event::Done { id, serial } => frame(op::DONE, out, |w| {
                 w.u32(*id);
                 w.u32(*serial);
@@ -660,6 +706,7 @@ impl Message for Event {
             op::SCROLL => Event::Scroll { id: r.u32()?, x: r.u32()?, y: r.u32()?, delta: r.u16()? as i16 },
             op::LEAVE => Event::Leave { id: r.u32()? },
             op::CLOSED => Event::Closed { id: r.u32()? },
+            op::CONFIGURE => Event::Configure { id: r.u32()?, serial: r.u32()?, width: r.u32()?, height: r.u32()? },
             op::DONE => Event::Done { id: r.u32()?, serial: r.u32()? },
             op::ERROR => Event::Error { message: r.str()? },
             other => return Err(WireError::UnknownOp(other)),
@@ -748,6 +795,7 @@ mod tests {
             Request::SetTitle { id: 7, title: String::new() },
             Request::Activate { id: 7 },
             Request::Destroy { id: 7 },
+            Request::Resizable { id: 7, min_width: 160, min_height: 80 },
         ]
     }
 
@@ -766,6 +814,7 @@ mod tests {
             Event::Scroll { id: 7, x: 3, y: 4, delta: i16::MAX },
             Event::Leave { id: 7 },
             Event::Closed { id: 7 },
+            Event::Configure { id: 7, serial: 2, width: 1276, height: 1350 },
             Event::Done { id: 7, serial: 3 },
             Event::Error { message: "bad".into() },
         ]
@@ -861,6 +910,8 @@ mod tests {
         b[n - 1] = 2; // neither up nor down
         assert!(Event::decode(0x89, &b[HEADER..]).is_err());
         assert!(Event::decode(0x8b, &[1, 0, 0]).is_err(), "short Leave");
+        assert!(Event::decode(0x8c, &[0; 15]).is_err(), "short Configure");
+        assert!(Request::decode(0x09, &[0; 13]).is_err(), "long Resizable");
 
         let mut d = Decoder::new();
         assert_eq!(d.push(&vec![0; MAX_BUFFERED + 1]), Err(WireError::Overflow));

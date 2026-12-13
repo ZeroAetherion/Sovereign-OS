@@ -15,14 +15,17 @@
 use std::collections::BTreeMap;
 
 use sovereign_gfx::Rect;
-use sovereign_wire::{Area, Event, MAX_DAMAGE, Request, VERSION};
+use sovereign_wire::{Area, Event, MAX_DAMAGE, MIN_VERSION, Request, VERSION};
 
 use crate::desktop::Desktop;
 
 /// Most windows one client may have open.
 pub const MAX_WINDOWS: usize = 16;
-/// Most window pixels one client may have, in screens.
+/// Most window pixels one client may have, in screens (sizes the client
+/// chooses; sizes the compositor configures do not count against it).
 pub const MAX_SCREENS: u64 = 4;
+/// Configured sizes a window may still answer.
+const MAX_CONFIGURES: usize = 8;
 
 /// A client surface the compositor can copy rows out of.
 pub trait Pixels {
@@ -50,10 +53,17 @@ struct Win<P> {
     height: u32,
     surface: Option<P>,
     shown: bool,
+    /// Sizes the compositor configured that the client has not committed
+    /// yet, oldest first.
+    configured: Vec<(u32, u32)>,
+    /// A surface of a configured size, taken at the next commit.
+    next: Option<(P, u32, u32)>,
 }
 
 struct Client<P> {
     name: Option<String>,
+    /// Protocol version from its hello.
+    version: u16,
     windows: BTreeMap<u32, Win<P>>,
     out: Vec<Event>,
     /// Pixels copied out of its surfaces since the last [`Server::route`].
@@ -88,7 +98,8 @@ impl<P: Pixels> Server<P> {
     pub fn connect(&mut self) -> u32 {
         let id = self.next;
         self.next += 1;
-        self.clients.insert(id, Client { name: None, windows: BTreeMap::new(), out: Vec::new(), copied: 0 });
+        self.clients
+            .insert(id, Client { name: None, version: 0, windows: BTreeMap::new(), out: Vec::new(), copied: 0 });
         id
     }
 
@@ -126,12 +137,13 @@ impl<P: Pixels> Server<P> {
         let c = self.clients.get_mut(&client).ok_or("unknown client")?;
         if c.name.is_none() {
             let Request::Hello { version, name } = req else { return Err("the first request must be Hello".into()) };
-            if version != VERSION {
-                return Err(format!("protocol version {version}, the compositor speaks {VERSION}"));
+            if !(MIN_VERSION..=VERSION).contains(&version) {
+                return Err(format!("protocol version {version}, the compositor speaks {MIN_VERSION} to {VERSION}"));
             }
             c.name = Some(if name.is_empty() { format!("client {client}") } else { name });
+            c.version = version;
             let (w, h) = desktop.size();
-            c.out.push(Event::Welcome { version: VERSION, width: w as u32, height: h as u32 });
+            c.out.push(Event::Welcome { version, width: w as u32, height: h as u32 });
             return Ok(());
         }
         if req.carries_fd() != surface.is_some() {
@@ -160,26 +172,49 @@ impl<P: Pixels> Server<P> {
                     return Err(format!("windows larger than {MAX_SCREENS} screens together"));
                 }
                 let did = desktop.create_window(client, id, &title, width, height);
-                c.windows.insert(id, Win { id: did, width, height, surface: None, shown: false });
+                c.windows.insert(
+                    id,
+                    Win { id: did, width, height, surface: None, shown: false, configured: Vec::new(), next: None },
+                );
                 Ok(())
             }
             Request::Attach { id, width, height, stride: _ } => {
                 // A window the user closed meanwhile: drop the surface.
                 let Some(w) = c.windows.get_mut(&id) else { return Ok(()) };
                 let surface = surface.ok_or("Attach without a surface")?;
-                if (width, height) != (w.width, w.height) || surface.size() != (w.width, w.height) {
+                if surface.size() != (width, height) {
+                    return Err(format!("Attach says {width}x{height}, the surface is {:?}", surface.size()));
+                }
+                if (width, height) == (w.width, w.height) {
+                    w.surface = Some(surface);
+                    w.next = None;
+                } else if w.configured.contains(&(width, height)) {
+                    w.next = Some((surface, width, height));
+                } else {
                     return Err(format!("surface {width}x{height} for a {}x{} window", w.width, w.height));
                 }
-                w.surface = Some(surface);
                 Ok(())
             }
             Request::Commit { id, serial, damage } => {
                 let Some(w) = c.windows.get_mut(&id) else { return Ok(()) };
+                // A surface of a configured size: the window takes that size.
+                let resized = match w.next.take() {
+                    Some((next, nw, nh)) => {
+                        if let Some(at) = w.configured.iter().position(|&s| s == (nw, nh)) {
+                            w.configured.drain(..=at);
+                        }
+                        (w.width, w.height, w.surface) = (nw, nh, Some(next));
+                        desktop.resize(w.id, nw, nh);
+                        true
+                    }
+                    None => false,
+                };
                 let s = w.surface.as_ref().ok_or_else(|| format!("commit to window {id} without a surface"))?;
-                // The first commit (and an empty or over-long list) takes
-                // the whole surface.
+                // The first commit after showing or resizing (and an empty
+                // or over-long list) takes the whole surface.
                 let whole = vec![Area::new(0, 0, w.width, w.height)];
-                let areas = if !w.shown || damage.is_empty() || damage.len() > MAX_DAMAGE { whole } else { damage };
+                let areas =
+                    if !w.shown || resized || damage.is_empty() || damage.len() > MAX_DAMAGE { whole } else { damage };
                 // `Done` goes out only after this round (`route`), so a client
                 // that waits for it commits each window at most once a round:
                 // at most its window pixels, at most MAX_SCREENS screens. One
@@ -205,7 +240,7 @@ impl<P: Pixels> Server<P> {
                     }
                     changed.push(Rect::new(a.x as i32, a.y as i32, a.w as i32, a.h as i32));
                 }
-                if !w.shown {
+                if !w.shown || resized {
                     w.shown = true;
                     desktop.commit(w.id, Rect::new(0, 0, w.width as i32, w.height as i32));
                 } else {
@@ -234,6 +269,17 @@ impl<P: Pixels> Server<P> {
                 }
                 Ok(())
             }
+            Request::Resizable { id, min_width, min_height } => {
+                if c.version < 3 {
+                    return Err(format!("Resizable needs protocol 3 (the client said {})", c.version));
+                }
+                let Some(w) = c.windows.get(&id) else { return Ok(()) };
+                if !(1..=w.width).contains(&min_width) || !(1..=w.height).contains(&min_height) {
+                    return Err(format!("minimum {min_width}x{min_height} for a {}x{} window", w.width, w.height));
+                }
+                desktop.set_resizable(w.id, min_width, min_height);
+                Ok(())
+            }
         }
     }
 
@@ -245,8 +291,19 @@ impl<P: Pixels> Server<P> {
         }
         for (client, ev) in desktop.take_events() {
             let Some(c) = self.clients.get_mut(&client) else { continue };
-            if let Event::Closed { id } = ev {
-                c.windows.remove(&id);
+            match ev {
+                Event::Closed { id } => {
+                    c.windows.remove(&id);
+                }
+                Event::Configure { id, width, height, .. } => {
+                    if let Some(w) = c.windows.get_mut(&id) {
+                        if w.configured.len() >= MAX_CONFIGURES {
+                            w.configured.remove(0);
+                        }
+                        w.configured.push((width, height));
+                    }
+                }
+                _ => {}
             }
             c.out.push(ev);
         }
@@ -409,6 +466,56 @@ mod tests {
         // Many in one round: refused.
         let flood = (0..10).map(|serial| s.handle(&mut d, c, commit(serial), None)).find(Result::is_err);
         assert!(flood.is_some(), "a commit flood is a protocol error");
+    }
+
+    #[test]
+    fn configured_sizes_are_taken_with_a_commit() {
+        use crate::input::keys;
+        let mut d = Desktop::new(1280, 800);
+        let mut s = Server::<Mem>::new();
+        let c = hello(&mut s, &mut d);
+        window(&mut s, &mut d, c, 1, 0xff00_00ff);
+        let resizable = Request::Resizable { id: 1, min_width: 20, min_height: 10 };
+        assert!(s.handle(&mut d, c, Request::Resizable { id: 1, min_width: 41, min_height: 10 }, None).is_err());
+        s.handle(&mut d, c, resizable, None).expect("resizable");
+        s.route(&mut d);
+        s.take_events(c);
+        // Super+Left: the client hears the half's size.
+        for (code, pressed) in
+            [(keys::LEFTMETA, true), (keys::LEFT, true), (keys::LEFT, false), (keys::LEFTMETA, false)]
+        {
+            d.handle(Input::Key { code, pressed }, 0);
+        }
+        s.route(&mut d);
+        let Some(Event::Configure { id: 1, width, height, .. }) =
+            s.take_events(c).into_iter().find(|e| matches!(e, Event::Configure { .. }))
+        else {
+            panic!("no Configure")
+        };
+        // A size nobody configured is refused; the configured one waits
+        // for the commit.
+        let attach = |w, h| Request::Attach { id: 1, width: w, height: h, stride: w };
+        s.handle(&mut d, c, attach(width, height), Some(Mem(Image::new(width, height, 0xff00_ff00)))).expect("attach");
+        assert_eq!(d.content_size(d.window_titled("W1").expect("open").id), Some((40, 30)), "not before the commit");
+        s.handle(&mut d, c, Request::Commit { id: 1, serial: 2, damage: vec![Area::new(0, 0, 1, 1)] }, None)
+            .expect("commit");
+        let w = d.window_titled("W1").expect("open");
+        assert_eq!((w.content.w as u32, w.content.h as u32), (width, height));
+        let mut img = Image::new(1280, 800, 0);
+        d.render(&mut img.canvas(), Rect::new(0, 0, 1280, 800));
+        let far = (w.content.right() - 2) as u32;
+        assert_eq!(img.pixel(far, w.content.bottom() as u32 - 2), Some(0xff00_ff00), "the whole new surface");
+        // The old size is no longer the window's; an unconfigured one never was.
+        assert!(s.handle(&mut d, c, attach(40, 30), Some(Mem(Image::new(40, 30, 0)))).is_err());
+        let c2 = hello(&mut s, &mut d);
+        window(&mut s, &mut d, c2, 1, 0);
+        assert!(s.handle(&mut d, c2, attach(50, 30), Some(Mem(Image::new(50, 30, 0)))).is_err());
+        // Protocol 2 clients cannot ask to be resizable.
+        let c3 = s.connect();
+        s.handle(&mut d, c3, Request::Hello { version: 2, name: "old".into() }, None).expect("v2 hello");
+        assert_eq!(s.take_events(c3), [Event::Welcome { version: 2, width: 1280, height: 800 }]);
+        window(&mut s, &mut d, c3, 1, 0);
+        assert!(s.handle(&mut d, c3, Request::Resizable { id: 1, min_width: 1, min_height: 1 }, None).is_err());
     }
 
     #[test]

@@ -14,3 +14,12 @@ target/
 \#*\#
 .\#*
 .DS_Store
+
+# Local AI provider secrets for `cargo xtask usb-image --secrets FILE`
+# (never committed, never used in CI)
+secrets/
+*.secrets
+*.secrets.toml
+sovereign-secrets*
+.env
+.env.*

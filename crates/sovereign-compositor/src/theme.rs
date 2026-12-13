@@ -36,6 +36,14 @@ pub const WINDOW_TEXT: Color = rgb(0x1c, 0x21, 0x2b);
 pub const WINDOW_DIM: Color = rgb(0x7a, 0x82, 0x93);
 /// Launcher menu.
 pub const MENU_BG: Color = rgb(0x17, 0x1e, 0x2d);
+/// Quick Box glass: a light frost over the blurred backdrop...
+pub const GLASS_FROST: Color = argb(0x1c, 0xff, 0xff, 0xff);
+/// ...then a dark tint, so text stays readable over any wallpaper.
+pub const GLASS_TINT: Color = argb(0xa8, 0x0e, 0x14, 0x22);
+/// The glass's outline.
+pub const GLASS_EDGE: Color = argb(0x78, 0x8a, 0xb4, 0xff);
+/// The Quick Box text field.
+pub const GLASS_FIELD: Color = argb(0x90, 0x05, 0x08, 0x10);
 /// Drop shadow.
 pub const SHADOW: Color = argb(0x58, 0, 0, 0);
 

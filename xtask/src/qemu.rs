@@ -480,7 +480,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
         Duration::from_secs(180),
         "boot to the desktop",
     )?;
-    desktop::first_session(s)?;
+    let snapped_size = desktop::first_session(s)?;
     let console_from = s.log.len();
     // Typed on the USB keyboard; `$SMOKE` keeps the echoed input from matching.
     s.step("export SMOKE=passed; echo smoke-$SMOKE", &[line("smoke-passed")])?;
@@ -508,6 +508,9 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
     s.step("cat /tmp/term.txt", &[line("terminal-ok")])?;
+    // What `stty size` said in the terminal snapped to half the screen: the
+    // pty took the resized grid (TIOCSWINSZ).
+    s.step("cat /tmp/snap.txt", &[line(&snapped_size)])?;
     let from = s.log.len();
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
     leftovers(&s.log.since(from))?;

@@ -14,10 +14,18 @@
 //! New windows open fully inside the work area (the screen above the
 //! bar), so their title bar and close button can always be reached.
 //! Super+Left / Super+Right, or dropping a dragged window with the pointer
-//! on the left / right screen edge, snaps it to that half of the work area
-//! (moved, not resized: a client chooses its window size); the opposite
-//! shortcut puts it back. Super alone, pressed and released, opens the
-//! Apps menu.
+//! on the left / right screen edge, snaps it to that half of the work area;
+//! the opposite shortcut puts it back. A window its owner declared
+//! resizable (`sovereign-wire` v3) is configured to fill the half, and back
+//! to its own size when restored or dragged away; it takes a new size only
+//! with the owner's commit of that size ([`Desktop::resize`]). Other
+//! windows are moved, never resized. Super alone, pressed and released,
+//! opens the Apps menu.
+//!
+//! The Sovereign AI Quick Box ([`crate::quickbox`]) opens with Ctrl+Space
+//! (or the AI / assistant key) as frosted glass above the bar. While it is
+//! open it has the keyboard (the focused window is told it lost it), the
+//! pointer belongs to no client, and a click outside closes it.
 //!
 //! Pointer events go to the window whose content is under the pointer
 //! (motion coalesced, `Leave` when it moves off); a button pressed there
@@ -37,6 +45,7 @@ use sovereign_sdk::session::Handoff;
 use sovereign_wire::{Event, KeyState, PointerButton, mods};
 
 use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
+use crate::quickbox::{self, Action, Hotkey, QuickBox};
 use crate::theme::{self, Metrics};
 
 /// What a launcher menu item does.
@@ -120,6 +129,12 @@ struct Window {
     minimized: bool,
     /// Snapped to a half, with the frame to restore.
     snap: Option<(Half, Rect)>,
+    /// Its owner may be asked to resize it: the smallest content size.
+    resizable: Option<(u32, u32)>,
+    /// Where to put it once the restored size arrives.
+    restore_at: Option<(i32, i32)>,
+    /// `Configure`s sent.
+    configures: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +188,14 @@ pub struct Desktop {
     swallowed: Option<u16>,
     /// Open menu, with the hovered entry.
     menu: Option<Option<usize>>,
+    /// The Quick Box, while open.
+    quick: Option<QuickBox>,
+    /// Requests submitted in the Quick Box for the AI service.
+    ai_requests: Vec<String>,
+    /// Whether a Sovereign AI service takes requests.
+    ai_online: bool,
+    /// The window last told it has the keyboard.
+    kb_focus: Option<u32>,
     /// Apps menu entries per client.
     launchers: BTreeMap<u32, Vec<(u32, String)>>,
     clock: String,
@@ -218,6 +241,10 @@ impl Desktop {
             super_tap: false,
             swallowed: None,
             menu: None,
+            quick: None,
+            ai_requests: Vec::new(),
+            ai_online: false,
+            kb_focus: None,
             launchers: BTreeMap::new(),
             clock: String::new(),
             keyboard: Keyboard::default(),
@@ -266,8 +293,15 @@ impl Desktop {
         !self.damage.is_empty()
     }
 
-    /// The areas to redraw, leaving none.
+    /// The areas to redraw, leaving none. While the Quick Box is open, a
+    /// change anywhere its glass blurs redraws the whole box.
     pub fn take_damage(&mut self) -> Vec<Rect> {
+        if self.quick.is_some() {
+            let l = self.quick_layout();
+            if self.damage.rects().iter().any(|d| !d.intersect(&l.source).is_empty()) {
+                self.damage.add(l.frame);
+            }
+        }
         self.damage.take()
     }
 
@@ -330,6 +364,32 @@ impl Desktop {
     /// snap.
     pub const fn work_area(&self) -> Rect {
         Rect::new(0, 0, self.width, self.bar().y)
+    }
+
+    /// Where the Quick Box goes (whether open or not).
+    pub fn quick_layout(&self) -> quickbox::Layout {
+        quickbox::Layout::new(&self.m, self.width, self.bar().y)
+    }
+
+    /// Whether the Quick Box is open.
+    pub const fn quick_open(&self) -> bool {
+        self.quick.is_some()
+    }
+
+    /// The Quick Box's line and status, while it is open.
+    pub fn quick_state(&self) -> Option<(&str, &str)> {
+        self.quick.as_ref().map(|q| (q.text(), q.status()))
+    }
+
+    /// Requests submitted in the Quick Box since the last call (only while
+    /// [`Desktop::set_ai_online`] says a service takes them).
+    pub fn take_ai_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ai_requests)
+    }
+
+    /// Whether a Sovereign AI service takes requests.
+    pub fn set_ai_online(&mut self, online: bool) {
+        self.ai_online = online;
     }
 
     /// The largest window content a client may ask for.
@@ -518,8 +578,15 @@ impl Desktop {
         match w.snap {
             Some((h, _)) if h == half => {}
             Some((_, back)) => {
-                let to = self.fit_frame(back);
                 self.windows[i].snap = None;
+                let size = self.content_of(back);
+                if self.configure(i, size) {
+                    // It moves back with the commit of its own size.
+                    self.windows[i].restore_at = Some((back.x, back.y));
+                    self.log.push(format!("restoring '{}'", self.windows[i].title));
+                    return;
+                }
+                let to = self.fit_frame(back);
                 self.move_window(i, to);
                 let w = &self.windows[i];
                 self.log.push(format!("restored '{}' to {},{}", w.title, w.frame.x, w.frame.y));
@@ -531,13 +598,51 @@ impl Desktop {
         }
     }
 
-    /// Snap window `i` to `half`, to go back to `back` later.
+    /// Snap window `i` to `half`, to go back to `back` later (a resizable
+    /// window is also asked to fill the half).
     fn snap(&mut self, i: usize, half: Half, back: Rect) {
         let to = self.snapped_frame(half, self.windows[i].frame);
         self.windows[i].snap = Some((half, back));
+        self.windows[i].restore_at = None;
         self.move_window(i, to);
         let w = &self.windows[i];
         self.log.push(format!("snapped '{}' {} at {},{}", w.title, half.name(), w.frame.x, w.frame.y));
+        let size = self.half_content(half);
+        self.configure(i, size);
+    }
+
+    /// Content size of a window with frame `f`.
+    const fn content_of(&self, f: Rect) -> (u32, u32) {
+        let c = self.content_rect(f);
+        (if c.w > 1 { c.w as u32 } else { 1 }, if c.h > 1 { c.h as u32 } else { 1 })
+    }
+
+    /// The content size of a window filling `half` of the work area.
+    fn half_content(&self, half: Half) -> (u32, u32) {
+        let a = self.work_area();
+        let w = match half {
+            Half::Left => a.w / 2,
+            Half::Right => a.w - a.w / 2,
+        };
+        self.content_of(Rect::new(0, 0, w, a.h))
+    }
+
+    /// Ask the owner of resizable window `i` for content size `size`
+    /// (clamped to its minimum and the screen). Whether it was asked: not
+    /// when the window is not resizable or already has that size.
+    fn configure(&mut self, i: usize, size: (u32, u32)) -> bool {
+        let w = &self.windows[i];
+        let Some((min_w, min_h)) = w.resizable else { return false };
+        let (mw, mh) = self.max_content();
+        let size = (size.0.max(min_w).min(mw), size.1.max(min_h).min(mh));
+        if size == (w.content.width(), w.content.height()) {
+            return false;
+        }
+        let serial = w.configures.wrapping_add(1);
+        self.windows[i].configures = serial;
+        let (width, height) = size;
+        self.send(self.windows[i].id, |cid| Event::Configure { id: cid, serial, width, height });
+        true
     }
 
     fn info(&self, w: &Window) -> WindowInfo {
@@ -586,13 +691,64 @@ impl Desktop {
         let b = self.m.border;
         let frame = Rect::new(0, 0, width as i32 + 2 * b, height as i32 + self.m.title_h + 2 * b);
         let content = Image::new(width, height, theme::WINDOW_BG);
-        self.pending.push(Window { id, owner, cid, title: title.into(), frame, content, minimized: false, snap: None });
+        self.pending.push(Window {
+            id,
+            owner,
+            cid,
+            title: title.into(),
+            frame,
+            content,
+            minimized: false,
+            snap: None,
+            resizable: None,
+            restore_at: None,
+            configures: 0,
+        });
         id
     }
 
     /// The content of window `id` (shown or not), to copy a commit into.
     pub fn content_mut(&mut self, id: u32) -> Option<&mut Image> {
         self.windows.iter_mut().chain(self.pending.iter_mut()).find(|w| w.id == id).map(|w| &mut w.content)
+    }
+
+    /// Window `id` may be resized by its owner's commits, never below
+    /// `min_w` x `min_h` content (the server checks the request).
+    pub fn set_resizable(&mut self, id: u32, min_w: u32, min_h: u32) {
+        if let Some(w) = self.windows.iter_mut().chain(self.pending.iter_mut()).find(|w| w.id == id) {
+            w.resizable = Some((min_w, min_h));
+        }
+    }
+
+    /// Window `id`'s content size.
+    pub fn content_size(&self, id: u32) -> Option<(u32, u32)> {
+        let w = self.windows.iter().chain(self.pending.iter()).find(|w| w.id == id)?;
+        Some((w.content.width(), w.content.height()))
+    }
+
+    /// Window `id`'s owner committed a surface of the configured size
+    /// `width` x `height` (within [`Desktop::max_content`]; the server
+    /// checks): its content becomes that size (blank until the commit's
+    /// pixels are copied in), snapped windows stay against their edge, a
+    /// restored one goes back where it was.
+    pub fn resize(&mut self, id: u32, width: u32, height: u32) {
+        let Some(i) = self.index(id) else { return };
+        let b = self.m.border;
+        let old = self.windows[i].frame;
+        let size = Rect::new(old.x, old.y, width as i32 + 2 * b, height as i32 + self.m.title_h + 2 * b);
+        let w = &mut self.windows[i];
+        w.content = Image::new(width, height, theme::WINDOW_BG);
+        let to = match (w.snap, w.restore_at.take()) {
+            (Some((half, _)), _) => self.snapped_frame(half, size),
+            (None, Some((x, y))) => self.fit_frame(Rect::new(x, y, size.w, size.h)),
+            (None, None) => self.fit_frame(size),
+        };
+        self.damage.add(self.outer(old));
+        self.damage.add(self.outer(to));
+        self.windows[i].frame = to;
+        let w = &self.windows[i];
+        self.log.push(format!("resized '{}' to {width}x{height} at {},{}", w.title, to.x, to.y));
+        self.update_pointer(false);
     }
 
     /// Window `id`'s content changed in `area` (content coordinates): show
@@ -716,14 +872,27 @@ impl Desktop {
             }
         }
         self.damage.add(self.bar());
-        if let Some(id) = before {
-            self.send(id, |cid| Event::Focus { id: cid, focused: false });
-        }
         if let Some(id) = after {
-            self.send(id, |cid| Event::Focus { id: cid, focused: true });
             let name = self.name(id);
             self.log.push(format!("focus '{name}'"));
         }
+        self.sync_keyboard();
+    }
+
+    /// Tell windows about keyboard focus: the top window has it, unless the
+    /// Quick Box is open. (A closed window hears nothing.)
+    fn sync_keyboard(&mut self) {
+        let want = if self.quick.is_some() { None } else { self.top_id() };
+        if want == self.kb_focus {
+            return;
+        }
+        if let Some(old) = self.kb_focus {
+            self.send(old, |cid| Event::Focus { id: cid, focused: false });
+        }
+        if let Some(new) = want {
+            self.send(new, |cid| Event::Focus { id: cid, focused: true });
+        }
+        self.kb_focus = want;
     }
 
     /// Bring window `id` to the top (restoring it if minimized).
@@ -798,6 +967,9 @@ impl Desktop {
         if open == self.menu.is_some() {
             return;
         }
+        if open {
+            self.close_quick();
+        }
         self.menu = open.then(|| self.menu_entry_at(self.pointer.x, self.pointer.y));
         self.menu_damage();
         self.log.push(format!("menu {}", if open { "opened" } else { "closed" }));
@@ -817,6 +989,57 @@ impl Desktop {
         if self.exit.is_none() {
             self.exit = Some(h);
             self.log.push(format!("{h} requested ({from})"));
+        }
+    }
+
+    // ---- the Quick Box -------------------------------------------------
+
+    fn toggle_quick(&mut self, how: Hotkey) {
+        if self.quick.is_some() {
+            self.close_quick();
+            return;
+        }
+        self.set_menu(false);
+        self.quick = Some(QuickBox::new());
+        self.damage.add(self.quick_layout().frame);
+        self.log.push(format!("quick box opened ({})", how.name()));
+        self.sync_keyboard();
+    }
+
+    fn close_quick(&mut self) {
+        if self.quick.take().is_some() {
+            self.damage.add(self.quick_layout().frame);
+            self.log.push("quick box closed".into());
+            self.sync_keyboard();
+        }
+    }
+
+    /// A key for the open Quick Box (never logged).
+    fn quick_key(&mut self, p: KeyPress, state: KeyState) {
+        let Some(q) = self.quick.as_mut() else { return };
+        match q.key(&p, state == KeyState::Repeated) {
+            Action::None => {}
+            Action::Edited => {
+                let f = self.quick_layout().field;
+                self.damage.add(f);
+            }
+            Action::Close => {
+                self.swallowed = Some(p.code);
+                self.close_quick();
+            }
+            Action::Submit(line) => {
+                let n = line.chars().count();
+                if self.ai_online {
+                    self.ai_requests.push(line);
+                    self.log.push(format!("quick box: request of {n} characters"));
+                } else {
+                    q.set_status(quickbox::OFFLINE_STATUS);
+                    self.log.push(format!("quick box: request of {n} characters; Sovereign AI is not running"));
+                }
+                let l = self.quick_layout();
+                self.damage.add(l.field);
+                self.damage.add(l.status);
+            }
         }
     }
 
@@ -853,7 +1076,7 @@ impl Desktop {
                     self.key(p, KeyState::Pressed);
                 } else if !pressed && self.swallowed == Some(code) {
                     self.swallowed = None;
-                } else if !pressed && !is_modifier(code) {
+                } else if !pressed && !is_modifier(code) && self.quick.is_none() {
                     let mods = wire_mods(self.keyboard.mods());
                     if let Some(id) = self.top_id() {
                         self.send(id, |cid| Event::Key { id: cid, code, state: KeyState::Released, mods, ch: None });
@@ -871,7 +1094,7 @@ impl Desktop {
     /// is under the pointer. Nobody while the menu is open or a window is
     /// dragged.
     fn pointer_target(&self) -> Option<u32> {
-        if self.menu.is_some() || self.drag.is_some() {
+        if self.menu.is_some() || self.drag.is_some() || self.quick.is_some() {
             return None;
         }
         if self.buttons != 0 {
@@ -932,7 +1155,7 @@ impl Desktop {
             }
             let first = self.buttons == 0;
             // What the press lands on, before it raises or closes anything.
-            let on = if self.menu.is_some() || self.drag.is_some() {
+            let on = if self.menu.is_some() || self.drag.is_some() || self.quick.is_some() {
                 Hit::Desktop
             } else {
                 self.hit(self.pointer.x, self.pointer.y)
@@ -1036,6 +1259,13 @@ impl Desktop {
 
     fn click(&mut self) {
         let (x, y) = self.pointer();
+        if self.quick.is_some() {
+            // A click outside closes the box; one inside does nothing more.
+            if !self.quick_layout().frame.contains(x, y) {
+                self.close_quick();
+            }
+            return;
+        }
         if self.menu.is_some() {
             let item = self.menu_entry_at(x, y);
             self.set_menu(false);
@@ -1084,11 +1314,14 @@ impl Desktop {
             self.snap(i, half, d.from);
             return;
         }
-        // Still where its snap put it, it stays snapped.
-        if let Some((half, _)) = self.windows[i].snap
+        // Still where its snap put it, it stays snapped; dragged away, a
+        // resizable window gets its own size back.
+        if let Some((half, back)) = self.windows[i].snap
             && self.windows[i].frame != self.snapped_frame(half, self.windows[i].frame)
         {
             self.windows[i].snap = None;
+            let size = self.content_of(back);
+            self.configure(i, size);
         }
         let w = &self.windows[i];
         self.log.push(format!("moved '{}' to {},{}", w.title, w.frame.x, w.frame.y));
@@ -1098,6 +1331,17 @@ impl Desktop {
         let m = p.mods;
         if m.ctrl && m.alt && p.code == keys::BACKSPACE {
             self.request(Handoff::Console, "Ctrl+Alt+Backspace");
+            return;
+        }
+        if let Some(how) = Hotkey::of(&p) {
+            self.swallowed = Some(p.code);
+            if state == KeyState::Pressed {
+                self.toggle_quick(how);
+            }
+            return;
+        }
+        if self.quick.is_some() {
+            self.quick_key(p, state);
             return;
         }
         if m.alt && p.code == keys::F4 {
@@ -1140,6 +1384,12 @@ impl Desktop {
 
     /// Draw everything inside `area` (a full redraw of that area).
     pub fn render(&self, canvas: &mut Canvas<'_>, area: Rect) {
+        // The glass blurs what lies around it: redraw all of that with it.
+        let quick = self.quick.as_ref().map(|q| (q, self.quick_layout()));
+        let area = match &quick {
+            Some((_, l)) if !area.intersect(&l.frame).is_empty() => area.union(&l.source),
+            _ => area,
+        };
         let mut c = canvas.clipped(area);
         if c.clip().is_empty() {
             return;
@@ -1152,6 +1402,11 @@ impl Desktop {
                 continue;
             }
             self.paint_window(&mut c, w, top == Some(w.id));
+        }
+        if let Some((q, l)) = &quick
+            && !l.frame.intersect(&c.clip()).is_empty()
+        {
+            quickbox::paint(&mut c, &self.m, l, q);
         }
         self.paint_bar(&mut c, top);
         if let Some(hover) = self.menu {
@@ -1173,7 +1428,7 @@ impl Desktop {
         let x = self.close_rect(f);
         c.glyph(m.font, x.x + (x.w - m.fw) / 2, ty, '×', ink);
         let r = self.content_rect(f);
-        c.blit(&w.content, r.x, r.y);
+        c.clipped(r).blit(&w.content, r.x, r.y);
     }
 
     fn paint_bar(&self, c: &mut Canvas<'_>, top: Option<u32>) {
@@ -1680,6 +1935,182 @@ mod tests {
         d.remove_client(OWNER);
         assert!(d.window(b).is_none() && d.content_mut(c).is_none());
         assert!(d.take_events().is_empty());
+    }
+
+    /// A resizable window is configured to fill its half and back; it takes
+    /// each size with its owner's commit, at the right place.
+    #[test]
+    fn resizable_windows_fill_their_half() {
+        let mut d = Desktop::new(1280, 800);
+        let a = d.work_area();
+        let id = notes(&mut d);
+        d.set_resizable(id, 100, 50);
+        let n = d.window(id).expect("open");
+        d.take_events();
+        d.take_log();
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        // Moved now; the size waits for the owner.
+        let s = d.window(id).expect("open");
+        assert_eq!((s.frame.x, s.frame.y, s.frame.w), (0, 0, n.frame.w));
+        let (hw, hh) = d.half_content(Half::Left);
+        assert_eq!(hw as i32, a.w / 2 - 2 * d.metrics().border);
+        assert_eq!(hh as i32, a.h - d.metrics().title_h - 2 * d.metrics().border);
+        assert_eq!(d.take_events(), [(OWNER, Event::Configure { id: 2, serial: 1, width: hw, height: hh })]);
+        d.resize(id, hw, hh);
+        let s = d.window(id).expect("open");
+        assert_eq!(s.frame, Rect::new(0, 0, a.w / 2, a.h), "fills the left half");
+        assert_eq!(d.content_size(id), Some((hw, hh)));
+        assert_eq!(d.take_log(), ["snapped 'Notes' left at 0,0", &format!("resized 'Notes' to {hw}x{hh} at 0,0")]);
+        // Restored: configured back; it moves back with that commit.
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        assert_eq!(d.take_events(), [(OWNER, Event::Configure { id: 2, serial: 2, width: 336, height: 176 })]);
+        assert_eq!(d.window(id).expect("open").frame, s.frame, "still filling the half");
+        d.resize(id, 336, 176);
+        let r = d.window(id).expect("open");
+        assert_eq!((r.frame, r.snapped), (n.frame, None));
+        // The right half: against the right edge once resized.
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        let (rw, rh) = d.half_content(Half::Right);
+        d.resize(id, rw, rh);
+        let r = d.window(id).expect("open");
+        assert_eq!((r.frame.right(), r.frame.y, r.frame.w), (1280, 0, a.w - a.w / 2));
+        // Dragged away from the snap: its own size back, where it was dropped.
+        d.take_events();
+        point(&mut d, r.title.x + 40, r.title.y + 5);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: -300, dy: 100 }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let ev = d.take_events();
+        assert!(ev.contains(&(OWNER, Event::Configure { id: 2, serial: 4, width: 336, height: 176 })), "{ev:?}");
+        let dropped = d.window(id).expect("open").frame;
+        d.resize(id, 336, 176);
+        let f = d.window(id).expect("open").frame;
+        assert_eq!((f.x, f.y, f.w), (dropped.x, dropped.y, n.frame.w));
+        // A minimum larger than the half wins; a window not resizable is
+        // never configured.
+        let big = open(&mut d, 3, "Big", 900, 300, 0xffff_ffff);
+        d.set_resizable(big, 800, 300);
+        d.take_events();
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        assert!(matches!(d.take_events()[..], [(_, Event::Configure { width: 800, .. })]));
+        let w = welcome(&mut d);
+        d.take_events();
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Configure { .. })));
+        assert_eq!(d.window(w).expect("open").snapped, Some(Half::Left));
+    }
+
+    #[test]
+    fn quick_box_takes_the_keyboard_and_closes() {
+        let mut d = Desktop::new(1280, 800);
+        let id = notes(&mut d);
+        d.take_events();
+        d.take_log();
+        chord(&mut d, &[keys::LEFTCTRL, keys::SPACE]);
+        assert!(d.quick_open());
+        assert_eq!(d.take_log(), ["quick box opened (Ctrl+Space)"]);
+        assert_eq!(d.take_events(), [(OWNER, Event::Focus { id: 2, focused: false })], "Ctrl+Space never reaches it");
+        assert!(d.window(id).expect("open").focused, "still the top window");
+        // Typed text goes into the box, never to the window or the log.
+        for c in "cpu?".chars() {
+            let (code, shift) = us_key(c).expect("key");
+            if shift {
+                chord(&mut d, &[keys::LEFTSHIFT, code]);
+            } else {
+                chord(&mut d, &[code]);
+            }
+        }
+        assert_eq!(d.quick_state(), Some(("cpu?", quickbox::IDLE_STATUS)));
+        assert!(d.take_events().is_empty());
+        chord(&mut d, &[keys::ENTER]);
+        assert_eq!(d.quick_state(), Some(("", quickbox::OFFLINE_STATUS)));
+        assert_eq!(d.take_log(), ["quick box: request of 4 characters; Sovereign AI is not running"]);
+        assert!(d.take_ai_requests().is_empty(), "nothing queued while no service runs");
+        // Online, a request is queued for it.
+        d.set_ai_online(true);
+        for code in [46, 25, 22] {
+            chord(&mut d, &[code]);
+        }
+        chord(&mut d, &[keys::ENTER]);
+        assert_eq!(d.take_ai_requests(), ["cpu"]);
+        // The pointer belongs to no client; Esc closes and gives the
+        // keyboard back (its release does not reach the window either).
+        let n = d.window(id).expect("open");
+        point(&mut d, n.content.x + 3, n.content.y + 3);
+        assert!(d.take_events().is_empty());
+        chord(&mut d, &[keys::ESC]);
+        assert!(!d.quick_open());
+        assert_eq!(
+            d.take_events(),
+            [(OWNER, Event::Focus { id: 2, focused: true }), (OWNER, Event::Motion { id: 2, x: 3, y: 3, buttons: 0 })]
+        );
+        // The AI key and the assistant key toggle it too; so does the
+        // hotkey again, a click outside, and the Apps menu.
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFTSHIFT, keys::F23]);
+        assert!(d.quick_open() && !d.menu_open(), "Super+Shift+F23 is not a Super tap");
+        chord(&mut d, &[keys::ASSISTANT]);
+        assert!(!d.quick_open());
+        chord(&mut d, &[keys::ASSISTANT]);
+        let inside = d.quick_layout().frame;
+        click(&mut d, inside);
+        assert!(d.quick_open(), "a click inside keeps it");
+        click(&mut d, Rect::new(5, 5, 1, 1));
+        assert!(!d.quick_open(), "a click outside closes it");
+        assert!(d.window(id).expect("open").focused, "and does nothing else");
+        chord(&mut d, &[keys::RIGHTCTRL, keys::SPACE]);
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert!(d.menu_open() && !d.quick_open(), "the Apps menu replaces it");
+        chord(&mut d, &[keys::LEFTCTRL, keys::SPACE]);
+        assert!(d.quick_open() && !d.menu_open(), "and the other way round");
+        let log = d.take_log().join("\n");
+        assert!(!log.contains("cpu"), "typed text is never logged");
+    }
+
+    #[test]
+    fn quick_box_glass() {
+        let mut d = Desktop::new(1280, 800);
+        let id = welcome(&mut d);
+        let before = render_full(&d);
+        chord(&mut d, &[keys::LEFTCTRL, keys::SPACE]);
+        let l = d.quick_layout();
+        let img = render_full(&d);
+        // Inside: tinted (darker than the wallpaper there), the heading in
+        // the accent colour; outside: unchanged.
+        let (x, y) = (l.frame.x + l.frame.w / 2, l.status.bottom() + 1);
+        let lum = |c: Color| ((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff);
+        assert_ne!(px(&img, x, y), px(&before, x, y));
+        assert_eq!(px(&img, l.frame.x - 1, y), px(&before, l.frame.x - 1, y));
+        let accent = (l.header.y..l.header.bottom())
+            .flat_map(|y| (l.header.x..l.header.x + 12 * 8).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&img, x, y) == theme::ACCENT)
+            .count();
+        assert!(accent > 30, "heading drawn ({accent} pixels)");
+        assert!(lum(px(&img, x, y)) < lum(px(&before, x, y)) + 60);
+        // A window moving under the glass changes it: incremental frames
+        // (damage only) still equal full redraws.
+        let mut screen = render_full(&d);
+        let w = d.window(id).expect("open");
+        type Step = Box<dyn Fn(&mut Desktop)>;
+        let steps: Vec<Step> = vec![
+            Box::new(|d| chord(d, &[30])),
+            Box::new(|d| chord(d, &[keys::BACKSPACE])),
+            Box::new(|d| d.handle(Input::Motion { dx: 0, dy: 300 }, 0)),
+            Box::new(move |d| {
+                let img = d.content_mut(id).expect("content");
+                img.row_mut(w.content.h as u32 - 1).fill(0xffff_0000);
+                d.commit(id, Rect::new(0, w.content.h - 1, w.content.w, 1));
+            }),
+            Box::new(|d| d.activate(1)),
+            Box::new(|d| chord(d, &[keys::ESC])),
+        ];
+        d.take_damage();
+        for (i, step) in steps.iter().enumerate() {
+            step(&mut d);
+            for r in d.take_damage() {
+                d.render(&mut screen.canvas(), r);
+            }
+            assert!(screen == render_full(&d), "frame after step {i} differs from a full redraw");
+        }
     }
 
     /// Redrawing only the damage after each event gives the same screen as

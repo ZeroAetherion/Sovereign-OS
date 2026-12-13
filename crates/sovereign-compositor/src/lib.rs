@@ -13,6 +13,8 @@
 //! * [`desktop`]: client windows (stacking, focus, dragging, close,
 //!   minimize), the DeX-style bottom bar (Apps button, a button per window,
 //!   CPU/RAM tray, clock), the launcher menu and the software cursor;
+//! * [`quickbox`]: the Sovereign AI Quick Box (Ctrl+Space), a
+//!   frosted-glass request bar the compositor owns and draws;
 //! * [`server`]: the `sovereign-wire` protocol state of every client and
 //!   the checks on its requests;
 //! * [`theme`]: colours and resolution-derived sizes.
@@ -32,6 +34,7 @@ pub mod backend;
 pub mod desktop;
 pub mod input;
 pub mod kms;
+pub mod quickbox;
 pub mod server;
 pub mod theme;
 

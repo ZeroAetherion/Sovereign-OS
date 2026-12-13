@@ -14,6 +14,9 @@ Phase 2 milestone 2 smoke test and was requested for **v3.1.2** too. v3.1.2
 fixed all four (PUI-6 to PUI-9); PUI-3 stays open. PUI-10 was found on
 v3.1.2 by Phase 2 milestone 4 (the terminal ending a shell's session); it
 has a Sovereign-side workaround and is requested for a later release.
+PUI-11 to PUI-13 were found on v3.1.2 while planning Phase 3 (native
+networking, the Quick Box and the tiered AI assistant) and are requested for
+**v3.2.0**. Phase 3 milestone 3 (live networking) waits for PUI-11.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -34,6 +37,9 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
 | [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
 | [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Open (worked around)** | Zero19-85/Popcorn#12 |
+| [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Open (blocks Phase 3 M3)** | Zero19-85/Popcorn#13 |
+| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Open (Ctrl+Space works)** | Zero19-85/Popcorn#14 |
+| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Open (user-space stand-in)** | Zero19-85/Popcorn#15 |
 
 ---
 
@@ -487,3 +493,129 @@ live process whose `session` (field 6) is the child's and signals each one:
 closing a terminal ends a `sh -c 'sleep 600'` and its `sleep`, and that
 `ps` shows nothing of the desktop afterwards. Once groups are real the
 sweep stays as a fallback; nothing has to change.
+
+---
+
+## PUI-11: `/dev/popcorn-net` carries only PCM1 UDP streams
+
+**Priority:** **P0** for Phase 3 milestone 3 (live networking); no
+workaround. **Status: open**, requested for v3.2.0 (Zero19-85/Popcorn#13).
+
+**Observed (v3.1.2, `d0576be`).** User programs have no general network path:
+- the personality has no `AF_INET`/`AF_INET6`/`AF_PACKET` sockets; the only
+  path is `/dev/popcorn-net` (`crates/popcorn-linux-abi/src/netdev.rs`);
+- `OPEN` (`popcorn_net_open`, `netdev.rs:96`) names a fixed remote
+  `ip:port`; every `OP_SEND` payload gets a PCM1 header and kernel-built
+  UDP/IPv4/Ethernet headers (`popcorn-net-mesh/src/mesh.rs:622-640`);
+- each NIC's address is hard-coded to `10.77.0.(i + 1)`
+  (`popcorn-kernel/src/net.rs:177`); there is no ARP (a peer that is not a
+  local NIC gets the broadcast MAC, `mesh.rs:498`);
+- receive (`mesh.rs` `collect_rx`) delivers only valid PCM1 UDP frames for
+  the stream's exact ports and remote: ARP, DHCP, DNS and all TCP are
+  dropped; one receiving stream per NIC;
+- policy edits need WRITE on `Object::NetPolicy`, held only by `init`
+  (`net.rs:209`) and never delegated to the personality.
+
+So no frame a user-space stack (smoltcp) builds can leave the machine and
+no reply can come back: DHCP, DNS, TCP and TLS cannot be built.
+
+**Proposed change.** (1) A raw-frame lane mode on `/dev/popcorn-net` (a
+`mode` byte in today's reserved, must-be-zero tail of `popcorn_net_open`;
+one raw lane per NIC): `OP_SEND` takes a whole Ethernet II frame, which
+the kernel copies, checks (source MAC = the NIC's, parses ARP/IPv4 +
+TCP/UDP/ICMP), judges with the blackhole policy and the `popcorn-ext`
+filter hook before DMA (blocked: `-EPERM`, audited `NetBlocked`); every
+accepted frame no PCM1 stream claims completes to the raw lane zero-copy as
+today's receive entries; a lane ioctl for MAC, link state, speed and MTU;
+user space owns addressing (DHCP) on a NIC with a raw lane. (2) Policy
+ioctls (add in front, remove, list) gated by a delegated
+`Object::NetPolicy` capability, separate from `Object::Net`; built-in rules
+stay unremovable.
+
+**How to accept.** Host tests: ARP request/reply on a raw lane; UDP and
+TCP round trips between two NICs; a raw TCP SYN to port 4317 blackholed by
+a built-in rule (`-EPERM`, never DMA'd); a spoofed source MAC gives
+`-EINVAL`; a PCM1 stream and a raw lane on one NIC each see only their own
+frames; a second raw lane gives `EBUSY`. A selftest gets a DHCP lease from
+QEMU user networking on a `virtio-net-pci,iommu_platform=on` NIC, resolves
+a name and opens a TCP connection (3 runs, zero leaks). Policy ioctls: an
+added rule blocks the next match, removing a built-in rule is refused,
+`EACCES` without `NetPolicy`.
+
+**Sovereign side.** Phase 3 milestone 2 builds `sovereign-netd` on a
+`FrameLink` trait, host-tested against an in-memory link, with its own DNS
+sinkhole and IP/port deny list on top of the Ring-0 built-ins. Milestone 3
+(live networking + a QEMU virtio-net smoke) waits for this and a pin bump.
+
+---
+
+## PUI-12: F13-F24 and the assistant key never reach evdev
+
+**Priority:** P2 (Ctrl+Space works today). **Status: open**, requested for
+v3.2.0 (Zero19-85/Popcorn#14).
+
+**Observed (v3.1.2, `d0576be`).**
+- `popcorn_usb::hid::linux_key` (`crates/popcorn-usb/src/hid.rs:38`) maps
+  keyboard-page usages `0x04..=0x65` and the modifiers only; everything
+  else maps to 0 and never reaches `/dev/input/event0`, including `0x66`
+  (Power), `0x67` (Keypad =) and `0x68..=0x73` (F13..F24).
+- The "Copilot"/AI key sends Left Meta + Left Shift + F23 (usage `0x72`):
+  Meta and Shift arrive, F23 is dropped.
+- Dedicated assistant keys report on the consumer-control page (`0x0C`,
+  usage `0x1CB` = `KEY_ASSISTANT`, 583) through a report-protocol
+  interface; Popcorn configures boot-protocol keyboards and mice only.
+
+**Proposed change.** (1) Extend `linux_key` to Linux's `hid_keyboard`
+table past `0x65` (at least `KEY_POWER`, `KEY_KPEQUAL`, `KEY_F13..KEY_F24`
+= 183..=194) and list them in `EVIOCGBIT(EV_KEY)`. (2) Later: configure a
+keyboard's consumer-control interface and report at least `0x1CB` as
+`KEY_ASSISTANT`.
+
+**How to accept.** Host tests: usage `0x72` -> 193; a report with LMeta +
+LShift + `0x72` gives presses of 125, 42, 193 in order; `EVIOCGBIT` lists
+183..=194. Part 2: a simulated consumer-control interface reports 583.
+
+**Sovereign side.** Phase 3 milestone 1 binds Ctrl+Space, Super+Shift+F23
+and `KEY_ASSISTANT` to the Quick Box (`sovereign-compositor`
+`quickbox::Hotkey`); on v3.1.2 only Ctrl+Space can fire. The other two work
+as soon as this ships, with no Sovereign change.
+
+---
+
+## PUI-13: No user-space bus intents, capability scopes or snapshots
+
+**Priority:** P1 (Sovereign stands in with user-space checks, not
+kernel-enforced). **Status: open**, requested for v3.2.0
+(Zero19-85/Popcorn#15).
+
+**Observed (v3.1.2, `d0576be`).**
+- popcorn-bus intents (`sys.status`, `agent.query`,
+  `file.snapshot.create`/`rollback`, `net.status`, ...) are reachable only
+  by kernel agents: `popcorn-linux-abi` never references `popcorn_bus`, and
+  the personality's device table (`vfs.rs:94-104`) has no bus device.
+- Each Linux process holds attenuated capabilities chosen at spawn
+  (`linux.rs` ~853) but cannot list or attenuate them, or start a child
+  with fewer rights than its own.
+- PopcornFS has O(1) snapshots and `restore_subtree`, but a user program
+  cannot create, roll back, list or drop one (NVMe volume or RAM root).
+
+**Proposed change.** (1) `/dev/popcorn-bus` (gated by delegated
+`Object::Namespace`/`Object::Intent` capabilities): send an intent and read
+the reply; register an intent in a namespace held WRITE and answer
+invocations; all audited. (2) Process capability scopes: list, attenuate
+irreversibly, spawn a child with a chosen subset; revocation cascades.
+(3) Directory-scoped snapshots from user space: create, roll back
+(`restore_subtree` + `tree_digest` check), list, drop; on the RAM root too.
+
+**How to accept.** Host tests: a user program sends `sys.status`; a second
+registers `ai.inspect` and answers the first; no EXECUTE gives `EACCES`,
+audited. A process drops WRITE irreversibly and a READ-only child cannot
+write; revoking the parent's capability reaches the child. A selftest
+snapshots `/tmp/scope`, changes files inside and outside, rolls back: the
+scope is restored (digest equal), the outside untouched; 3 runs, zero leaks.
+
+**Sovereign side.** Until this ships, `sovereign-ai`'s tiers are enforced in
+user space: a broker process, compositor-drawn Tier-2 approvals, a
+hash-chained audit log, Tier 3 as copy-backup/restore of the touched files.
+Afterwards Tier 1/2 helpers run under attenuated kernel capabilities, tools
+go over bus intents and Tier 3 uses real snapshots.

@@ -25,7 +25,7 @@ pub mod font;
 mod geom;
 mod image;
 
-pub use canvas::Canvas;
+pub use canvas::{Canvas, rounded_inset};
 pub use color::Color;
 pub use damage::Damage;
 pub use font::Font;
