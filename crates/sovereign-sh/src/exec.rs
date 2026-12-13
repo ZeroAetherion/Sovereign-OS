@@ -227,6 +227,12 @@ impl Shell {
             Output::Capture => cmd.stdout(Stdio::piped()),
             Output::File(f) => cmd.stdout(Stdio::from(f)),
         };
+        if self.interactive {
+            // Its own process group, joined before its exec (Popcorn
+            // v3.2.1 has real groups: a child inherits ours, and only a
+            // live group can take the terminal).
+            cmd.process_group(0);
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -235,8 +241,8 @@ impl Shell {
             }
         };
         if self.interactive {
-            // `^C` (the kernel's line discipline, ISIG) now ends the child,
-            // never the shell (see sdk::console).
+            // `^C` (the kernel's line discipline, ISIG) now ends the
+            // child's group, never the shell (see sdk::console).
             let _ = console::give_to(child.id());
         }
         let writer = match (feed, child.stdin.take()) {

@@ -9,19 +9,21 @@
 //! end-of-file and `^U` into erase-line, and echoes control characters as
 //! `^X` (`ECHOCTL`). `TIOCGWINSZ` reports the framebuffer console's grid.
 //!
-//! `^C` ends the terminal's *foreground process* (process groups are
-//! processes on Popcorn). With none set it reaches nobody, so a shell hands
-//! the terminal to each foreground child with [`give_to`] and never to
-//! itself; once that child is reaped, `^C` reaches nobody again (Popcorn
-//! never reuses a pid).
+//! `^C` ends every process of the terminal's *foreground process group*
+//! (real groups since Popcorn v3.2.1: a child inherits its parent's). A
+//! shell starts each foreground child in its own group (`setpgid` before
+//! the child's `exec`, e.g. `CommandExt::process_group(0)`), hands the
+//! terminal to it with [`give_to`] and never to its own group; once that
+//! child is reaped, `^C` reaches nobody again (Popcorn never reuses a pid).
 
 use std::io;
 
 use rustix::process::Pid;
 use rustix::termios;
 
-/// Make process `pid` the terminal's foreground process (`TIOCSPGRP`), so
-/// `^C` interrupts it.
+/// Make process group `pid` the terminal's foreground group (`TIOCSPGRP`),
+/// so `^C` interrupts it. The group must be live and of the caller's
+/// session (else `EPERM`).
 pub fn give_to(pid: u32) -> crate::Result<()> {
     let raw = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let pid = Pid::from_raw(raw).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;

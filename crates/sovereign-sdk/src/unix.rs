@@ -260,7 +260,18 @@ mod tests {
         let e = s.recv(&mut buf, &mut fds).expect_err("would block");
         assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
         drop(c);
-        assert_eq!(s.recv(&mut buf, &mut fds).expect("eof"), 0);
+        // Another test thread's fork may hold a copy of `c` until its child
+        // execs, so the end of file can lag the drop by a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let n = loop {
+            match s.recv(&mut buf, &mut fds) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                r => break r.expect("eof"),
+            }
+        };
+        assert_eq!(n, 0);
         assert!(s.send(b"x", None).is_err(), "EPIPE, no SIGPIPE");
     }
 }

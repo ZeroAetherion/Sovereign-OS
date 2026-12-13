@@ -1,6 +1,6 @@
 # Popcorn upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.2.0 (`fa8eaaa`)** and never
+Sovereign OS pins `kernel/popcorn` read-only at **v3.2.1 (`460a761`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -23,6 +23,9 @@ consumer-control half of PUI-12 (`KEY_ASSISTANT`) moved to its own
 follow-up issue, PUI-15 (Zero19-85/Popcorn#17). PUI-16 was found on v3.2.0
 while building Phase 3 milestone 4 (`sovereign-ai` dropping its
 capabilities); it is recorded as an open item and not filed yet.
+v3.2.1 fixed PUI-10 (real process groups) and PUI-15 (`KEY_ASSISTANT`).
+PUI-17 and PUI-18 were found while planning Phase 4 (Sovereign Browser on
+Servo) and are requested for **v3.2.2**.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -42,13 +45,15 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#8 |
 | [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
 | [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
-| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Open (worked around)** | Zero19-85/Popcorn#12 |
+| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Fixed in v3.2.1** | Zero19-85/Popcorn#12 |
 | [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | Zero19-85/Popcorn#13 |
 | [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | Zero19-85/Popcorn#14 |
 | [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Popcorn#15 |
 | [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Popcorn#16 |
-| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Open** | Zero19-85/Popcorn#17 |
+| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | Zero19-85/Popcorn#17 |
 | [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
+| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Open** | Zero19-85/Popcorn#18 |
+| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Open** | Zero19-85/Popcorn#19 |
 
 ---
 
@@ -452,7 +457,7 @@ frame, find any console pixel over the desktop.
 
 ## PUI-10: Process groups are single processes: `kill(-pgid)` returns `EPERM`
 
-**Priority:** P2 (Sovereign works around it). **Status: open** (Zero19-85/Popcorn#12).
+**Priority:** P2 (Sovereign works around it). **Status: fixed in v3.2.1** (Zero19-85/Popcorn#12).
 
 **Observed (v3.1.2, `d0576be`).** The Linux personality has sessions but
 no process groups beyond the process itself:
@@ -502,6 +507,24 @@ live process whose `session` (field 6) is the child's and signals each one:
 closing a terminal ends a `sh -c 'sleep 600'` and its `sleep`, and that
 `ps` shows nothing of the desktop afterwards. Once groups are real the
 sweep stays as a fallback; nothing has to change.
+
+**Fixed in v3.2.1.** Real process groups: a child inherits its parent's
+group; `setpgid` follows Linux's rules, including `EACCES` once the child
+has exec'd; `TIOCSPGRP` takes only a live group of the caller's session;
+`kill(0)`, `kill(-pgid)`/`killpg` and `kill(-1)` signal every live member
+(`ESRCH` when none); `wait4` by group; `^C`/`^\` (`SIGQUIT`) go to the
+whole foreground group; `SIG_IGN` is honoured.
+
+**Sovereign side (done with the v3.2.1 pin bump).**
+- **The shell starts each external command in its own group.** Under real
+  groups a child joins the shell's group, so the shell's
+  `TIOCSPGRP(child)` would be refused, and `^C` would hit the shell
+  together with the child. `sovereign-sh` therefore starts each external
+  command in its own group (`CommandExt::process_group(0)`, joined before
+  the child's `exec`) and then hands it the terminal.
+- **`terminate` keeps its sweep.** `pty::Child::terminate` now reaches the
+  leader's group directly and keeps the `/proc` sweep, which also covers
+  jobs in their own groups.
 
 ---
 
@@ -687,8 +710,8 @@ Milestone 4 replaces those copies with the kernel's directory snapshots
 
 ## PUI-15: The assistant key (consumer-control page)
 
-**Priority:** P3 (Ctrl+Space and Super+Shift+F23 work). **Status: open**
-(Zero19-85/Popcorn#17), split from PUI-12.
+**Priority:** P3 (Ctrl+Space and Super+Shift+F23 work). **Status: fixed in
+v3.2.1** (Zero19-85/Popcorn#17), split from PUI-12.
 
 **Observed (v3.2.0, `fa8eaaa`).** Dedicated assistant keys report usage
 `0x1CB` on the consumer-control page (`0x0C`) through a report-protocol
@@ -702,6 +725,16 @@ report at least `0x1CB` as `KEY_ASSISTANT`.
 
 **Sovereign side.** The compositor already binds `KEY_ASSISTANT` to the
 Quick Box; it fires as soon as this ships.
+
+**Fixed in v3.2.1.** The kernel now configures report-protocol interfaces
+whose report descriptor has Consumer-page keys, with a bounded parser. It
+reads seven keys as keyboard keys on event0: Mute, Volume Down/Up,
+Next/Previous Track, Play/Pause and `0x1CB` -> `KEY_ASSISTANT` (583).
+
+**Sovereign side.** Nothing to change: the compositor's existing binding
+applies. QEMU's `usb-kbd` exposes no Consumer interface, so the smoke test
+cannot press it. The combined bare-metal run checks it on a keyboard with
+an assistant/Copilot key.
 
 ## PUI-16: A process cannot drop its own intent capabilities
 
@@ -737,3 +770,97 @@ capability.
 **Sovereign side.** None needed now: `sovereign-ai` never opens
 `/dev/popcorn-bus`, and its tools are enforced in the daemon. Once this
 ships, `drop_capabilities` restricts kind 16 too.
+
+## PUI-17: No `eventfd` or `timerfd`
+
+**Priority:** P1 (blocks Sovereign Browser). **Status: open**
+(Zero19-85/Popcorn#18), requested for v3.2.2.
+
+**Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
+- `eventfd`/`eventfd2` (284/290) and `timerfd_create`/`settime`/`gettime`
+  (283/286/287) are missing from `popcorn-linux-abi/src/syscalls.rs`
+  (`mod nr`). They fall through to the default arm (`syscalls.rs:874-880`)
+  and fail with `ENOSYS`.
+- Nothing in `popcorn-linux-abi` produces such a file.
+
+**Why Sovereign OS needs it.**
+- mio's Linux `Waker` is an `eventfd` by default. Without it a default
+  tokio runtime cannot start, and Servo's resource and network threads run
+  on tokio. A pipe waker exists only behind mio's opt-in, explicitly
+  unsupported `--cfg mio_unsupported_force_waker_pipe`. That flag is the
+  interim workaround for the browser build, not a fix.
+- `timerfd` is how other epoll loops arm timers.
+
+**Proposed change.**
+- `eventfd2`/`eventfd`: a 64-bit counter with `EFD_CLOEXEC`,
+  `EFD_NONBLOCK` and `EFD_SEMAPHORE`. Reads and writes of 8 bytes, Linux's
+  blocking and overflow rules, `EPOLLIN`/`EPOLLOUT`.
+- `timerfd_*`: monotonic, realtime and boottime clocks; one-shot,
+  periodic and `TFD_TIMER_ABSTIME`. A read returns the expiration count;
+  `EPOLLIN` while any are pending.
+- Both objects follow the existing fd rules (`dup`, `fork`, `CLOEXEC`,
+  leak accounting).
+
+**How to accept.**
+- Host tests: counter and semaphore, `EAGAIN`/overflow, cross-thread wake,
+  epoll, timer one-shot/periodic/absolute, missed periods, disarm.
+- A QEMU `linux-test` case: an epoll loop is woken by an eventfd written
+  from a second thread, and a 10 ms periodic timerfd reports at least 9
+  expirations in 100 ms.
+- Zero leaks across 3 runs.
+
+**Sovereign side.** Needed by Phase 4 milestone 3, when Servo runs on the
+guest. Until it ships, the browser is built with
+`--cfg mio_unsupported_force_waker_pipe`. Our own daemons use epoll with pipes and
+sockets and do not need it.
+
+## PUI-18: Fault signals never reach user handlers
+
+**Priority:** P1 (blocks Sovereign Browser). **Status: open**
+(Zero19-85/Popcorn#19), requested for v3.2.2.
+
+**Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
+- User handlers run only for a Syscall-User-Dispatch `SIGSYS`
+  (`popcorn-linux-abi/src/signals.rs`, module docs).
+- A user fault that demand paging cannot serve kills the whole process
+  (`linux.rs`, `Linux::fault`, from line 1375). Vector 14 becomes
+  `SIGSEGV`, 17 `SIGBUS`, 6 `SIGILL`, 0/16/19 `SIGFPE` and 1/3 `SIGTRAP`.
+- Yet `rt_sigaction` accepts an `SA_SIGINFO` handler for these signals,
+  so a program believes its handler is installed.
+- `popcorn-frame/src/signal.rs` already builds and validates the
+  `rt_sigframe`.
+
+**Why Sovereign OS needs it.**
+- SpiderMonkey (Servo's JavaScript engine) turns WebAssembly
+  out-of-bounds accesses on guard pages into catchable traps with a
+  `SIGSEGV`/`SIGBUS` handler that moves `RIP` in the `ucontext`. On Popcorn,
+  one bad access in a page's WebAssembly would kill the whole browser.
+- Rust's std reports stack overflows the same way, from a handler on a
+  `sigaltstack`.
+
+**Proposed change.** Deliver synchronous fault signals to an installed
+handler on the faulting thread, as Linux does:
+- `siginfo` with `si_code` (`SEGV_MAPERR`/`SEGV_ACCERR`, `BUS_ADRERR`, ...)
+  and `si_addr`;
+- the full `ucontext`, including `REG_TRAPNO`/`REG_ERR`, which the handler
+  may change before `rt_sigreturn`;
+- `SA_ONSTACK`, `SA_NODEFER` and `sa_mask`.
+
+Blocked, default or ignored fault signals still kill the process, as do a
+frame that cannot be written and a fault inside its own handler.
+Asynchronous delivery is not requested.
+
+**How to accept.**
+- Host tests of the frame contents, `SA_ONSTACK`, masks and nesting, a
+  handler that skips the faulting instruction, and the kill paths.
+- QEMU `linux-test` cases:
+  - a `PROT_NONE` read is caught (`SEGV_ACCERR`) and the process resumes;
+  - an unmapped address gives `SEGV_MAPERR`;
+  - a stack overflow prints std's message;
+  - a fault inside the handler kills the process.
+- Zero leaks across 3 runs.
+
+**Sovereign side.** Needed by Phase 4 milestone 3. If it is late,
+SpiderMonkey would need explicit WebAssembly bounds checks, and an
+out-of-bounds access must not kill the browser. The host spike checks
+whether that configuration is available.

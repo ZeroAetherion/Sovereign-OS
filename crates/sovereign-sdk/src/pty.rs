@@ -9,9 +9,8 @@
 //! what it reads is the program's output with the echo.
 //!
 //! **Hang-up.** When the master closes, Popcorn ends the slave side (reads
-//! see end of file, writes fail) but sends no `SIGHUP` (Popcorn #7), and it
-//! has no process-group signals (`kill(-pgid)` is refused). A program that
-//! is not reading its terminal would run on, so whoever closes a [`Pty`]
+//! see end of file, writes fail) but sends no `SIGHUP` (Popcorn #7). A
+//! program that is not reading its terminal would run on, so whoever closes a [`Pty`]
 //! must end its session first: [`Child::terminate`] signals every process
 //! in the session (`/proc/*/stat` field 6), waits, kills what is left and
 //! reaps the leader. Dropping a [`Child`] that was not reaped does the
@@ -202,21 +201,21 @@ fn pid(raw: u32) -> Option<Pid> {
 /// Send `sig` to session `sid`'s processes; returns how many took it.
 fn signal_session(sid: u32, sig: Signal) -> usize {
     let mut sent = 0;
-    // The leader's process group first (Linux: the leader and the jobs it
-    // did not move to other groups). ESRCH: the group has already exited.
-    // Popcorn refuses group signals (EPERM; every process is its own
-    // group), which the sweep below covers.
+    // The leader's process group first (the leader and the jobs it did not
+    // move to other groups). ESRCH: the group has already exited. Popcorn
+    // before v3.2.1 refused group signals (EPERM); the sweep below covers
+    // that too.
     if let Some(leader) = pid(sid) {
         match rustix::process::kill_process_group(leader, sig) {
             Ok(()) => sent += 1,
             // Already exited.
             Err(Errno::SRCH) => {}
-            // EPERM on Popcorn: left to the sweep.
+            // EPERM before Popcorn v3.2.1: left to the sweep.
             Err(_) => {}
         }
     }
-    // Then every member of the session, in whatever group (a job that
-    // moved, or Popcorn's one-process groups). An error is ESRCH: it
+    // Then every member of the session, in whatever group (a job the
+    // shell started in its own group). An error is ESRCH: it
     // exited since the listing, which is what we want anyway.
     for member in session_members(sid) {
         let Some(p) = pid(member) else { continue };
