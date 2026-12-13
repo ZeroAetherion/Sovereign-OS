@@ -2,19 +2,26 @@
 //!
 //! 1. Opens `/dev/dri/card0` through the [`KmsDumb`] backend (probed mode)
 //!    and grabs every keyboard and mouse under `/dev/input`.
-//! 2. Runs one epoll loop: input events and key-repeat / clock timers
-//!    update the [`Desktop`]; its damage is redrawn into the dumb buffer and
-//!    flushed with `DIRTYFB`, at most one frame every [`FRAME_MS`].
-//! 3. Exits with the hand-off code the user chose (202 console session,
-//!    201 restart, 200 power off). If the desktop cannot run here (no
-//!    display, no input), it exits 202 at once so init starts the console.
+//! 2. Listens at `sovereign_wire::SOCKET` and starts [`SHELL`], the first
+//!    client (restarted with back-off if it dies, at most
+//!    [`SHELL_RESTARTS`] times).
+//! 3. Runs one epoll loop: input events, client requests and key-repeat /
+//!    clock timers update the [`Desktop`]; its damage is redrawn into the
+//!    dumb buffer and flushed with `DIRTYFB`, at most one frame every
+//!    [`FRAME_MS`]. Client sockets are non-blocking: a client that stops
+//!    reading or breaks the protocol is disconnected, never waited for.
+//! 4. Exits with the hand-off code the user chose (202 console session,
+//!    201 restart, 200 power off), after closing every client and ending
+//!    the shell. If the desktop cannot run here (no display, no input), it
+//!    exits 202 at once so init starts the console.
 //!
 //! Log lines go to stdout (the serial console keeps them while the screen
 //! shows the desktop). Typed text is never logged.
 
 #![forbid(unsafe_code)]
 
-use std::process::ExitCode;
+use std::collections::VecDeque;
+use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sovereign_compositor::backend::{DisplayBackend, draw_frame};
@@ -22,10 +29,14 @@ use sovereign_compositor::clock_text;
 use sovereign_compositor::desktop::Desktop;
 use sovereign_compositor::input::Translator;
 use sovereign_compositor::kms::KmsDumb;
+use sovereign_compositor::server::Server;
 use sovereign_sdk::drm;
 use sovereign_sdk::evdev::{self, Device};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::session::{EXIT_CONSOLE, Handoff};
+use sovereign_sdk::shm::{Incoming, SharedImage};
+use sovereign_sdk::unix::{Listener, MAX_FDS, Stream};
+use sovereign_wire::{Decoder, Event, Message, Request};
 
 /// Shortest time between two presented frames: motion within it coalesces.
 const FRAME_MS: u64 = 8;
@@ -34,6 +45,21 @@ const FRAME_MS: u64 = 8;
 /// still running. Repaint everything at these times (ms after start); a
 /// drain that old has ended by the last one. Remove with the kernel fix.
 const CONSOLE_GUARD_MS: [u64; 6] = [250, 500, 1000, 2000, 3500, 5000];
+
+/// The first client.
+const SHELL: &str = "/bin/sovereign-shell";
+/// How often the shell is restarted after dying, per session.
+const SHELL_RESTARTS: u32 = 5;
+/// Most clients connected at once.
+const MAX_CLIENTS: usize = 8;
+/// Most bytes queued for a client that is not reading.
+const MAX_OUTBOX: usize = 1 << 20;
+/// Most reads from one client per wake-up (others get their turn).
+const READS_PER_WAKE: usize = 16;
+
+/// epoll tokens: input devices are their index.
+const LISTEN: u64 = 1 << 32;
+const CLIENT: u64 = 2 << 32;
 
 macro_rules! log {
     ($($t:tt)*) => { println!("sovereign-compositor: {}", format_args!($($t)*)) };
@@ -52,6 +78,76 @@ struct Source {
     dev: Device,
     path: String,
     tr: Translator,
+}
+
+/// One client connection.
+struct Conn {
+    id: u32,
+    stream: Stream,
+    decoder: Decoder,
+    /// Descriptors received and not yet claimed by an `Attach`.
+    fds: VecDeque<Incoming>,
+    outbox: Vec<u8>,
+    watching_out: bool,
+}
+
+/// The shell process.
+struct ShellProc {
+    child: Option<Child>,
+    restarts: u32,
+    restart_at: Option<u64>,
+}
+
+impl ShellProc {
+    fn start(&mut self) {
+        match Command::new(SHELL).spawn() {
+            Ok(c) => {
+                log!("started {SHELL} (pid {})", c.id());
+                self.child = Some(c);
+            }
+            Err(e) => log!("cannot start {SHELL}: {e}"),
+        }
+    }
+
+    /// Notice the shell ending; restart it when due.
+    fn check(&mut self, now: u64) {
+        if let Some(c) = self.child.as_mut()
+            && let Ok(Some(status)) = c.try_wait()
+        {
+            let pid = c.id();
+            self.child = None;
+            if self.restarts < SHELL_RESTARTS {
+                self.restarts += 1;
+                let wait = 250u64 << self.restarts;
+                log!("{SHELL} (pid {pid}) ended: {status}; restarting in {wait} ms");
+                self.restart_at = Some(now + wait);
+            } else {
+                log!("{SHELL} (pid {pid}) ended: {status}; not restarting it again");
+            }
+        }
+        if self.restart_at.is_some_and(|at| at <= now) {
+            self.restart_at = None;
+            self.start();
+        }
+    }
+}
+
+impl Drop for ShellProc {
+    /// Clients are closed first (declared later), so the shell sees the
+    /// end of its connection and exits; it is killed if it lingers.
+    fn drop(&mut self) {
+        let Some(mut c) = self.child.take() else { return };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = c.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log!("{SHELL} (pid {}) did not exit; killing it", c.id());
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 
 fn main() -> ExitCode {
@@ -110,6 +206,63 @@ fn open_inputs() -> Vec<Source> {
     out
 }
 
+/// Read what client `conn` sent and apply it.
+fn read_client(conn: &mut Conn, server: &mut Server<SharedImage>, desktop: &mut Desktop) -> Result<bool, String> {
+    let mut buf = [0u8; 8192];
+    for _ in 0..READS_PER_WAKE {
+        let mut fds = Vec::new();
+        let n = match conn.stream.recv(&mut buf, &mut fds) {
+            Ok(0) => return Ok(false),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(format!("recv: {e}")),
+        };
+        conn.fds.extend(fds);
+        if conn.fds.len() > MAX_FDS {
+            return Err(format!("more than {MAX_FDS} descriptors outstanding"));
+        }
+        conn.decoder.push(&buf[..n]).map_err(|e| e.to_string())?;
+        while let Some(req) = conn.decoder.next_message::<Request>().map_err(|e| e.to_string())? {
+            let surface = match &req {
+                Request::Attach { width, height, stride, .. } => {
+                    let fd = conn.fds.pop_front().ok_or("Attach without a descriptor")?;
+                    Some(SharedImage::open(fd, *width, *height, *stride).map_err(|e| format!("surface: {e}"))?)
+                }
+                _ => None,
+            };
+            let hello = matches!(req, Request::Hello { .. });
+            server.handle(desktop, conn.id, req, surface)?;
+            if hello {
+                log!("client {} is '{}'", conn.id, server.name(conn.id).unwrap_or("?"));
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Send what is queued for `conn`, watching for writability while some
+/// remains. `Err`: drop the client.
+fn flush_client(conn: &mut Conn, poller: &Poller, token: u64) -> Result<(), String> {
+    while !conn.outbox.is_empty() {
+        match conn.stream.send(&conn.outbox, None) {
+            Ok(n) => {
+                conn.outbox.drain(..n);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(format!("send: {e}")),
+        }
+    }
+    if conn.outbox.len() > MAX_OUTBOX {
+        return Err("not reading its events".into());
+    }
+    let want = !conn.outbox.is_empty();
+    if want != conn.watching_out {
+        poller.watch_writable(&conn.stream, token, want).map_err(|e| format!("epoll: {e}"))?;
+        conn.watching_out = want;
+    }
+    Ok(())
+}
+
 fn run() -> Result<Handoff, Fatal> {
     let mut backend = KmsDumb::open(drm::CARD0).map_err(Fatal::Unsupported)?;
     let mut inputs: Vec<Option<Source>> = open_inputs().into_iter().map(Some).collect();
@@ -120,18 +273,23 @@ fn run() -> Result<Handoff, Fatal> {
     for (i, s) in inputs.iter().flatten().enumerate() {
         poller.add(&s.dev, i as u64).map_err(|e| Fatal::Unsupported(format!("epoll {}: {e}", s.path)))?;
     }
+    let listener = Listener::bind(sovereign_wire::SOCKET)
+        .map_err(|e| Fatal::Failed(format!("listen at @{}: {e}", sovereign_wire::SOCKET)))?;
+    poller.add(&listener, LISTEN).map_err(|e| Fatal::Failed(format!("epoll: {e}")))?;
 
     let started = Instant::now();
     let ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (w, h) = backend.size();
     let mut desktop = Desktop::new(w, h);
     desktop.set_clock(&clock_text(unix_now().as_secs()));
-    for line in desktop.take_log() {
-        log!("{line}");
-    }
     draw_frame(&mut desktop, &mut backend).map_err(Fatal::Failed)?;
     let (px, py) = desktop.pointer();
     log!("ready {w}x{h} on {}, font {}, pointer at {px},{py}", backend.describe(), desktop.metrics().font.name);
+    // Declared before the connections, so dropped after them.
+    let mut shell = ShellProc { child: None, restarts: 0, restart_at: None };
+    shell.start();
+    let mut server: Server<SharedImage> = Server::new();
+    let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut last_frame = ms();
     let mut guard = CONSOLE_GUARD_MS.iter().copied().peekable();
 
@@ -141,7 +299,7 @@ fn run() -> Result<Handoff, Fatal> {
             desktop.damage_screen();
         }
         let to_minute = 60_000 - u64::try_from(unix_now().as_millis() % 60_000).unwrap_or(0);
-        let mut timeout = to_minute;
+        let mut timeout = to_minute.min(500);
         if let Some(d) = desktop.deadline() {
             timeout = timeout.min(d.saturating_sub(now));
         }
@@ -155,6 +313,57 @@ fn run() -> Result<Handoff, Fatal> {
             poller.wait(Some(Duration::from_millis(timeout))).map_err(|e| Fatal::Failed(format!("epoll: {e}")))?;
         let now = ms();
         for token in ready {
+            if token == LISTEN {
+                while let Ok(Some(stream)) = listener.accept() {
+                    let pid = stream.peer_pid().map_or_else(|| "?".into(), |p| p.to_string());
+                    if conns.iter().flatten().count() >= MAX_CLIENTS {
+                        log!("refusing a client (pid {pid}): {MAX_CLIENTS} connected");
+                        continue;
+                    }
+                    let slot = conns.iter().position(Option::is_none).unwrap_or(conns.len());
+                    if poller.add(&stream, CLIENT + slot as u64).is_err() {
+                        continue;
+                    }
+                    let id = server.connect();
+                    log!("client {id} connected (pid {pid})");
+                    let conn = Conn {
+                        id,
+                        stream,
+                        decoder: Decoder::new(),
+                        fds: VecDeque::new(),
+                        outbox: Vec::new(),
+                        watching_out: false,
+                    };
+                    if slot == conns.len() {
+                        conns.push(Some(conn));
+                    } else {
+                        conns[slot] = Some(conn);
+                    }
+                }
+                continue;
+            }
+            if token >= CLIENT {
+                let slot = (token - CLIENT) as usize;
+                let Some(conn) = conns.get_mut(slot).and_then(Option::as_mut) else { continue };
+                let gone = match read_client(conn, &mut server, &mut desktop) {
+                    Ok(true) => flush_client(conn, &poller, token).err(),
+                    Ok(false) => Some("closed the connection".to_string()),
+                    Err(e) => {
+                        let mut bytes = Vec::new();
+                        Event::Error { message: e.clone() }.encode(&mut bytes);
+                        let _ = conn.stream.send(&bytes, None);
+                        Some(format!("protocol error: {e}"))
+                    }
+                };
+                if let Some(why) = gone
+                    && let Some(conn) = conns[slot].take()
+                {
+                    log!("client {} ({}) {why}; disconnected", conn.id, server.name(conn.id).unwrap_or("?"));
+                    let _ = poller.remove(&conn.stream);
+                    server.disconnect(&mut desktop, conn.id);
+                }
+                continue;
+            }
             let Some(slot) = inputs.get_mut(token as usize) else { continue };
             let Some(src) = slot.as_mut() else { continue };
             match src.dev.read_available() {
@@ -174,10 +383,29 @@ fn run() -> Result<Handoff, Fatal> {
         }
         desktop.tick(now);
         desktop.set_clock(&clock_text(unix_now().as_secs()));
+        server.route(&mut desktop);
+        for id in server.pending() {
+            let events = server.take_events(id);
+            let Some(slot) = conns.iter().position(|c| c.as_ref().is_some_and(|c| c.id == id)) else { continue };
+            let Some(conn) = conns[slot].as_mut() else { continue };
+            for ev in &events {
+                ev.encode(&mut conn.outbox);
+            }
+            if let Err(why) = flush_client(conn, &poller, CLIENT + slot as u64)
+                && let Some(conn) = conns[slot].take()
+            {
+                log!("client {} ({}) {why}; disconnected", conn.id, server.name(conn.id).unwrap_or("?"));
+                let _ = poller.remove(&conn.stream);
+                server.disconnect(&mut desktop, conn.id);
+            }
+        }
+        shell.check(now);
         for line in desktop.take_log() {
             log!("{line}");
         }
         if let Some(handoff) = desktop.exit_request() {
+            drop(conns);
+            drop(shell);
             return Ok(handoff);
         }
         if desktop.has_damage() && now >= last_frame + FRAME_MS {

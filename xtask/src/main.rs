@@ -28,7 +28,7 @@ cargo xtask <command> [options]
 
 commands:
   build          guardrails, Popcorn kernel (pinned submodule), sovereign-init,
-                 sovereign-sh, sovereign-compositor, drmtest (static
+                 sovereign-sh, sovereign-compositor, sovereign-shell, drmtest (static
                  x86_64-unknown-linux-musl), PopcornFS root
                  volume target/sovereign/rootfs.img, USB image
   check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
@@ -209,6 +209,7 @@ fn ci(opts: &Opts) -> Result {
             .current_dir(root())
             .args(["clippy", "--release", "--target", user::TARGET, "-p", "sovereign-init", "-p", "sovereign-sh"])
             .args(["-p", "sovereign-drmtest", "-p", "sovereign-compositor", "-p", "sovereign-gfx"])
+            .args(["-p", "sovereign-shell", "-p", "sovereign-wire", "-p", "sovereign-sdk"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;

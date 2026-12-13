@@ -482,11 +482,20 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // TIOCGWINSZ is the framebuffer console's grid (PUI-5).
     let (cols, rows) = console_grid(&s.log.text()).ok_or("log lacks the `console CxR cells` boot line")?;
     s.step("stty size", &[line(&format!("{rows} {cols}"))])?;
-    s.step("ls -1 /sbin /bin", &[line("init"), line("sovereign-sh"), line("sovereign-compositor")])?;
+    s.step(
+        "ls -1 /sbin /bin",
+        &[line("init"), line("sovereign-sh"), line("sovereign-compositor"), line("sovereign-shell"), line("wiretest")],
+    )?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
+    let from = s.log.len();
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
+    if s.log.since(from).contains("sovereign-shell") {
+        return Err("the desktop shell outlived its compositor".into());
+    }
+    // memfd seals and descriptor passing, as the compositor uses them.
+    s.step("wiretest", &[line("wiretest: all 5 checks passed")])?;
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
     drmtest_steps(s)?;
     // ^U erases the typed line (the kernel's line discipline).

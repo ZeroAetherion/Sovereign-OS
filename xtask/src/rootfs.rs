@@ -8,7 +8,10 @@
 //! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
 //!   (PopcornFS deduplicates the extents)
 //! * `/bin/sovereign-compositor`  the desktop session
+//! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
 //! * `/bin/drmtest`        display and input bring-up tool
+//! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
+//!   passing the way the compositor relies on them
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`
 
@@ -104,7 +107,9 @@ pub fn make(img: &Path, bins: &Binaries) -> Result {
         ("/bin/sovereign-sh".into(), sh.clone()),
         ("/bin/sh".into(), sh),
         ("/bin/sovereign-compositor".into(), read(&bins.compositor)?),
+        ("/bin/sovereign-shell".into(), read(&bins.shell)?),
         ("/bin/drmtest".into(), read(&bins.drmtest)?),
+        ("/bin/wiretest".into(), read(&bins.wiretest)?),
     ];
     files.extend(static_files()?);
 

@@ -48,6 +48,12 @@ impl Image {
         self.px.get(y as usize * w..(y as usize + 1) * w).unwrap_or_default()
     }
 
+    /// Row `y`, writable (empty past the bottom).
+    pub fn row_mut(&mut self, y: u32) -> &mut [Color] {
+        let w = self.width as usize;
+        self.px.get_mut(y as usize * w..(y as usize + 1) * w).unwrap_or_default()
+    }
+
     /// The pixel at (`x`, `y`).
     pub fn pixel(&self, x: u32, y: u32) -> Option<Color> {
         if x >= self.width {

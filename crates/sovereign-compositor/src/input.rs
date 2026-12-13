@@ -204,6 +204,11 @@ pub const REPEAT_INTERVAL_MS: u64 = 33;
 /// Most repeats delivered at once after a stall.
 const MAX_REPEATS: usize = 4;
 
+/// Whether `code` is a modifier (Shift, Ctrl, Alt, Super) or Caps Lock.
+pub fn is_modifier(code: u16) -> bool {
+    MODIFIERS.contains(&code) || code == keys::CAPSLOCK
+}
+
 const MODIFIERS: [u16; 8] = [
     keys::LEFTSHIFT,
     keys::RIGHTSHIFT,

@@ -1,8 +1,10 @@
 //! Waiting on several event sources at once (`epoll`).
 //!
-//! Sources are SDK types ([`crate::drm::Card`], [`crate::evdev::Device`])
-//! registered with a caller-chosen token; [`Poller::wait`] returns the
-//! tokens that are readable. The trait that yields a source's file
+//! Sources are SDK types ([`crate::drm::Card`], [`crate::evdev::Device`],
+//! [`crate::unix::Listener`], [`crate::unix::Stream`]) registered with a
+//! caller-chosen token; [`Poller::wait`] returns the tokens that are ready
+//! (readable, or writable for sources watched with
+//! [`Poller::watch_writable`]). The trait that yields a source's file
 //! descriptor is sealed, so the SDK never hands descriptors out.
 
 use std::os::fd::{AsFd, OwnedFd};
@@ -45,6 +47,17 @@ impl Poller {
     /// Watch `source` for readability, reported as `token`.
     pub fn add(&self, source: &impl Pollable, token: u64) -> crate::Result<()> {
         epoll::add(&self.ep, source.source_fd(), epoll::EventData::new_u64(token), epoll::EventFlags::IN)?;
+        Ok(())
+    }
+
+    /// Watch `source` (already added as `token`) for writability too, or
+    /// stop doing so.
+    pub fn watch_writable(&self, source: &impl Pollable, token: u64, on: bool) -> crate::Result<()> {
+        let mut flags = epoll::EventFlags::IN;
+        if on {
+            flags |= epoll::EventFlags::OUT;
+        }
+        epoll::modify(&self.ep, source.source_fd(), epoll::EventData::new_u64(token), flags)?;
         Ok(())
     }
 

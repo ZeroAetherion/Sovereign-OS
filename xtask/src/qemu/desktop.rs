@@ -2,20 +2,29 @@
 //! The desktop part of the smoke test.
 //!
 //! Every action is sent twice: over QMP to the guest's USB mouse and
-//! keyboard (the real compositor), and as the same input to a model
-//! [`Desktop`] (the compositor's own library). Each checkpoint screenshot
-//! must equal the model's frame pixel for pixel, except the clock, so the
-//! check covers the wallpaper, windows, title bars, text, the bar, the menu
-//! and the software cursor at once. On a mismatch the reference frame is
-//! saved next to the screenshot (`screen-<tag>-<name>-expected.ppm`).
+//! keyboard (the real compositor and shell, two processes talking
+//! `sovereign-wire` over a socket with memfd surfaces), and as the same
+//! input to a [`Model`]: the compositor's own library with the shell's own
+//! library as its client, every message encoded and decoded as on the
+//! socket. Each checkpoint screenshot must equal the model's frame pixel
+//! for pixel, except the clock, so the check covers the wallpaper, windows,
+//! title bars, client content, the bar, the menu and the software cursor at
+//! once. On a mismatch the reference frame is saved next to the screenshot
+//! (`screen-<tag>-<name>-expected.ppm`).
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sovereign_compositor::desktop::{App, Desktop, MenuItem};
+use sovereign_compositor::desktop::{Desktop, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
+use sovereign_compositor::server::{Pixels, Server};
 use sovereign_gfx::{Image, Rect};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::session::Handoff;
+use sovereign_shell::Shell;
+use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
 use super::{Expect, SH_READY, Smoke, text};
 use crate::screen::write_ppm;
@@ -33,34 +42,179 @@ pub fn parse_ready(log: &str) -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
-/// One desktop session: the model kept in step with the guest.
-struct Session {
-    d: Desktop,
+/// A shell surface: the model's memfd.
+struct Mem(Rc<RefCell<Image>>);
+
+impl Pixels for Mem {
+    fn size(&self) -> (u32, u32) {
+        let i = self.0.borrow();
+        (i.width(), i.height())
+    }
+
+    fn read_row(&self, x: u32, y: u32, dst: &mut [u32]) -> bool {
+        let i = self.0.borrow();
+        match i.row(y).get(x as usize..x as usize + dst.len()) {
+            Some(src) => {
+                dst.copy_from_slice(src);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
-impl Session {
-    /// Wait for the compositor started after log offset `from`.
-    fn start(s: &mut Smoke, from: usize) -> Result<Self> {
-        s.wait_for(from, &[text(READY)], Duration::from_secs(90), "desktop start")?;
-        let (w, h) = parse_ready(&s.log.since(from)).ok_or("unreadable compositor `ready` line")?;
-        let d = Desktop::new(w, h);
-        let (x, y) = d.pointer();
-        if !s.log.since(from).contains(&format!("pointer at {x},{y}")) {
-            return Err(format!("compositor pointer does not start at {x},{y}"));
+/// Encode `m` and decode it again, as the socket does.
+fn wire<M: Message>(m: &M) -> Result<M> {
+    let mut bytes = Vec::new();
+    m.encode(&mut bytes);
+    let mut d = Decoder::new();
+    d.push(&bytes).map_err(|e| e.to_string())?;
+    d.next_message::<M>().map_err(|e| e.to_string())?.ok_or_else(|| "message did not decode whole".into())
+}
+
+/// The desktop session as it should be: the compositor's desktop and
+/// server with the shell as client 1.
+pub struct Model {
+    /// The compositor's desktop.
+    pub d: Desktop,
+    server: Server<Mem>,
+    shell: Shell,
+    client: u32,
+    /// The shell's surfaces, as the shell binary keeps them.
+    surfaces: BTreeMap<u32, Rc<RefCell<Image>>>,
+    log: Vec<String>,
+}
+
+impl Model {
+    /// A fresh `width` x `height` session once the shell connected.
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        let mut server = Server::new();
+        let client = server.connect();
+        let mut m = Self {
+            d: Desktop::new(width, height),
+            server,
+            shell: Shell::new(),
+            client,
+            surfaces: BTreeMap::new(),
+            log: Vec::new(),
+        };
+        m.pump()?;
+        Ok(m)
+    }
+
+    /// Exchange messages until both sides are idle.
+    fn pump(&mut self) -> Result {
+        for _ in 0..1000 {
+            let reqs = self.shell.take_requests();
+            let mut busy = !reqs.is_empty();
+            for req in reqs {
+                // The shell binary's side.
+                let surface = match &req {
+                    Request::Attach { id, .. } => {
+                        let img = self.shell.image(*id).ok_or("attach without an image")?.clone();
+                        let rc = Rc::new(RefCell::new(img));
+                        self.surfaces.insert(*id, rc.clone());
+                        Some(Mem(rc))
+                    }
+                    Request::Commit { id, damage, .. } => {
+                        if let (Some(img), Some(surf)) = (self.shell.image(*id), self.surfaces.get(id)) {
+                            let mut surf = surf.borrow_mut();
+                            let whole = [Area::new(0, 0, surf.width(), surf.height())];
+                            for a in if damage.is_empty() { &whole[..] } else { &damage[..] } {
+                                let Some(a) = a.clip(surf.width(), surf.height()) else { continue };
+                                for y in a.y..a.y + a.h {
+                                    let (x0, x1) = (a.x as usize, (a.x + a.w) as usize);
+                                    surf.row_mut(y)[x0..x1].copy_from_slice(&img.row(y)[x0..x1]);
+                                }
+                            }
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                let req = wire(&req)?;
+                self.server.handle(&mut self.d, self.client, req, surface).map_err(|e| format!("model: {e}"))?;
+            }
+            self.server.route(&mut self.d);
+            let events = self.server.take_events(self.client);
+            busy |= !events.is_empty();
+            for ev in events {
+                let ev: Event = wire(&ev)?;
+                self.shell.handle(ev).map_err(|e| format!("model shell: {e}"))?;
+            }
+            let shell = &self.shell;
+            self.surfaces.retain(|id, _| shell.image(*id).is_some());
+            self.log.extend(self.d.take_log());
+            if !busy {
+                return Ok(());
+            }
         }
-        println!("xtask: smoke  desktop {w}x{h} ({})", d.metrics().font.name);
-        Ok(Self { d })
+        Err("model: the shell and the compositor never settle".into())
     }
 
-    fn input(&mut self, i: Input) {
+    /// Apply one input event.
+    pub fn input(&mut self, i: Input) -> Result {
         self.d.handle(i, 0);
+        self.pump()
     }
 
-    fn frame(&self) -> Image {
+    /// The compositor's log lines so far.
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// The whole screen.
+    pub fn frame(&self) -> Image {
         let (w, h) = self.d.size();
         let mut img = Image::new(w as u32, h as u32, 0);
         self.d.render(&mut img.canvas(), Rect::new(0, 0, w, h));
         img
+    }
+}
+
+/// One desktop session: the model kept in step with the guest.
+struct Session {
+    m: Model,
+}
+
+impl Session {
+    /// Wait for the compositor started after log offset `from` and its
+    /// shell's first window.
+    fn start(s: &mut Smoke, from: usize) -> Result<Self> {
+        s.wait_for(from, &[text(READY)], Duration::from_secs(90), "desktop start")?;
+        let (w, h) = parse_ready(&s.log.since(from)).ok_or("unreadable compositor `ready` line")?;
+        let mut m = Model::new(w, h)?;
+        let (x, y) = m.d.pointer();
+        if !s.log.since(from).contains(&format!("pointer at {x},{y}")) {
+            return Err(format!("compositor pointer does not start at {x},{y}"));
+        }
+        let welcome =
+            m.take_log().into_iter().find(|l| l.starts_with("opened 'Welcome'")).ok_or("model: no Welcome")?;
+        s.wait_for(
+            from,
+            &[
+                line_of("started /bin/sovereign-shell"),
+                line_of("client 1 is 'sovereign-shell'"),
+                text(&format!("sovereign-shell: connected: {w}x{h}")),
+                line_of(&welcome),
+            ],
+            Duration::from_secs(30),
+            "the shell's Welcome window",
+        )?;
+        println!("xtask: smoke  desktop {w}x{h} ({}), shell connected", m.d.metrics().font.name);
+        Ok(Self { m })
+    }
+
+    fn input(&mut self, i: Input) -> Result {
+        self.m.input(i)
+    }
+
+    fn d(&self) -> &Desktop {
+        &self.m.d
+    }
+
+    fn frame(&self) -> Image {
+        self.m.frame()
     }
 
     /// The screen must show the model's frame (the clock aside).
@@ -78,7 +232,7 @@ impl Session {
                     want.height()
                 ));
             }
-            match shot.compare(&want, &[self.d.clock_rect()]) {
+            match shot.compare(&want, &[self.d().clock_rect()]) {
                 Ok(()) => {
                     println!("xtask: smoke  screen '{name}' matches the reference frame");
                     return Ok(());
@@ -100,26 +254,24 @@ impl Session {
 
     /// Mouse counts that move `delta` pixels (1:1 up to 1080 lines).
     fn counts(&self, delta: i32) -> i32 {
-        let h = i64::from(self.d.size().1).max(1080);
+        let h = i64::from(self.d().size().1).max(1080);
         (i64::from(delta) * 1080 / h) as i32
     }
 
     fn move_by(&mut self, s: &mut Smoke, dx: i32, dy: i32) -> Result {
         s.qmp()?.mouse_move(dx, dy)?;
-        self.input(Input::Motion { dx, dy });
-        Ok(())
+        self.input(Input::Motion { dx, dy })
     }
 
     fn move_to(&mut self, s: &mut Smoke, x: i32, y: i32) -> Result {
-        let (px, py) = self.d.pointer();
+        let (px, py) = self.d().pointer();
         let (dx, dy) = (self.counts(x - px), self.counts(y - py));
         self.move_by(s, dx, dy)
     }
 
     fn button(&mut self, s: &mut Smoke, pressed: bool) -> Result {
         s.qmp()?.mouse_button("left", pressed)?;
-        self.input(Input::Button { button: Button::Left, pressed });
-        Ok(())
+        self.input(Input::Button { button: Button::Left, pressed })
     }
 
     fn click_on(&mut self, s: &mut Smoke, r: Rect) -> Result {
@@ -128,23 +280,24 @@ impl Session {
         self.button(s, false)
     }
 
-    fn press(&mut self, codes: &[u16]) {
+    fn press(&mut self, codes: &[u16]) -> Result {
         for &code in codes {
-            self.input(Input::Key { code, pressed: true });
+            self.input(Input::Key { code, pressed: true })?;
         }
         for &code in codes.iter().rev() {
-            self.input(Input::Key { code, pressed: false });
+            self.input(Input::Key { code, pressed: false })?;
         }
+        Ok(())
     }
 
     fn type_text(&mut self, s: &mut Smoke, t: &str) -> Result {
         s.qmp()?.type_text(t)?;
         for c in t.chars() {
             match c {
-                '\n' => self.press(&[keys::ENTER]),
+                '\n' => self.press(&[keys::ENTER])?,
                 _ => match us_key(c).ok_or_else(|| format!("cannot type {c:?}"))? {
-                    (code, true) => self.press(&[keys::LEFTSHIFT, code]),
-                    (code, false) => self.press(&[code]),
+                    (code, true) => self.press(&[keys::LEFTSHIFT, code])?,
+                    (code, false) => self.press(&[code])?,
                 },
             }
         }
@@ -153,8 +306,7 @@ impl Session {
 
     fn chord(&mut self, s: &mut Smoke, qcodes: &[&str], codes: &[u16]) -> Result {
         s.qmp()?.chord(qcodes)?;
-        self.press(codes);
-        Ok(())
+        self.press(codes)
     }
 }
 
@@ -168,29 +320,34 @@ pub fn first_session(s: &mut Smoke) -> Result {
     let mut ds = Session::start(s, 0)?;
     ds.expect_screen(s, "desktop")?;
 
-    let w = ds.d.window(App::Welcome).ok_or("Welcome is not open")?;
+    let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
     ds.move_to(s, w.title.x + 40, w.title.y + w.title.h / 2)?;
     let from = s.log.len();
     ds.button(s, true)?;
     ds.move_by(s, 120, 72)?;
     ds.button(s, false)?;
-    let f = ds.d.window(App::Welcome).ok_or("Welcome is gone")?.frame;
+    let f = ds.d().window_titled("Welcome").ok_or("Welcome is gone")?.frame;
     s.wait_for(from, &[line_of(&format!("moved 'Welcome' to {},{}", f.x, f.y))], STEP, "drag")?;
     ds.expect_screen(s, "dragged")?;
 
     let from = s.log.len();
-    let apps = ds.d.apps_button();
+    let apps = ds.d().apps_button();
     ds.click_on(s, apps)?;
     s.wait_for(from, &[line_of("menu opened")], STEP, "Apps button")?;
     ds.expect_screen(s, "menu")?;
-    let notes = ds.d.menu_item(MenuItem::Open(App::Notes)).ok_or("no Notes menu item")?;
+    let notes = ds.d().menu_item_labeled("Notes").ok_or("no Notes menu item")?;
     ds.move_to(s, notes.x + notes.w / 2, notes.y + notes.h / 2)?;
     ds.expect_screen(s, "menu-hover")?;
     let from = s.log.len();
     ds.button(s, true)?;
     ds.button(s, false)?;
-    let n = ds.d.window(App::Notes).ok_or("Notes did not open in the model")?.frame;
-    s.wait_for(from, &[line_of(&format!("opened 'Notes' at {},{}", n.x, n.y))], STEP, "open Notes")?;
+    let n = ds.d().window_titled("Notes").ok_or("Notes did not open in the model")?.frame;
+    s.wait_for(
+        from,
+        &[line_of("launch 'Notes'"), line_of(&format!("opened 'Notes' at {},{}", n.x, n.y))],
+        STEP,
+        "open Notes",
+    )?;
     ds.expect_screen(s, "notes")?;
 
     ds.type_text(s, "Hello, Sovereign!\nPhase 2 desktop")?;
@@ -202,7 +359,7 @@ pub fn first_session(s: &mut Smoke) -> Result {
     ds.expect_screen(s, "alt-tab")?;
 
     let from = s.log.len();
-    let close = ds.d.window(App::Notes).ok_or("Notes is gone")?.close;
+    let close = ds.d().window_titled("Notes").ok_or("Notes is gone")?.close;
     ds.click_on(s, close)?;
     s.wait_for(from, &[line_of("closed 'Notes'")], STEP, "close button")?;
     ds.expect_screen(s, "closed")?;
@@ -215,6 +372,7 @@ pub fn first_session(s: &mut Smoke) -> Result {
     s.wait_for(
         from,
         &[
+            text("sovereign-shell: the compositor closed the connection"),
             line_of("exiting: console session requested (exit code 202)"),
             text("ended: exit code 202; switching to the console session"),
             text(SH_READY),
@@ -249,7 +407,7 @@ pub fn second_session(s: &mut Smoke) -> Result {
     ds.chord(s, &["meta_l"], &[keys::LEFTMETA])?;
     s.wait_for(from, &[line_of("menu opened")], STEP, "Super key")?;
     ds.expect_screen(s, "super-menu")?;
-    let off = ds.d.menu_item(MenuItem::Session(Handoff::Power(PowerAction::PowerOff))).ok_or("no Power off item")?;
+    let off = ds.d().menu_item(MenuItem::Session(Handoff::Power(PowerAction::PowerOff))).ok_or("no Power off item")?;
     let from = s.log.len();
     println!("xtask: smoke  Apps menu: Power off");
     ds.click_on(s, off)?;
@@ -269,6 +427,63 @@ pub fn second_session(s: &mut Smoke) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sovereign_compositor::backend::{Memory, draw_frame};
+
+    fn click(m: &mut Model, r: Rect) {
+        let (px, py) = m.d.pointer();
+        m.input(Input::Motion { dx: r.x + r.w / 2 - px, dy: r.y + r.h / 2 - py }).expect("move");
+        m.input(Input::Button { button: Button::Left, pressed: true }).expect("press");
+        m.input(Input::Button { button: Button::Left, pressed: false }).expect("release");
+    }
+
+    /// The smoke test's first session on the model: the shell's windows
+    /// appear, take keys and close, and the compositor's incremental frames
+    /// (what the real one presents) always equal a full redraw.
+    #[test]
+    fn model_session() {
+        let mut m = Model::new(1280, 800).expect("model");
+        let mut screen = Memory::new(1280, 800);
+        let log = m.take_log();
+        assert_eq!(log[0], "opened 'Welcome' at 447,183");
+        assert!(m.d.window_titled("Welcome").expect("open").focused);
+        let check = |m: &mut Model, screen: &mut Memory, what: &str| {
+            draw_frame(&mut m.d, screen).expect("draw");
+            assert!(screen.frame() == &m.frame(), "{what}: incremental frame differs");
+        };
+        check(&mut m, &mut screen, "start");
+        let r = m.d.apps_button();
+        click(&mut m, r);
+        let r = m.d.menu_item_labeled("Notes").expect("Notes entry");
+        click(&mut m, r);
+        let n = m.d.window_titled("Notes").expect("Notes opened through the shell");
+        assert!(n.focused);
+        check(&mut m, &mut screen, "notes");
+        for c in "Hi!".chars() {
+            let (code, shift) = us_key(c).expect("key");
+            if shift {
+                m.input(Input::Key { code: keys::LEFTSHIFT, pressed: true }).expect("key");
+            }
+            m.input(Input::Key { code, pressed: true }).expect("key");
+            m.input(Input::Key { code, pressed: false }).expect("key");
+            if shift {
+                m.input(Input::Key { code: keys::LEFTSHIFT, pressed: false }).expect("key");
+            }
+        }
+        assert_eq!(m.shell.notes_text(), Some("Hi!"));
+        check(&mut m, &mut screen, "typed");
+        // The text is on screen, in the window's content area.
+        let frame = m.frame();
+        let ink = (n.content.y..n.content.bottom())
+            .flat_map(|y| (n.content.x..n.content.right()).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.pixel(x as u32, y as u32) == Some(sovereign_shell::WINDOW_TEXT))
+            .count();
+        assert!(ink > 20, "typed text drawn ({ink} pixels)");
+        click(&mut m, n.close);
+        assert!(m.d.window_titled("Notes").is_none());
+        assert_eq!(m.shell.notes_text(), None, "the shell heard the close");
+        check(&mut m, &mut screen, "closed");
+        assert!(m.take_log().iter().all(|l| !l.contains("Hi")), "typed text is never logged");
+    }
 
     #[test]
     fn ready_line() {

@@ -1,99 +1,64 @@
 //! The desktop: windows, the bottom bar, the launcher menu and the
 //! pointer. Input goes in ([`Desktop::handle`]); damage
-//! ([`Desktop::take_damage`]) and pixels ([`Desktop::render`]) come out.
+//! ([`Desktop::take_damage`]), pixels ([`Desktop::render`]) and events for
+//! clients ([`Desktop::take_events`]) come out.
+//!
+//! Every window belongs to a client (`sovereign-wire`): the desktop draws
+//! its frame, title bar and shadow around a private copy of its content
+//! ([`Desktop::content_mut`]), which [`crate::server`] fills from the
+//! client's surface. A window is shown at its first commit. The bar, the
+//! launcher menu (with each client's entries above the session items),
+//! the cursor and the session hand-off stay here: no client can draw over
+//! them or request a hand-off.
 //!
 //! The model is deterministic (time only enters through the millisecond
 //! clock passed in, the bar clock through [`Desktop::set_clock`]), so the
-//! smoke test drives a copy of it alongside the real compositor and
-//! compares the screen with its rendering.
-//!
-//! Until `sovereign-wire` clients exist (milestone 3), the windows are two
-//! built-in apps: Welcome and Notes.
+//! smoke test drives a copy of it, with a copy of the shell, alongside the
+//! real session and compares the screen with its rendering.
 
-use sovereign_gfx::color::Color;
+use std::collections::BTreeMap;
+
 use sovereign_gfx::{Canvas, Damage, Image, Rect};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::session::Handoff;
+use sovereign_wire::{Event, KeyState, mods};
 
-use crate::input::{Button, Input, KeyPress, Keyboard, Pointer, keys};
+use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
 use crate::theme::{self, Metrics};
-
-/// A built-in app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum App {
-    /// What the desktop can do, and its shortcuts.
-    Welcome,
-    /// A scratch text area (keyboard input).
-    Notes,
-}
-
-impl App {
-    /// Window title.
-    pub const fn title(self) -> &'static str {
-        match self {
-            App::Welcome => "Welcome",
-            App::Notes => "Notes",
-        }
-    }
-
-    /// Content size in character cells.
-    const fn cells(self) -> (i32, i32) {
-        match self {
-            App::Welcome => (46, 11),
-            App::Notes => (40, 10),
-        }
-    }
-}
-
-/// The Welcome window's text.
-pub const WELCOME: [&str; 11] = [
-    "Welcome to Sovereign OS",
-    "A pure-Rust desktop on the Popcorn kernel.",
-    "",
-    "Drag a window by its title bar. The Apps",
-    "button (bottom left) opens Notes, and the",
-    "session menu: Console, Restart, Power off.",
-    "",
-    "Super          Apps menu",
-    "Alt+Tab        next window",
-    "Alt+F4         close the window",
-    "Ctrl+Alt+Bksp  console session",
-];
-
-/// Shown in an empty Notes window.
-pub const NOTES_HINT: &str = "Type here.";
-/// Most characters Notes keeps.
-const NOTES_MAX: usize = 4096;
 
 /// What a launcher menu item does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
-    /// Open (or raise) an app.
-    Open(App),
+    /// A client's entry: tell the client.
+    Launch {
+        /// Client.
+        owner: u32,
+        /// The client's entry id.
+        entry: u32,
+    },
     /// Hand the console to another session, or power off / restart.
     Session(Handoff),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Entry {
     Header(&'static str),
-    Item(MenuItem, &'static str),
+    Item(MenuItem, String),
     Separator,
 }
 
-const MENU: [Entry; 7] = [
-    Entry::Header("Sovereign OS"),
-    Entry::Item(MenuItem::Open(App::Welcome), "Welcome"),
-    Entry::Item(MenuItem::Open(App::Notes), "Notes"),
-    Entry::Separator,
-    Entry::Item(MenuItem::Session(Handoff::Console), "Console session"),
-    Entry::Item(MenuItem::Session(Handoff::Power(PowerAction::Reboot)), "Restart"),
-    Entry::Item(MenuItem::Session(Handoff::Power(PowerAction::PowerOff)), "Power off"),
+/// The session part of the menu.
+const SESSIONS: [(Handoff, &str); 3] = [
+    (Handoff::Console, "Console session"),
+    (Handoff::Power(PowerAction::Reboot), "Restart"),
+    (Handoff::Power(PowerAction::PowerOff), "Power off"),
 ];
 
 /// Where a window is, for tests and the smoke test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowInfo {
+    /// Desktop window id.
+    pub id: u32,
     /// Whole window, border included.
     pub frame: Rect,
     /// Title bar.
@@ -110,11 +75,13 @@ pub struct WindowInfo {
 
 struct Window {
     id: u32,
-    app: App,
+    owner: u32,
+    /// The owner's id for it.
+    cid: u32,
+    title: String,
     frame: Rect,
     content: Image,
     minimized: bool,
-    text: String,
 }
 
 #[derive(Clone, Copy)]
@@ -141,8 +108,10 @@ pub struct Desktop {
     m: Metrics,
     width: i32,
     height: i32,
-    /// Stacking order, bottom first.
+    /// Shown windows in stacking order, bottom first.
     windows: Vec<Window>,
+    /// Created, not committed yet.
+    pending: Vec<Window>,
     /// Opening order (bar buttons).
     order: Vec<u32>,
     next_id: u32,
@@ -150,10 +119,13 @@ pub struct Desktop {
     drag: Option<Drag>,
     /// Open menu, with the hovered entry.
     menu: Option<Option<usize>>,
+    /// Apps menu entries per client.
+    launchers: BTreeMap<u32, Vec<(u32, String)>>,
     clock: String,
     keyboard: Keyboard,
     damage: Damage,
     log: Vec<String>,
+    events: Vec<(u32, Event)>,
     exit: Option<Handoff>,
 }
 
@@ -163,27 +135,37 @@ impl std::fmt::Debug for Desktop {
     }
 }
 
+/// `sovereign-wire` modifier bits.
+fn wire_mods(m: Mods) -> u8 {
+    [(m.shift, mods::SHIFT), (m.ctrl, mods::CTRL), (m.alt, mods::ALT), (m.meta, mods::META), (m.caps, mods::CAPS)]
+        .iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |a, (_, b)| a | b)
+}
+
 impl Desktop {
-    /// The desktop on a `width` x `height` screen: Welcome open, the
-    /// pointer in the middle, everything damaged.
+    /// An empty desktop on a `width` x `height` screen: the pointer in the
+    /// middle, everything damaged.
     pub fn new(width: u32, height: u32) -> Self {
         let mut d = Self {
             m: Metrics::for_screen(width, height),
             width: width as i32,
             height: height as i32,
             windows: Vec::new(),
+            pending: Vec::new(),
             order: Vec::new(),
             next_id: 1,
             pointer: Pointer::new(width, height),
             drag: None,
             menu: None,
+            launchers: BTreeMap::new(),
             clock: String::new(),
             keyboard: Keyboard::default(),
             damage: Damage::new(width, height),
             log: Vec::new(),
+            events: Vec::new(),
             exit: None,
         };
-        d.open(App::Welcome);
         d.damage.add_screen();
         d
     }
@@ -212,6 +194,11 @@ impl Desktop {
     /// Log lines since the last call.
     pub fn take_log(&mut self) -> Vec<String> {
         std::mem::take(&mut self.log)
+    }
+
+    /// Events for clients since the last call: `(client, event)`.
+    pub fn take_events(&mut self) -> Vec<(u32, Event)> {
+        std::mem::take(&mut self.events)
     }
 
     /// Whether anything needs redrawing.
@@ -262,6 +249,14 @@ impl Desktop {
         Rect::new(self.width - self.m.pad - w, self.bar().y + (self.m.bar_h - self.m.fh) / 2, w, self.m.fh)
     }
 
+    /// The largest window content a client may ask for.
+    pub const fn max_content(&self) -> (u32, u32) {
+        let b = self.m.border;
+        let w = self.width - 2 * b;
+        let h = self.bar().y - self.m.title_h - 2 * b;
+        (if w > 1 { w as u32 } else { 1 }, if h > 1 { h as u32 } else { 1 })
+    }
+
     fn task_rects(&self) -> Vec<(u32, Rect)> {
         let a = self.apps_button();
         let limit = self.clock_rect().x - self.m.pad;
@@ -269,7 +264,7 @@ impl Desktop {
         let mut out = Vec::new();
         for &id in &self.order {
             let Some(w) = self.find(id) else { continue };
-            let text = self.m.font.text_width(w.app.title()) + 2 * self.m.pad;
+            let text = self.m.font.text_width(&w.title) + 2 * self.m.pad;
             let width = text.clamp(10 * self.m.fw, 22 * self.m.fw);
             if x + width > limit {
                 break;
@@ -280,27 +275,42 @@ impl Desktop {
         out
     }
 
-    /// Bar buttons of open windows, in opening order.
-    pub fn task_buttons(&self) -> Vec<(App, Rect)> {
-        self.task_rects().into_iter().filter_map(|(id, r)| Some((self.find(id)?.app, r))).collect()
+    /// Bar buttons of open windows, in opening order: `(title, button)`.
+    pub fn task_buttons(&self) -> Vec<(String, Rect)> {
+        self.task_rects().into_iter().filter_map(|(id, r)| Some((self.find(id)?.title.clone(), r))).collect()
     }
 
-    fn menu_layout(&self) -> (Rect, Vec<Rect>) {
+    fn menu_entries(&self) -> Vec<Entry> {
+        let mut out = vec![Entry::Header("Sovereign OS")];
+        for (&owner, entries) in &self.launchers {
+            for (entry, label) in entries {
+                out.push(Entry::Item(MenuItem::Launch { owner, entry: *entry }, label.clone()));
+            }
+        }
+        out.push(Entry::Separator);
+        for (h, label) in SESSIONS {
+            out.push(Entry::Item(MenuItem::Session(h), label.to_string()));
+        }
+        out
+    }
+
+    fn menu_layout(&self) -> (Rect, Vec<(Entry, Rect)>) {
         let m = &self.m;
-        let heights: Vec<i32> =
-            MENU.iter().map(|e| if matches!(e, Entry::Separator) { m.pad } else { m.title_h }).collect();
-        let total = heights.iter().sum::<i32>() + m.pad;
+        let entries = self.menu_entries();
+        let height = |e: &Entry| if matches!(e, Entry::Separator) { m.pad } else { m.title_h };
+        let total = entries.iter().map(height).sum::<i32>() + m.pad;
         let r = Rect::new(m.pad / 2, self.bar().y - m.pad / 2 - total, 22 * m.fw, total);
         let mut y = r.y + m.pad / 2;
-        let entries = heights
-            .iter()
-            .map(|&h| {
-                let e = Rect::new(r.x + m.pad / 4, y, r.w - m.pad / 2, h);
+        let placed = entries
+            .into_iter()
+            .map(|e| {
+                let h = height(&e);
+                let er = Rect::new(r.x + m.pad / 4, y, r.w - m.pad / 2, h);
                 y += h;
-                e
+                (e, er)
             })
             .collect();
-        (r, entries)
+        (r, placed)
     }
 
     /// The launcher menu (whether open or not).
@@ -310,8 +320,12 @@ impl Desktop {
 
     /// Where `item` sits in the launcher menu.
     pub fn menu_item(&self, item: MenuItem) -> Option<Rect> {
-        let (_, rects) = self.menu_layout();
-        MENU.iter().zip(rects).find_map(|(e, r)| matches!(e, Entry::Item(i, _) if *i == item).then_some(r))
+        self.menu_layout().1.into_iter().find_map(|(e, r)| matches!(e, Entry::Item(i, _) if i == item).then_some(r))
+    }
+
+    /// Where the item labelled `label` sits in the launcher menu.
+    pub fn menu_item_labeled(&self, label: &str) -> Option<Rect> {
+        self.menu_layout().1.into_iter().find_map(|(e, r)| matches!(&e, Entry::Item(_, l) if l == label).then_some(r))
     }
 
     /// Whether the launcher menu is open.
@@ -320,8 +334,7 @@ impl Desktop {
     }
 
     fn menu_entry_at(&self, x: i32, y: i32) -> Option<usize> {
-        let (_, rects) = self.menu_layout();
-        rects.iter().position(|r| r.contains(x, y)).filter(|&i| matches!(MENU[i], Entry::Item(..)))
+        self.menu_layout().1.iter().position(|(e, r)| r.contains(x, y) && matches!(e, Entry::Item(..)))
     }
 
     const fn title_rect(&self, f: Rect) -> Rect {
@@ -344,17 +357,6 @@ impl Desktop {
         f.union(&f.offset(self.m.shadow, self.m.shadow))
     }
 
-    const fn content_size(&self, app: App) -> (i32, i32) {
-        let (cols, rows) = app.cells();
-        (cols * self.m.fw + 2 * self.m.pad, rows * self.m.fh + 2 * self.m.pad)
-    }
-
-    const fn frame_size(&self, app: App) -> (i32, i32) {
-        let (cw, ch) = self.content_size(app);
-        let b = self.m.border;
-        (cw + 2 * b, ch + self.m.title_h + 2 * b)
-    }
-
     /// Keep a title bar reachable: on screen above the bar, at least four
     /// title-bar heights of it visible horizontally.
     fn clamp_frame(&self, f: Rect) -> Rect {
@@ -364,40 +366,152 @@ impl Desktop {
         Rect::new(x, y, f.w, f.h)
     }
 
-    fn default_frame(&self, app: App) -> Rect {
-        let (ww, wh) = self.frame_size(App::Welcome);
-        let base_x = (self.width - ww) / 2;
-        let base_y = ((self.bar().y - wh) / 3).max(self.m.pad);
-        let (w, h) = self.frame_size(app);
-        let (x, y) = match app {
-            App::Welcome => (base_x, base_y),
-            // Beside Welcome when the screen has room, else cascaded.
-            App::Notes if base_x + ww + 2 * self.m.pad + w <= self.width - self.m.pad => {
-                (base_x + ww + 2 * self.m.pad, base_y + 2 * self.m.title_h)
+    /// Where a new window with a `w` x `h` frame goes: the first one
+    /// centred (a third of the way down), later ones beside the oldest
+    /// visible window when the screen has room, else cascaded over it.
+    fn place(&self, w: i32, h: i32) -> Rect {
+        let (m, t) = (&self.m, self.m.title_h);
+        let anchor = self.order.iter().filter_map(|&id| self.find(id)).find(|w| !w.minimized);
+        let (x, y) = match anchor {
+            None => ((self.width - w) / 2, ((self.bar().y - h) / 3).max(m.pad)),
+            Some(a) => {
+                let k = self.order.len() as i32 - 1;
+                let beside = a.frame.right() + 2 * m.pad + k * t;
+                if beside + w <= self.width - m.pad {
+                    (beside, a.frame.y + 2 * t + k * t)
+                } else {
+                    (a.frame.x + 4 * t + 2 * k * t, a.frame.y + 2 * t + 2 * k * t)
+                }
             }
-            App::Notes => (base_x + 4 * self.m.title_h, base_y + 2 * self.m.title_h),
         };
         self.clamp_frame(Rect::new(x, y, w, h))
     }
 
-    /// Where `app`'s window is, if open.
-    pub fn window(&self, app: App) -> Option<WindowInfo> {
-        let top = self.top_id();
-        let w = self.windows.iter().find(|w| w.app == app)?;
-        Some(WindowInfo {
+    fn info(&self, w: &Window) -> WindowInfo {
+        WindowInfo {
+            id: w.id,
             frame: w.frame,
             title: self.title_rect(w.frame),
             close: self.close_rect(w.frame),
             content: self.content_rect(w.frame),
-            focused: top == Some(w.id),
+            focused: self.top_id() == Some(w.id),
             minimized: w.minimized,
-        })
+        }
+    }
+
+    /// The shown window titled `title` (the oldest, if several).
+    pub fn window_titled(&self, title: &str) -> Option<WindowInfo> {
+        let id = self.order.iter().copied().find(|&id| self.find(id).is_some_and(|w| w.title == title))?;
+        self.find(id).map(|w| self.info(w))
+    }
+
+    /// Shown window `id`.
+    pub fn window(&self, id: u32) -> Option<WindowInfo> {
+        self.find(id).map(|w| self.info(w))
     }
 
     /// The software cursor's area.
     pub const fn cursor_rect(&self) -> Rect {
         let s = self.m.cursor_scale;
         Rect::new(self.pointer.x, self.pointer.y, theme::CURSOR_W * s, theme::CURSOR.len() as i32 * s)
+    }
+
+    // ---- client requests ---------------------------------------------
+
+    /// A new window of client `owner` (its id `cid`) with a `width` x
+    /// `height` content area (within [`Desktop::max_content`]; the server
+    /// checks), hidden until [`Desktop::commit`]. Returns its id.
+    pub fn create_window(&mut self, owner: u32, cid: u32, title: &str, width: u32, height: u32) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let b = self.m.border;
+        let frame = Rect::new(0, 0, width as i32 + 2 * b, height as i32 + self.m.title_h + 2 * b);
+        let content = Image::new(width, height, theme::WINDOW_BG);
+        self.pending.push(Window { id, owner, cid, title: title.into(), frame, content, minimized: false });
+        id
+    }
+
+    /// The content of window `id` (shown or not), to copy a commit into.
+    pub fn content_mut(&mut self, id: u32) -> Option<&mut Image> {
+        self.windows.iter_mut().chain(self.pending.iter_mut()).find(|w| w.id == id).map(|w| &mut w.content)
+    }
+
+    /// Window `id`'s content changed in `area` (content coordinates): show
+    /// it if this is its first commit, else redraw that area.
+    pub fn commit(&mut self, id: u32, area: Rect) {
+        if let Some(i) = self.pending.iter().position(|w| w.id == id) {
+            let before = self.top_id();
+            let mut w = self.pending.remove(i);
+            w.frame = self.place(w.frame.w, w.frame.h);
+            self.damage.add(self.outer(w.frame));
+            self.damage.add(self.bar());
+            self.log.push(format!("opened '{}' at {},{}", w.title, w.frame.x, w.frame.y));
+            self.order.push(id);
+            self.windows.push(w);
+            self.focus_changed(before);
+            return;
+        }
+        let Some(w) = self.find(id) else { return };
+        if w.minimized {
+            return;
+        }
+        let c = self.content_rect(w.frame);
+        let r = area.offset(c.x, c.y).intersect(&c);
+        if !r.is_empty() {
+            self.damage.add(r);
+        }
+    }
+
+    /// New title for window `id`.
+    pub fn set_title(&mut self, id: u32, title: &str) {
+        if let Some(w) = self.pending.iter_mut().find(|w| w.id == id) {
+            w.title = title.into();
+            return;
+        }
+        let Some(i) = self.index(id) else { return };
+        self.windows[i].title = title.into();
+        let t = self.title_rect(self.windows[i].frame);
+        self.damage.add(t);
+        self.damage.add(self.bar());
+    }
+
+    /// Raise and focus window `id` (restoring it if minimized).
+    pub fn activate(&mut self, id: u32) {
+        self.raise(id);
+    }
+
+    /// Remove window `id` at its owner's request.
+    pub fn destroy(&mut self, id: u32) {
+        self.pending.retain(|w| w.id != id);
+        self.close(id, false);
+    }
+
+    /// Set client `owner`'s Apps menu entries.
+    pub fn set_launcher(&mut self, owner: u32, entries: Vec<(u32, String)>) {
+        let open = self.menu.is_some();
+        if open {
+            self.menu_damage();
+        }
+        if entries.is_empty() {
+            self.launchers.remove(&owner);
+        } else {
+            self.launchers.insert(owner, entries);
+        }
+        if open {
+            self.menu = Some(self.menu_entry_at(self.pointer.x, self.pointer.y));
+            self.menu_damage();
+        }
+    }
+
+    /// Client `owner` is gone: remove its windows and menu entries.
+    pub fn remove_client(&mut self, owner: u32) {
+        self.pending.retain(|w| w.owner != owner);
+        let ids: Vec<u32> = self.windows.iter().filter(|w| w.owner == owner).map(|w| w.id).collect();
+        for id in ids {
+            self.close(id, false);
+        }
+        self.set_launcher(owner, Vec::new());
+        self.events.retain(|(o, _)| *o != owner);
     }
 
     // ---- windows ------------------------------------------------------
@@ -415,11 +529,19 @@ impl Desktop {
         self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id)
     }
 
-    fn name(&self, id: u32) -> &'static str {
-        self.find(id).map_or("?", |w| w.app.title())
+    fn name(&self, id: u32) -> String {
+        self.find(id).map_or_else(|| "?".into(), |w| w.title.clone())
     }
 
-    /// Damage what a focus change repaints: both title bars and the bar.
+    fn send(&mut self, id: u32, event: impl FnOnce(u32) -> Event) {
+        if let Some(w) = self.find(id) {
+            let (owner, cid) = (w.owner, w.cid);
+            self.events.push((owner, event(cid)));
+        }
+    }
+
+    /// Damage what a focus change repaints (both title bars and the bar)
+    /// and tell both owners.
     fn focus_changed(&mut self, before: Option<u32>) {
         let after = self.top_id();
         if before == after {
@@ -431,37 +553,14 @@ impl Desktop {
             }
         }
         self.damage.add(self.bar());
+        if let Some(id) = before {
+            self.send(id, |cid| Event::Focus { id: cid, focused: false });
+        }
         if let Some(id) = after {
+            self.send(id, |cid| Event::Focus { id: cid, focused: true });
             let name = self.name(id);
             self.log.push(format!("focus '{name}'"));
         }
-    }
-
-    fn open(&mut self, app: App) {
-        if let Some(id) = self.windows.iter().find(|w| w.app == app).map(|w| w.id) {
-            self.raise(id);
-            return;
-        }
-        let before = self.top_id();
-        let frame = self.default_frame(app);
-        let (cw, ch) = self.content_size(app);
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut w = Window {
-            id,
-            app,
-            frame,
-            content: Image::new(cw as u32, ch as u32, theme::WINDOW_BG),
-            minimized: false,
-            text: String::new(),
-        };
-        paint_content(&self.m, &mut w);
-        self.damage.add(self.outer(frame));
-        self.damage.add(self.bar());
-        self.windows.push(w);
-        self.order.push(id);
-        self.log.push(format!("opened '{}' at {},{}", app.title(), frame.x, frame.y));
-        self.focus_changed(before);
     }
 
     /// Bring window `id` to the top (restoring it if minimized).
@@ -486,13 +585,17 @@ impl Desktop {
         self.windows[i].minimized = true;
         self.damage.add(self.outer(self.windows[i].frame));
         self.damage.add(self.bar());
-        self.log.push(format!("minimized '{}'", self.windows[i].app.title()));
+        self.log.push(format!("minimized '{}'", self.windows[i].title));
         self.focus_changed(before);
     }
 
-    fn close(&mut self, id: u32) {
+    /// Remove window `id`; `by_user`: tell its owner.
+    fn close(&mut self, id: u32, by_user: bool) {
         let before = self.top_id();
         let Some(i) = self.index(id) else { return };
+        if by_user {
+            self.send(id, |cid| Event::Closed { id: cid });
+        }
         let w = self.windows.remove(i);
         self.order.retain(|&o| o != id);
         if self.drag.is_some_and(|d| d.id == id) {
@@ -500,8 +603,9 @@ impl Desktop {
         }
         self.damage.add(self.outer(w.frame));
         self.damage.add(self.bar());
-        self.log.push(format!("closed '{}'", w.app.title()));
-        self.focus_changed(before);
+        self.log.push(format!("closed '{}'", w.title));
+        // A closed window takes no focus-loss event.
+        self.focus_changed(if before == Some(id) { None } else { before });
     }
 
     /// Alt+Tab: raise the bottom visible window (cycles through all).
@@ -529,9 +633,12 @@ impl Desktop {
         self.log.push(format!("menu {}", if open { "opened" } else { "closed" }));
     }
 
-    fn activate(&mut self, item: MenuItem) {
+    fn choose(&mut self, item: MenuItem, label: &str) {
         match item {
-            MenuItem::Open(app) => self.open(app),
+            MenuItem::Launch { owner, entry } => {
+                self.log.push(format!("launch '{label}'"));
+                self.events.push((owner, Event::Launch { entry }));
+            }
             MenuItem::Session(h) => self.request(h, "menu"),
         }
     }
@@ -558,7 +665,12 @@ impl Desktop {
                     self.set_menu(self.menu.is_none());
                 }
                 if let Some(p) = self.keyboard.key(code, pressed, now) {
-                    self.key(p);
+                    self.key(p, KeyState::Pressed);
+                } else if !pressed && !is_modifier(code) {
+                    let mods = wire_mods(self.keyboard.mods());
+                    if let Some(id) = self.top_id() {
+                        self.send(id, |cid| Event::Key { id: cid, code, state: KeyState::Released, mods, ch: None });
+                    }
                 }
             }
         }
@@ -567,7 +679,7 @@ impl Desktop {
     /// Run timers due at `now` (key repeat).
     pub fn tick(&mut self, now: u64) {
         for p in self.keyboard.due(now) {
-            self.key(p);
+            self.key(p, KeyState::Repeated);
         }
     }
 
@@ -634,9 +746,9 @@ impl Desktop {
             let item = self.menu_entry_at(x, y);
             self.set_menu(false);
             if let Some(i) = item
-                && let Entry::Item(it, _) = MENU[i]
+                && let Some((Entry::Item(it, label), _)) = self.menu_layout().1.into_iter().nth(i)
             {
-                self.activate(it);
+                self.choose(it, &label);
             }
             return;
         }
@@ -649,7 +761,7 @@ impl Desktop {
                     self.raise(id);
                 }
             }
-            Hit::Close(id) => self.close(id),
+            Hit::Close(id) => self.close(id, true),
             Hit::Title(id) => {
                 self.raise(id);
                 if let Some(w) = self.find(id) {
@@ -665,11 +777,11 @@ impl Desktop {
         if let Some(d) = self.drag.take()
             && let Some(w) = self.find(d.id)
         {
-            self.log.push(format!("moved '{}' to {},{}", w.app.title(), w.frame.x, w.frame.y));
+            self.log.push(format!("moved '{}' to {},{}", w.title, w.frame.x, w.frame.y));
         }
     }
 
-    fn key(&mut self, p: KeyPress) {
+    fn key(&mut self, p: KeyPress, state: KeyState) {
         let m = p.mods;
         if m.ctrl && m.alt && p.code == keys::BACKSPACE {
             self.request(Handoff::Console, "Ctrl+Alt+Backspace");
@@ -677,7 +789,7 @@ impl Desktop {
         }
         if m.alt && p.code == keys::F4 {
             if let Some(id) = self.top_id() {
-                self.close(id);
+                self.close(id, true);
             }
             return;
         }
@@ -689,27 +801,11 @@ impl Desktop {
             self.set_menu(false);
             return;
         }
-        let Some(i) = self.top_id().and_then(|id| self.index(id)) else { return };
-        let w = &mut self.windows[i];
-        if w.app != App::Notes {
-            return;
-        }
-        let changed = match (p.code, p.ch) {
-            (keys::BACKSPACE, _) => w.text.pop().is_some(),
-            (keys::ENTER, _) if w.text.len() < NOTES_MAX => {
-                w.text.push('\n');
-                true
-            }
-            (_, Some(c)) if w.text.len() < NOTES_MAX => {
-                w.text.push(c);
-                true
-            }
-            _ => false,
-        };
-        if changed {
-            paint_content(&self.m, w);
-            let r = self.content_rect(self.windows[i].frame);
-            self.damage.add(r);
+        // Everything else goes to the focused window's owner (never to the
+        // log: typed text stays private).
+        let mods = wire_mods(m);
+        if let Some(id) = self.top_id() {
+            self.send(id, |cid| Event::Key { id: cid, code: p.code, state, mods, ch: p.ch });
         }
     }
 
@@ -746,7 +842,7 @@ impl Desktop {
         c.fill(t, if focused { theme::TITLE_FOCUSED } else { theme::TITLE });
         let ink = if focused { theme::TEXT } else { theme::TEXT_DIM };
         let ty = t.y + (t.h - m.fh) / 2;
-        c.clipped(Rect::new(t.x, t.y, t.w - t.h, t.h)).text(m.font, t.x + m.pad, ty, w.app.title(), ink);
+        c.clipped(Rect::new(t.x, t.y, t.w - t.h, t.h)).text(m.font, t.x + m.pad, ty, &w.title, ink);
         let x = self.close_rect(f);
         c.glyph(m.font, x.x + (x.w - m.fw) / 2, ty, '×', ink);
         let r = self.content_rect(f);
@@ -776,7 +872,7 @@ impl Desktop {
             let focused = top == Some(id);
             c.fill_rounded(r, m.radius, if focused { theme::BUTTON_ACTIVE } else { theme::BUTTON });
             let ink = if w.minimized { theme::TEXT_DIM } else { theme::TEXT };
-            c.clipped(r.inset(m.pad / 2)).text(m.font, r.x + m.pad, r.y + (r.h - m.fh) / 2, w.app.title(), ink);
+            c.clipped(r.inset(m.pad / 2)).text(m.font, r.x + m.pad, r.y + (r.h - m.fh) / 2, &w.title, ink);
             let mark = (m.pad / 4).max(2);
             if focused {
                 c.fill(Rect::new(r.x + m.pad, r.bottom() - mark - 1, r.w - 2 * m.pad, mark), theme::ACCENT);
@@ -790,10 +886,10 @@ impl Desktop {
 
     fn paint_menu(&self, c: &mut Canvas<'_>, hover: Option<usize>) {
         let m = &self.m;
-        let (r, rects) = self.menu_layout();
+        let (r, entries) = self.menu_layout();
         c.blend(r.offset(m.shadow, m.shadow), theme::SHADOW);
         c.fill_rounded(r, m.radius, theme::MENU_BG);
-        for (i, (e, er)) in MENU.iter().zip(rects).enumerate() {
+        for (i, (e, er)) in entries.iter().enumerate() {
             let ty = er.y + (er.h - m.fh) / 2;
             match e {
                 Entry::Header(text) => {
@@ -801,9 +897,9 @@ impl Desktop {
                 }
                 Entry::Item(_, text) => {
                     if hover == Some(i) {
-                        c.fill_rounded(er, m.radius, theme::BUTTON_ACTIVE);
+                        c.fill_rounded(*er, m.radius, theme::BUTTON_ACTIVE);
                     }
-                    c.text(m.font, er.x + m.pad, ty, text, theme::TEXT);
+                    c.clipped(*er).text(m.font, er.x + m.pad, ty, text, theme::TEXT);
                 }
                 Entry::Separator => {
                     c.fill(Rect::new(er.x + m.pad / 2, er.y + er.h / 2, er.w - m.pad, 1), theme::BAR_EDGE);
@@ -813,70 +909,38 @@ impl Desktop {
     }
 }
 
-/// Lines of `text` wrapped at `cols`, the last `rows` of them, and the
-/// caret's cell (column, row) after the last character.
-pub fn wrap(text: &str, cols: usize, rows: usize) -> (Vec<String>, (usize, usize)) {
-    let mut lines = vec![String::new()];
-    for c in text.chars() {
-        if c == '\n' {
-            lines.push(String::new());
-            continue;
-        }
-        if lines.last().is_some_and(|l| l.chars().count() >= cols) {
-            lines.push(String::new());
-        }
-        if let Some(l) = lines.last_mut() {
-            l.push(c);
-        }
-    }
-    if lines.last().is_some_and(|l| l.chars().count() >= cols) {
-        lines.push(String::new());
-    }
-    let skip = lines.len().saturating_sub(rows.max(1));
-    let lines: Vec<String> = lines.into_iter().skip(skip).collect();
-    let caret = (lines.last().map_or(0, |l| l.chars().count()), lines.len() - 1);
-    (lines, caret)
-}
-
-fn paint_content(m: &Metrics, w: &mut Window) {
-    let (app, text) = (w.app, w.text.clone());
-    let mut c = w.content.canvas();
-    let all = Rect::new(0, 0, c.width(), c.height());
-    c.fill(all, theme::WINDOW_BG);
-    let (x0, y0) = (m.pad, m.pad);
-    let line_y = |i: usize| y0 + i as i32 * m.fh;
-    match app {
-        App::Welcome => {
-            for (i, line) in WELCOME.iter().enumerate() {
-                let ink: Color = if i == 0 { theme::ACCENT } else { theme::WINDOW_TEXT };
-                c.text(m.font, x0, line_y(i), line, ink);
-            }
-        }
-        App::Notes => {
-            let (cols, rows) = app.cells();
-            let (lines, (cx, cy)) = wrap(&text, cols as usize, rows as usize);
-            if text.is_empty() {
-                c.text(m.font, x0 + m.fw / 2, y0, NOTES_HINT, theme::WINDOW_DIM);
-            }
-            for (i, line) in lines.iter().enumerate() {
-                c.text(m.font, x0, line_y(i), line, theme::WINDOW_TEXT);
-            }
-            c.fill(Rect::new(x0 + cx as i32 * m.fw, line_y(cy), (m.fw / 4).max(2), m.fh), theme::ACCENT);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::input::us_key;
-    use sovereign_gfx::Image;
+    use sovereign_gfx::color::Color;
+
+    const OWNER: u32 = 1;
 
     fn render_full(d: &Desktop) -> Image {
         let (w, h) = d.size();
         let mut img = Image::new(w as u32, h as u32, 0);
         d.render(&mut img.canvas(), Rect::new(0, 0, w, h));
         img
+    }
+
+    /// What a client does: create, fill, commit. Returns the window id.
+    fn open(d: &mut Desktop, cid: u32, title: &str, w: u32, h: u32, fill: Color) -> u32 {
+        let id = d.create_window(OWNER, cid, title, w, h);
+        let img = d.content_mut(id).expect("content");
+        for y in 0..h {
+            img.row_mut(y).fill(fill);
+        }
+        d.commit(id, Rect::new(0, 0, w as i32, h as i32));
+        id
+    }
+
+    fn welcome(d: &mut Desktop) -> u32 {
+        open(d, 1, "Welcome", 384, 192, 0xffaa_bbcc)
+    }
+
+    fn notes(d: &mut Desktop) -> u32 {
+        open(d, 2, "Notes", 336, 176, 0xff11_2233)
     }
 
     /// Move the pointer onto (`x`, `y`).
@@ -892,24 +956,6 @@ mod tests {
         d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
     }
 
-    fn type_text(d: &mut Desktop, s: &str) {
-        for c in s.chars() {
-            if c == '\n' {
-                chord(d, &[keys::ENTER]);
-                continue;
-            }
-            let (code, shift) = us_key(c).expect("US key");
-            if shift {
-                d.handle(Input::Key { code: keys::LEFTSHIFT, pressed: true }, 0);
-            }
-            d.handle(Input::Key { code, pressed: true }, 0);
-            d.handle(Input::Key { code, pressed: false }, 0);
-            if shift {
-                d.handle(Input::Key { code: keys::LEFTSHIFT, pressed: false }, 0);
-            }
-        }
-    }
-
     fn chord(d: &mut Desktop, codes: &[u16]) {
         for &code in codes {
             d.handle(Input::Key { code, pressed: true }, 0);
@@ -923,22 +969,37 @@ mod tests {
         img.pixel(x as u32, y as u32).expect("on screen")
     }
 
+    fn launcher(d: &mut Desktop) {
+        d.set_launcher(OWNER, vec![(1, "Welcome".into()), (2, "Notes".into())]);
+    }
+
     #[test]
-    fn initial_screen() {
-        let d = Desktop::new(1280, 800);
+    fn initial_screen_and_first_window() {
+        let mut d = Desktop::new(1280, 800);
         let img = render_full(&d);
         assert_eq!(px(&img, 0, 0), theme::WALL_TOP);
         let bar = d.bar();
         assert_eq!(bar, Rect::new(0, 800 - 32, 1280, 32));
         assert_eq!(px(&img, bar.x + bar.w / 2, bar.y + bar.h / 2), theme::BAR);
-        let w = d.window(App::Welcome).expect("welcome open");
-        assert!(w.focused);
-        assert_eq!(px(&img, w.title.x + 1, w.title.y + 1), theme::TITLE_FOCUSED);
-        assert_eq!(px(&img, w.content.right() - 2, w.content.bottom() - 2), theme::WINDOW_BG);
         let (x, y) = d.pointer();
         assert_eq!((x, y), (640, 400));
         assert_eq!(px(&img, x, y), 0xff00_0000, "cursor outline at the hotspot");
         assert_eq!(px(&img, x + 1, y + 3), 0xffff_ffff, "cursor fill");
+        assert!(d.task_buttons().is_empty());
+
+        // Created windows stay hidden until their first commit.
+        let id = d.create_window(OWNER, 1, "Welcome", 384, 192);
+        assert!(d.window(id).is_none() && d.window_titled("Welcome").is_none());
+        d.commit(id, Rect::new(0, 0, 1, 1));
+        let w = d.window_titled("Welcome").expect("shown");
+        assert!(w.focused);
+        assert_eq!(w.content.w, 384);
+        assert_eq!(w.frame.x, (1280 - w.frame.w) / 2);
+        assert_eq!(d.take_log(), ["opened 'Welcome' at 447,183", "focus 'Welcome'"]);
+        assert_eq!(d.take_events(), [(OWNER, Event::Focus { id: 1, focused: true })]);
+        let img = render_full(&d);
+        assert_eq!(px(&img, w.title.x + 1, w.title.y + 1), theme::TITLE_FOCUSED);
+        assert_eq!(px(&img, w.content.right() - 2, w.content.bottom() - 2), theme::WINDOW_BG);
         assert_eq!(d.task_buttons().len(), 1);
     }
 
@@ -946,53 +1007,73 @@ mod tests {
     fn windows_fit_any_screen() {
         for (w, h) in [(640, 480), (1024, 768), (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160)] {
             let mut d = Desktop::new(w, h);
-            d.handle(Input::Key { code: keys::LEFTMETA, pressed: true }, 0);
-            d.activate(MenuItem::Open(App::Notes));
+            let fw = d.metrics().fw as u32;
+            let fh = d.metrics().fh as u32;
+            open(&mut d, 1, "Welcome", 48 * fw, 13 * fh, 0xffff_ffff);
+            open(&mut d, 2, "Notes", 42 * fw, 12 * fh, 0xffff_ffff);
+            let (mw, mh) = d.max_content();
+            open(&mut d, 3, "Huge", mw, mh, 0xffff_ffff);
             let screen = Rect::new(0, 0, w as i32, h as i32);
-            for app in [App::Welcome, App::Notes] {
-                let f = d.window(app).expect("open").frame;
-                assert!(f.y >= 0 && f.y + d.metrics().title_h < d.bar().y, "{w}x{h} {app:?} {f:?}");
+            for title in ["Welcome", "Notes", "Huge"] {
+                let f = d.window_titled(title).expect("open").frame;
+                assert!(f.y >= 0 && f.y + d.metrics().title_h < d.bar().y, "{w}x{h} {title} {f:?}");
                 assert!(!f.intersect(&screen).is_empty());
             }
+            launcher(&mut d);
             assert!(d.menu_rect().y >= 0, "{w}x{h} menu fits");
             let _ = render_full(&d);
         }
     }
 
     #[test]
+    fn second_window_goes_beside_the_first_or_over_it() {
+        let mut d = Desktop::new(1920, 1080);
+        welcome(&mut d);
+        notes(&mut d);
+        let (a, b) = (d.window_titled("Welcome").expect("open"), d.window_titled("Notes").expect("open"));
+        assert_eq!(b.frame.x, a.frame.right() + 2 * d.metrics().pad);
+        let mut d = Desktop::new(800, 600);
+        welcome(&mut d);
+        notes(&mut d);
+        let (a, b) = (d.window_titled("Welcome").expect("open"), d.window_titled("Notes").expect("open"));
+        assert!(b.frame.x > a.frame.x && b.frame.y > a.frame.y && b.frame.x < a.frame.right());
+    }
+
+    #[test]
     fn drag_moves_and_clamps() {
         let mut d = Desktop::new(1280, 800);
-        let w = d.window(App::Welcome).expect("open");
+        welcome(&mut d);
+        let w = d.window_titled("Welcome").expect("open");
         point(&mut d, w.title.x + 40, w.title.y + 5);
         d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
         d.handle(Input::Motion { dx: 100, dy: 60 }, 0);
         d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
-        assert_eq!(d.window(App::Welcome).expect("open").frame, w.frame.offset(100, 60));
+        assert_eq!(d.window_titled("Welcome").expect("open").frame, w.frame.offset(100, 60));
         assert!(d.take_log().iter().any(|l| l.starts_with("moved 'Welcome' to ")));
         // Dragged far down, the title bar stays above the bottom bar.
         point(&mut d, w.title.x + 140, w.title.y + 65);
         d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
         d.handle(Input::Motion { dx: 0, dy: 5000 }, 0);
         d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
-        let f = d.window(App::Welcome).expect("open").frame;
+        let f = d.window_titled("Welcome").expect("open").frame;
         assert!(f.y + d.metrics().title_h <= d.bar().y);
     }
 
     #[test]
-    fn menu_opens_apps_and_sessions() {
+    fn menu_launches_client_entries_and_sessions() {
         let mut d = Desktop::new(1280, 800);
+        assert!(d.menu_item_labeled("Notes").is_none());
+        launcher(&mut d);
         {
             let r = d.apps_button();
             click(&mut d, r);
         }
         assert!(d.menu_open());
-        let notes = d.menu_item(MenuItem::Open(App::Notes)).expect("item");
+        let notes = d.menu_item_labeled("Notes").expect("item");
+        assert_eq!(d.menu_item(MenuItem::Launch { owner: OWNER, entry: 2 }), Some(notes));
         click(&mut d, notes);
         assert!(!d.menu_open());
-        let n = d.window(App::Notes).expect("notes open");
-        assert!(n.focused);
-        assert!(!d.window(App::Welcome).expect("open").focused);
-        assert_eq!(d.task_buttons().len(), 2);
+        assert_eq!(d.take_events(), [(OWNER, Event::Launch { entry: 2 })]);
         // A click outside closes the menu without doing anything else.
         {
             let r = d.apps_button();
@@ -1000,13 +1081,18 @@ mod tests {
         }
         click(&mut d, Rect::new(5, 5, 1, 1));
         assert!(!d.menu_open());
+        assert!(d.take_events().is_empty());
         assert_eq!(d.exit_request(), None);
+        // A client going away takes its entries with it.
+        d.remove_client(OWNER);
+        assert!(d.menu_item_labeled("Notes").is_none());
         for (item, want) in [
             (MenuItem::Session(Handoff::Console), 202),
             (MenuItem::Session(Handoff::Power(PowerAction::Reboot)), 201),
             (MenuItem::Session(Handoff::Power(PowerAction::PowerOff)), 200),
         ] {
             let mut d = Desktop::new(1280, 800);
+            launcher(&mut d);
             {
                 let r = d.apps_button();
                 click(&mut d, r);
@@ -1022,64 +1108,104 @@ mod tests {
     #[test]
     fn keyboard_shortcuts() {
         let mut d = Desktop::new(1280, 800);
+        welcome(&mut d);
         d.handle(Input::Key { code: keys::LEFTMETA, pressed: true }, 0);
         assert!(d.menu_open(), "Super opens the menu");
         chord(&mut d, &[keys::ESC]);
         assert!(!d.menu_open(), "Esc closes it");
-        d.open(App::Notes);
-        assert!(d.window(App::Notes).expect("open").focused);
+        notes(&mut d);
+        assert!(d.window_titled("Notes").expect("open").focused);
+        d.take_events();
         chord(&mut d, &[keys::LEFTALT, keys::TAB]);
-        assert!(d.window(App::Welcome).expect("open").focused, "Alt+Tab");
+        assert!(d.window_titled("Welcome").expect("open").focused, "Alt+Tab");
+        let ev = d.take_events();
+        assert!(ev.contains(&(OWNER, Event::Focus { id: 2, focused: false })));
+        assert!(ev.contains(&(OWNER, Event::Focus { id: 1, focused: true })));
         chord(&mut d, &[keys::LEFTALT, keys::F4]);
-        assert!(d.window(App::Welcome).is_none(), "Alt+F4 closed it");
-        assert!(d.window(App::Notes).expect("open").focused);
+        assert!(d.window_titled("Welcome").is_none(), "Alt+F4 closed it");
+        assert!(d.take_events().contains(&(OWNER, Event::Closed { id: 1 })));
+        assert!(d.window_titled("Notes").expect("open").focused);
         assert_eq!(d.exit_request(), None);
         chord(&mut d, &[keys::LEFTCTRL, keys::LEFTALT, keys::BACKSPACE]);
         assert_eq!(d.exit_request(), Some(Handoff::Console));
     }
 
     #[test]
-    fn notes_typing_and_repeat() {
+    fn keys_go_to_the_focused_window() {
         let mut d = Desktop::new(1280, 800);
-        d.open(App::Notes);
-        type_text(&mut d, "Hi!");
-        let idx = d.windows.iter().position(|w| w.app == App::Notes).expect("notes");
-        assert_eq!(d.windows[idx].text, "Hi!");
-        chord(&mut d, &[keys::BACKSPACE]);
-        chord(&mut d, &[keys::ENTER]);
-        assert_eq!(d.windows[idx].text, "Hi\n");
-        // Hold "x": one press, then repeats after the delay.
+        chord(&mut d, &[30]);
+        assert!(d.take_events().is_empty(), "no window, no key events");
+        notes(&mut d);
+        d.take_events();
+        let (code, shift) = us_key('H').expect("key");
+        assert!(shift);
+        d.handle(Input::Key { code: keys::LEFTSHIFT, pressed: true }, 0);
+        d.handle(Input::Key { code, pressed: true }, 0);
+        d.handle(Input::Key { code, pressed: false }, 0);
+        d.handle(Input::Key { code: keys::LEFTSHIFT, pressed: false }, 0);
+        let s = mods::SHIFT;
+        assert_eq!(
+            d.take_events(),
+            [
+                (OWNER, Event::Key { id: 2, code, state: KeyState::Pressed, mods: s, ch: Some('H') }),
+                (OWNER, Event::Key { id: 2, code, state: KeyState::Released, mods: s, ch: None }),
+            ]
+        );
+        // Held: repeats after the delay.
         d.handle(Input::Key { code: 45, pressed: true }, 1000);
         d.tick(1000 + crate::input::REPEAT_DELAY_MS);
-        d.tick(1000 + crate::input::REPEAT_DELAY_MS + crate::input::REPEAT_INTERVAL_MS);
         d.handle(Input::Key { code: 45, pressed: false }, 2000);
-        assert_eq!(d.windows[idx].text, "Hi\nxxx");
-        assert!(d.take_log().iter().all(|l| !l.contains("Hi")), "typed text is never logged");
-        // Welcome ignores typing.
-        let mut d = Desktop::new(1280, 800);
-        type_text(&mut d, "abc");
-        assert!(d.windows[0].text.is_empty());
+        let states: Vec<KeyState> = d
+            .take_events()
+            .into_iter()
+            .filter_map(|(_, e)| match e {
+                Event::Key { state, ch, .. } => {
+                    assert!(state == KeyState::Released || ch == Some('x'));
+                    Some(state)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, [KeyState::Pressed, KeyState::Repeated, KeyState::Released]);
+        assert!(d.take_log().iter().all(|l| !l.contains('H') || l.contains("'")), "typed text is never logged");
     }
 
     #[test]
     fn bar_buttons_minimize_and_restore() {
         let mut d = Desktop::new(1280, 800);
-        let (_, b) = d.task_buttons()[0];
+        welcome(&mut d);
+        let (_, b) = d.task_buttons()[0].clone();
         click(&mut d, b);
-        assert!(d.window(App::Welcome).expect("open").minimized);
+        assert!(d.window_titled("Welcome").expect("open").minimized);
         click(&mut d, b);
-        let w = d.window(App::Welcome).expect("open");
+        let w = d.window_titled("Welcome").expect("open");
         assert!(!w.minimized && w.focused);
+        d.take_events();
         click(&mut d, w.close);
-        assert!(d.window(App::Welcome).is_none());
+        assert!(d.window_titled("Welcome").is_none());
         assert!(d.task_buttons().is_empty());
+        assert_eq!(d.take_events(), [(OWNER, Event::Closed { id: 1 })], "no focus event for a closed window");
     }
 
     #[test]
-    fn wrapping() {
-        assert_eq!(wrap("", 4, 2), (vec![String::new()], (0, 0)));
-        assert_eq!(wrap("abcd", 4, 3), (vec!["abcd".into(), String::new()], (0, 1)));
-        assert_eq!(wrap("abcdef\ng", 4, 2), (vec!["ef".into(), "g".into()], (1, 1)));
+    fn client_requests() {
+        let mut d = Desktop::new(1280, 800);
+        let a = welcome(&mut d);
+        let b = notes(&mut d);
+        d.set_title(a, "Hello");
+        assert!(d.window_titled("Hello").is_some());
+        assert!(d.window_titled("Notes").expect("open").focused);
+        d.activate(a);
+        assert!(d.window_titled("Hello").expect("open").focused);
+        d.take_events();
+        d.destroy(a);
+        assert!(d.window(a).is_none());
+        assert!(d.window(b).expect("open").focused);
+        assert_eq!(d.take_events(), [(OWNER, Event::Focus { id: 2, focused: true })], "no Closed: it asked");
+        let c = d.create_window(OWNER, 9, "Pending", 10, 10);
+        d.remove_client(OWNER);
+        assert!(d.window(b).is_none() && d.content_mut(c).is_none());
+        assert!(d.take_events().is_empty());
     }
 
     /// Redrawing only the damage after each event gives the same screen as
@@ -1089,22 +1215,37 @@ mod tests {
         let mut d = Desktop::new(1280, 800);
         let mut screen = Image::new(1280, 800, 0);
         type Step = Box<dyn Fn(&mut Desktop)>;
-        let mut steps: Vec<Step> = Vec::new();
-        steps.push(Box::new(|d| d.set_clock("12:34")));
-        steps.push(Box::new(|d| {
-            let w = d.window(App::Welcome).expect("open");
-            point(d, w.title.x + 30, w.title.y + 4);
-            d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
-        }));
-        steps.push(Box::new(|d| d.handle(Input::Motion { dx: -70, dy: 33 }, 0)));
-        steps.push(Box::new(|d| d.handle(Input::Button { button: Button::Left, pressed: false }, 0)));
-        steps.push(Box::new(|d| click(d, d.apps_button())));
-        steps.push(Box::new(|d| point(d, 30, d.menu_item(MenuItem::Open(App::Notes)).expect("item").y + 3)));
-        steps.push(Box::new(|d| click(d, d.menu_item(MenuItem::Open(App::Notes)).expect("item"))));
-        steps.push(Box::new(|d| type_text(d, "Hello, Sovereign!\nLine two")));
-        steps.push(Box::new(|d| chord(d, &[keys::LEFTALT, keys::TAB])));
-        steps.push(Box::new(|d| click(d, d.task_buttons()[1].1)));
-        steps.push(Box::new(|d| d.set_clock("12:35")));
+        let steps: Vec<Step> = vec![
+            Box::new(|d| d.set_clock("12:34")),
+            Box::new(|d| {
+                welcome(d);
+                launcher(d);
+            }),
+            Box::new(|d| {
+                let w = d.window_titled("Welcome").expect("open");
+                point(d, w.title.x + 30, w.title.y + 4);
+                d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+            }),
+            Box::new(|d| d.handle(Input::Motion { dx: -70, dy: 33 }, 0)),
+            Box::new(|d| d.handle(Input::Button { button: Button::Left, pressed: false }, 0)),
+            Box::new(|d| click(d, d.apps_button())),
+            Box::new(|d| point(d, 30, d.menu_item_labeled("Notes").expect("item").y + 3)),
+            Box::new(|d| d.set_launcher(OWNER, vec![(2, "Notes".into())])),
+            Box::new(|d| click(d, d.menu_item_labeled("Notes").expect("item"))),
+            Box::new(|d| {
+                notes(d);
+            }),
+            Box::new(|d| {
+                let id = d.window_titled("Notes").expect("open").id;
+                let img = d.content_mut(id).expect("content");
+                img.row_mut(5)[10..20].fill(0xffff_0000);
+                d.commit(id, Rect::new(10, 5, 10, 1));
+            }),
+            Box::new(|d| chord(d, &[keys::LEFTALT, keys::TAB])),
+            Box::new(|d| click(d, d.task_buttons()[1].1)),
+            Box::new(|d| d.set_clock("12:35")),
+            Box::new(|d| d.remove_client(OWNER)),
+        ];
         for (i, step) in steps.iter().enumerate() {
             step(&mut d);
             for r in d.take_damage() {

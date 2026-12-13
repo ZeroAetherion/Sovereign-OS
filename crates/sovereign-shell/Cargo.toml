@@ -1,0 +1,21 @@
+[package]
+name = "sovereign-shell"
+description = "The Sovereign OS desktop shell: the compositor's first client (Apps menu entries, the Welcome and Notes windows)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sovereign-shell"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-gfx.workspace = true
+sovereign-wire.workspace = true
+
+[lints]
+workspace = true

@@ -10,12 +10,17 @@
 //!   CPU drawing, `DIRTYFB` of the damage);
 //! * [`input`]: evdev to input events, US keymap, user-space key repeat,
 //!   the pointer;
-//! * [`desktop`]: windows (stacking, focus, dragging, close, minimize), the
-//!   DeX-style bottom bar (Apps button, a button per window, clock), the
-//!   launcher menu and the software cursor;
+//! * [`desktop`]: client windows (stacking, focus, dragging, close,
+//!   minimize), the DeX-style bottom bar (Apps button, a button per window,
+//!   clock), the launcher menu and the software cursor;
+//! * [`server`]: the `sovereign-wire` protocol state of every client and
+//!   the checks on its requests;
 //! * [`theme`]: colours and resolution-derived sizes.
 //!
-//! The binary (`src/main.rs`) is the epoll loop around them. It exits with
+//! The binary (`src/main.rs`) is the epoll loop around them: it listens at
+//! `sovereign_wire::SOCKET`, starts `/bin/sovereign-shell` (the first
+//! client: the Welcome and Notes windows and their Apps menu entries) and
+//! restarts it if it dies. It exits with
 //! a session hand-off code ([`sovereign_sdk::session`]): 202 for the
 //! console, 200/201 to power off / restart.
 
@@ -25,6 +30,7 @@ pub mod backend;
 pub mod desktop;
 pub mod input;
 pub mod kms;
+pub mod server;
 pub mod theme;
 
 /// `HH:MM` of a Unix time (the kernel's clock: the RTC read as UTC).

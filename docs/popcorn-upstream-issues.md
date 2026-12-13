@@ -12,6 +12,13 @@ PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
 desktop) and are requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
 Phase 2 milestone 2 smoke test and is requested for **v3.1.2** too.
 
+Checked and found sufficient (no issue needed): milestone 3's client surfaces
+rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
+(`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
+sealed memfd and `SCM_RIGHTS` over `AF_UNIX` streams. v3.1.1 implements them
+as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
+`/bin/wiretest` re-checks them on every smoke run.
+
 | ID | Title | Priority | Status | Issue |
 |----|-------|----------|--------|-------|
 | [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Popcorn#1 |
