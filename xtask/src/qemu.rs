@@ -18,7 +18,8 @@
 //! `--smoke` boots to the desktop and drives it with the USB mouse and
 //! keyboard over QMP, checking screenshots against reference frames
 //! (`desktop`); switches to the console shell and drives it, including
-//! `drmtest`; returns to the desktop and powers off from its menu.
+//! `drmtest` and the `sovereign-netd` and `sovereign-ai` selftests;
+//! returns to the desktop and powers off from its menu.
 
 mod desktop;
 
@@ -500,6 +501,8 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-shell"),
             line("sovereign-terminal"),
             line("sovereign-monitor"),
+            line("sovereign-netd"),
+            line("sovereign-ai"),
             line("wiretest"),
         ],
     )?;
@@ -516,6 +519,17 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     leftovers(&s.log.since(from))?;
     // memfd seals and descriptor passing, as the compositor uses them.
     s.step("wiretest", &[line("wiretest: all 5 checks passed")])?;
+    // Networking on a simulated LAN inside netd (DHCP, DNS, sinkhole, TCP,
+    // TLS 1.3 against the test CA): the real kernel has no raw-frame lane
+    // yet (PUI-11). Threads, getrandom and the RTC clock are the kernel's.
+    s.step("sovereign-netd --selftest", &[text("sovereign-netd: selftest ok: lease 10.0.2.15/24")])?;
+    // The assistant end to end against a scripted provider: tiers,
+    // approvals, snapshot and rollback, the audit chain, key redaction,
+    // inspecting this machine's /proc.
+    s.step("sovereign-ai --selftest", &[text("sovereign-ai: selftest ok: ")])?;
+    if s.log.text().contains("selftest FAILED") {
+        return Err("a daemon selftest failed".into());
+    }
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
     drmtest_steps(s)?;
     // ^U erases the typed line (the kernel's line discipline).

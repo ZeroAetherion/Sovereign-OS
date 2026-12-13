@@ -1,0 +1,21 @@
+[package]
+name = "sovereign-netd"
+description = "Sovereign OS network daemon: smoltcp TCP/IP over a raw-frame link, DHCPv4, DNS with a telemetry sinkhole, a deny list, and a private socket for programs (sovereign-net); TLS stays in the programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-net.workspace = true
+smoltcp.workspace = true
+# smoltcp's fixed-capacity vectors (DHCP DNS server lists).
+heapless = { version = "0.9", default-features = false }
+# The simulated LAN's HTTPS server (tests and --selftest).
+rustls.workspace = true
+
+[lints]
+workspace = true

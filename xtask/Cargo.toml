@@ -27,6 +27,10 @@ sovereign-monitor.workspace = true
 sovereign-wire.workspace = true
 sovereign-gfx.workspace = true
 sovereign-sdk.workspace = true
+# `--secrets FILE` is checked with the assistant's own keys-file parser.
+sovereign-ai.workspace = true
+# Reads `cargo metadata` for the dependency gate.
+serde_json.workspace = true
 
 [lints]
 workspace = true

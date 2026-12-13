@@ -169,10 +169,51 @@ impl Stream {
         Ok(n)
     }
 
+    /// Stop sending: the peer reads end-of-stream once it has read what
+    /// was sent before; this side can still receive.
+    pub fn shutdown_write(&self) -> crate::Result<()> {
+        retry(|| rustix::net::shutdown(&self.fd, rustix::net::Shutdown::Write))
+    }
+
     /// The peer's process id (`SO_PEERCRED`), if known.
     pub fn peer_pid(&self) -> Option<u32> {
         let cred = rustix::net::sockopt::socket_peercred(&self.fd).ok()?;
         u32::try_from(cred.pid.as_raw_nonzero().get()).ok()
+    }
+}
+
+/// Plain byte streams (no descriptors): a descriptor that arrives anyway
+/// is closed at once.
+impl std::io::Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut fds = Vec::new();
+        self.recv(buf, &mut fds)
+    }
+}
+
+impl std::io::Write for &Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.send(buf, None)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl std::io::Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self).read(buf)
+    }
+}
+
+impl std::io::Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -196,6 +237,19 @@ mod tests {
         let c = Stream::connect(&name).expect("connect");
         let s = l.accept().expect("accept").expect("pending connection");
         assert_eq!(s.peer_pid(), Some(std::process::id()));
+        {
+            use std::io::{Read, Write};
+            let (mut a, mut b) = Stream::pair().expect("pair");
+            a.write_all(b"io").expect("write");
+            a.shutdown_write().expect("shutdown");
+            let mut got = Vec::new();
+            b.read_to_end(&mut got).expect("read to the end");
+            assert_eq!(got, b"io");
+            b.write_all(b"back").expect("the other direction stays open");
+            let mut four = [0u8; 4];
+            a.read_exact(&mut four).expect("read");
+            assert_eq!(&four, b"back");
+        }
         assert_eq!(c.send(b"hello", None).expect("send"), 5);
         let mut buf = [0u8; 8];
         let mut fds = Vec::new();

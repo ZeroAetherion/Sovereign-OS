@@ -1,0 +1,24 @@
+[package]
+name = "sovereign-net"
+description = "Sovereign OS networking for programs: the sovereign-netd protocol, a client (resolve, TCP streams over netd's private socket) and TLS 1.3 in the calling process (rustls + RustCrypto), so netd never sees keys or plaintext"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sovereign-sdk.workspace = true
+rustls.workspace = true
+rustls-rustcrypto.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+# Only to prove that a TLS 1.2-only server is refused: the shipped client
+# is built without TLS 1.2.
+rustls = { workspace = true, features = ["tls12"] }
+rustls-rustcrypto = { workspace = true, features = ["tls12"] }
+
+[lints]
+workspace = true

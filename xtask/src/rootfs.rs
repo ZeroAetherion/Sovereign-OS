@@ -11,6 +11,8 @@
 //! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
 //! * `/bin/sovereign-terminal`, `/bin/sovereign-monitor`  the Terminal and
 //!   Monitor apps (clients the desktop shell starts)
+//! * `/bin/sovereign-netd`  the network daemon (offline until PUI-11)
+//! * `/bin/sovereign-ai`    the assistant daemon behind the Quick Box
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
@@ -99,8 +101,9 @@ fn static_files() -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-/// Write a fresh root volume to `img`.
-pub fn make(img: &Path, bins: &Binaries) -> Result {
+/// Write a fresh root volume to `img`, with `extra` files (absolute path,
+/// contents) besides the programs and `rootfs/`.
+pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let init = read(&bins.init)?;
     let sh = read(&bins.sh)?;
@@ -114,8 +117,11 @@ pub fn make(img: &Path, bins: &Binaries) -> Result {
         ("/bin/wiretest".into(), read(&bins.wiretest)?),
         ("/bin/sovereign-terminal".into(), read(&bins.terminal)?),
         ("/bin/sovereign-monitor".into(), read(&bins.monitor)?),
+        ("/bin/sovereign-netd".into(), read(&bins.netd)?),
+        ("/bin/sovereign-ai".into(), read(&bins.ai)?),
     ];
     files.extend(static_files()?);
+    files.extend(extra.iter().cloned());
 
     if let Some(parent) = img.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

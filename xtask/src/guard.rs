@@ -11,6 +11,10 @@
 //! 4. Licences: crates are `MIT OR Apache-2.0`, xtask `GPL-2.0-only`;
 //!    `sovereign-gfx` adds `BSD-2-Clause` for the Spleen glyphs it bakes in
 //!    (with `LICENSE-SPLEEN` beside it).
+//! 5. Dependencies (`deps`): everything user space is built from has a
+//!    permissive, MIT/Apache-2.0-compatible licence and compiles no C.
+//! 6. Secrets (`secrets`): nothing git would commit is a secrets file or
+//!    holds a real-looking API key.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -184,7 +188,12 @@ fn check_crates() -> Result {
 pub fn check() -> Result {
     check_submodule()?;
     check_crates()?;
-    println!("xtask: check  kernel/popcorn pinned at {POPCORN_TAG} and pristine; unsafe/licence guardrails ok");
+    let packages = crate::deps::check()?;
+    crate::secrets::check_repo()?;
+    println!(
+        "xtask: check  kernel/popcorn pinned at {POPCORN_TAG} and pristine; unsafe/licence guardrails ok; \
+         {packages} user-space packages: permissive licences, no C; no secrets in the repository"
+    );
     Ok(())
 }
 

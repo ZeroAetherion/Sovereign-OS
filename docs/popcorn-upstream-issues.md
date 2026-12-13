@@ -17,6 +17,9 @@ has a Sovereign-side workaround and is requested for a later release.
 PUI-11 to PUI-13 were found on v3.1.2 while planning Phase 3 (native
 networking, the Quick Box and the tiered AI assistant) and are requested for
 **v3.2.0**. Phase 3 milestone 3 (live networking) waits for PUI-11.
+PUI-14 was found on v3.1.2 by the Phase 3 milestone 2
+smoke test (`sovereign-ai --selftest` on the guest) and is requested for
+**v3.2.0** too; Sovereign works around it.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -40,6 +43,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Open (blocks Phase 3 M3)** | Zero19-85/Popcorn#13 |
 | [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Open (Ctrl+Space works)** | Zero19-85/Popcorn#14 |
 | [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Open (user-space stand-in)** | Zero19-85/Popcorn#15 |
+| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Open (worked around)** | Zero19-85/Popcorn#16 |
 
 ---
 
@@ -619,3 +623,29 @@ user space: a broker process, compositor-drawn Tier-2 approvals, a
 hash-chained audit log, Tier 3 as copy-backup/restore of the touched files.
 Afterwards Tier 1/2 helpers run under attenuated kernel capabilities, tools
 go over bus intents and Tier 3 uses real snapshots.
+
+## PUI-14: No `chmod` family; file modes are not modelled
+
+**Priority:** P2 (worked around). **Status: open**, requested for v3.2.0
+(Zero19-85/Popcorn#16).
+
+**Observed (v3.1.2, `d0576be`).** `chmod` (90), `fchmod` (91), `fchmodat`
+(268), `chown` (92), `fchown` (93), `lchown` (94) and `fchownat` (260) are
+not in `popcorn-linux-abi`'s syscall table (`system call 91 not implemented
+(ENOSYS)`). Modes are synthesized from the file kind (`vfs.rs` ~226: files
+are always `0o100755`); `open`'s mode and the stored `umask` are ignored.
+Rust's `std::fs::copy` sets the copy's mode with `fchmod` after copying the
+data, so it fails; so does anything that keeps permissions.
+
+**Proposed change.** Minimal: accept the family as validated no-ops (path
+or fd must exist; `0`). Full: store mode bits per inode, apply `umask` and
+`open`'s mode, report them in `stat`, implement `chmod`/`fchmod`/`fchmodat`
+(ownership stays uid/gid 0, `chown` to 0 accepted).
+
+**How to accept.** `fs::copy` on the RAM root succeeds with equal bytes;
+the family returns 0 on an existing file and `ENOENT` on a missing one;
+with the full change `stat` reports the mode set, and a file created
+`0o600` under umask `0o022` reports `0o600`.
+
+**Sovereign side.** `sovereign-ai`'s Tier-3 snapshots copy contents with
+read/write and do not keep modes; nothing in Sovereign calls `fs::copy`.

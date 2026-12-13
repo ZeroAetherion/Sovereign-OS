@@ -4,6 +4,7 @@
 //! Host-only: never shipped on an image. GPL-2.0-only because it links
 //! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
 
+mod deps;
 mod elf;
 mod esp;
 mod fonts;
@@ -15,6 +16,7 @@ mod qemu;
 mod qmp;
 mod rootfs;
 mod screen;
+mod secrets;
 mod user;
 
 use std::path::{Path, PathBuf};
@@ -29,10 +31,12 @@ cargo xtask <command> [options]
 commands:
   build          guardrails, Popcorn kernel (pinned submodule), sovereign-init,
                  sovereign-sh, sovereign-compositor, sovereign-shell, sovereign-terminal,
-                 sovereign-monitor, drmtest (static x86_64-unknown-linux-musl), PopcornFS root
+                 sovereign-monitor, sovereign-netd, sovereign-ai, drmtest (static
+                 x86_64-unknown-linux-musl), PopcornFS root
                  volume target/sovereign/rootfs.img, USB image
   check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
-                 SDK SAFETY comments, licences
+                 SDK SAFETY comments, licences, dependency gate (permissive licences,
+                 no C-compiling crates such as cc, ring, aws-lc-sys)
   test           host unit tests (cargo test --workspace)
   qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB
                  keyboard and mouse and no NVMe: the root volume is the image's rootfs.img
@@ -62,6 +66,10 @@ options:
   --smp N        (qemu) guest CPUs (default 4)
   --out PATH     (usb-image) output file
   --force        (usb-image) overwrite an existing file outside target/
+  --secrets FILE (usb-image) opt-in: put FILE (sovereign-ai keys file, `name = value`
+                 lines) on the image as /etc/sovereign-ai/keys. Never in CI; a FILE
+                 inside the repository must be git-ignored. The image then holds
+                 your API keys: keep it to yourself
 ";
 
 /// Parsed command-line options.
@@ -77,6 +85,7 @@ pub struct Opts {
     pub smp: Option<String>,
     pub out: Option<PathBuf>,
     pub force: bool,
+    pub secrets: Option<PathBuf>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts> {
@@ -95,6 +104,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--smp" => o.smp = Some(value(a)?),
             "--out" => o.out = Some(PathBuf::from(value(a)?)),
             "--force" => o.force = true,
+            "--secrets" => o.secrets = Some(PathBuf::from(value(a)?)),
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
         }
     }
@@ -107,7 +117,13 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
+    let result = parse_opts(&args[1..]).and_then(|opts| {
+        if opts.secrets.is_some() && cmd != "usb-image" {
+            return Err("--secrets is accepted by usb-image only (never by build, qemu or ci)".into());
+        }
+        Ok(opts)
+    });
+    let result = result.and_then(|opts| match cmd.as_str() {
         "build" => build(&opts).map(|_| ()),
         "check" => guard::check(),
         "test" => test(),
@@ -176,7 +192,7 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
-    rootfs::make(&rootfs, &bins)?;
+    rootfs::make(&rootfs, &bins, &[])?;
     let usb = image::write(&kernel, &rootfs, &out_dir().join(image::DEFAULT_NAME), false)?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
@@ -185,12 +201,20 @@ fn build(opts: &Opts) -> Result<Artifacts> {
 
 fn usb_image(opts: &Opts) -> Result {
     guard::check()?;
+    // Checked before the (long) build; never printed.
+    let keys = opts.secrets.as_deref().map(secrets::load).transpose()?;
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
-    rootfs::make(&rootfs, &bins)?;
+    let extra: Vec<(String, Vec<u8>)> = keys.into_iter().map(|k| (secrets::IMAGE_PATH.to_string(), k)).collect();
+    rootfs::make(&rootfs, &bins, &extra)?;
     let out = opts.out.clone().unwrap_or_else(|| out_dir().join(image::DEFAULT_NAME));
-    let out = image::write(&kernel, &rootfs, &out, opts.force)?;
+    let written = image::write(&kernel, &rootfs, &out, opts.force);
+    if !extra.is_empty() {
+        // The intermediate root volume holds the keys too: do not leave it.
+        let _ = std::fs::remove_file(&rootfs);
+    }
+    let out = written?;
     guard::check_submodule()?;
     image::print_flash_instructions(&out);
     Ok(())
@@ -211,6 +235,7 @@ fn ci(opts: &Opts) -> Result {
             .args(["-p", "sovereign-drmtest", "-p", "sovereign-compositor", "-p", "sovereign-gfx"])
             .args(["-p", "sovereign-shell", "-p", "sovereign-wire", "-p", "sovereign-sdk"])
             .args(["-p", "sovereign-client", "-p", "sovereign-terminal", "-p", "sovereign-monitor"])
+            .args(["-p", "sovereign-net", "-p", "sovereign-netd", "-p", "sovereign-ai"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;

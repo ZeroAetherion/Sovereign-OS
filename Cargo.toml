@@ -12,6 +12,9 @@ members = [
     "crates/sovereign-client",
     "crates/sovereign-terminal",
     "crates/sovereign-monitor",
+    "crates/sovereign-net",
+    "crates/sovereign-netd",
+    "crates/sovereign-ai",
     "xtask",
 ]
 # The pinned Popcorn kernel is its own workspace. Excluding it keeps the
@@ -36,6 +39,21 @@ sovereign-shell = { path = "crates/sovereign-shell" }
 sovereign-client = { path = "crates/sovereign-client" }
 sovereign-terminal = { path = "crates/sovereign-terminal" }
 sovereign-monitor = { path = "crates/sovereign-monitor" }
+sovereign-net = { path = "crates/sovereign-net" }
+sovereign-ai = { path = "crates/sovereign-ai" }
+
+# Third-party crates of user space. `cargo xtask check` walks the resolved
+# graph: licences must be on its allowlist (MIT/Apache-2.0-compatible, no
+# GPL), and nothing may compile C (`cc`, `ring`, `aws-lc-sys`, ...).
+# TLS 1.3 only, pure Rust: rustls with the RustCrypto provider, never its
+# default aws-lc-rs/ring backends.
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "zeroize"] }
+webpki-roots = "1.0.12"
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
 
 # Guardrail 1: every crate forbids `unsafe`. Only sovereign-sdk opts out
 # (it declares its own lints) and confines `unsafe` to its `sys` module.

@@ -1,0 +1,17 @@
+[package]
+name = "sovereign-ai"
+description = "Sovereign OS AI assistant: providers, tiered tools, audit log, history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-net.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
