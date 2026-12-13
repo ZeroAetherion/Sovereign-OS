@@ -30,13 +30,15 @@ pub struct Binaries {
     pub monitor: PathBuf,
     /// `/bin/sovereign-netd`.
     pub netd: PathBuf,
+    /// `/bin/nettest`.
+    pub nettest: PathBuf,
     /// `/bin/sovereign-ai`.
     pub ai: PathBuf,
 }
 
 /// Build `sovereign-init`, `sovereign-sh`, `sovereign-compositor`,
 /// `sovereign-shell`, `wiretest`, `sovereign-terminal`,
-/// `sovereign-monitor`, `sovereign-netd`, `sovereign-ai` and `drmtest`
+/// `sovereign-monitor`, `sovereign-netd`, `nettest`, `sovereign-ai` and `drmtest`
 /// (release, static musl) and check each
 /// is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
@@ -76,6 +78,7 @@ pub fn build() -> Result<Binaries> {
         terminal: dir.join("sovereign-terminal"),
         monitor: dir.join("sovereign-monitor"),
         netd: dir.join("sovereign-netd"),
+        nettest: dir.join("nettest"),
         ai: dir.join("sovereign-ai"),
     };
     for p in [
@@ -88,6 +91,7 @@ pub fn build() -> Result<Binaries> {
         &bins.terminal,
         &bins.monitor,
         &bins.netd,
+        &bins.nettest,
         &bins.ai,
     ] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;

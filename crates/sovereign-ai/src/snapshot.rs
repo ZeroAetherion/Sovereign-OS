@@ -1,12 +1,12 @@
 //! Tier-3 snapshots: before a guarded action runs, copy everything it can
 //! touch; [`Snapshots::rollback`] puts it back.
 //!
-//! Popcorn v3.1.2 gives user space no PopcornFS snapshots (PUI-13), so
-//! this is a copy: each path (a file, or a directory tree up to
-//! [`MAX_FILES`] files and [`MAX_BYTES`] bytes) is copied under the
-//! snapshot directory, and a manifest records what existed. Rollback
+//! This is a copy (Phase 3 milestone 4 moves it to the kernel's directory
+//! snapshots, Popcorn v3.2.0, PUI-13): each path (a file, or a directory
+//! tree up to [`MAX_FILES`] files and [`MAX_BYTES`] bytes) is copied under
+//! the snapshot directory, and a manifest records what existed. Rollback
 //! restores the copies and removes what did not exist before. File modes
-//! are not kept: Popcorn v3.1.2 has no `chmod` family (PUI-14).
+//! are not kept (Popcorn before v3.2.0 had no `chmod` family, PUI-14).
 
 use std::fs;
 use std::io;
@@ -70,8 +70,8 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         if let Some(p) = to.parent() {
             fs::create_dir_all(p)?;
         }
-        // Contents only: `fs::copy` also copies the mode with `fchmod`,
-        // which Popcorn v3.1.2 lacks (PUI-14), so modes are not kept.
+        // Contents only (`fs::copy` also sets the mode with `fchmod`,
+        // missing before Popcorn v3.2.0, PUI-14).
         fs::write(to, fs::read(from)?)?;
     }
     Ok(())

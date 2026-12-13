@@ -1306,12 +1306,14 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "popcorn-fs",
+ "rustls",
  "serde_json",
  "sovereign-ai",
  "sovereign-compositor",
  "sovereign-drmtest",
  "sovereign-gfx",
  "sovereign-monitor",
+ "sovereign-net",
  "sovereign-sdk",
  "sovereign-shell",
  "sovereign-terminal",

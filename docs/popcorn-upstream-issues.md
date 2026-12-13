@@ -1,6 +1,6 @@
 # Popcorn upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.1.2 (`d0576be`)** and never
+Sovereign OS pins `kernel/popcorn` read-only at **v3.2.0 (`fa8eaaa`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -16,10 +16,11 @@ v3.1.2 by Phase 2 milestone 4 (the terminal ending a shell's session); it
 has a Sovereign-side workaround and is requested for a later release.
 PUI-11 to PUI-13 were found on v3.1.2 while planning Phase 3 (native
 networking, the Quick Box and the tiered AI assistant) and are requested for
-**v3.2.0**. Phase 3 milestone 3 (live networking) waits for PUI-11.
-PUI-14 was found on v3.1.2 by the Phase 3 milestone 2
-smoke test (`sovereign-ai --selftest` on the guest) and is requested for
-**v3.2.0** too; Sovereign works around it.
+**v3.2.0**. PUI-14 was found on v3.1.2 by the Phase 3 milestone 2 smoke
+test (`sovereign-ai --selftest` on the guest) and was requested for
+**v3.2.0** too. v3.2.0 fixed all four (PUI-11 to PUI-14); the
+consumer-control half of PUI-12 (`KEY_ASSISTANT`) moved to its own
+follow-up issue, PUI-15 (Zero19-85/Popcorn#17).
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -40,10 +41,11 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
 | [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
 | [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Open (worked around)** | Zero19-85/Popcorn#12 |
-| [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Open (blocks Phase 3 M3)** | Zero19-85/Popcorn#13 |
-| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Open (Ctrl+Space works)** | Zero19-85/Popcorn#14 |
-| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Open (user-space stand-in)** | Zero19-85/Popcorn#15 |
-| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Open (worked around)** | Zero19-85/Popcorn#16 |
+| [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | Zero19-85/Popcorn#13 |
+| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | Zero19-85/Popcorn#14 |
+| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Popcorn#15 |
+| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Popcorn#16 |
+| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Open** | Zero19-85/Popcorn#17 |
 
 ---
 
@@ -503,7 +505,7 @@ sweep stays as a fallback; nothing has to change.
 ## PUI-11: `/dev/popcorn-net` carries only PCM1 UDP streams
 
 **Priority:** **P0** for Phase 3 milestone 3 (live networking); no
-workaround. **Status: open**, requested for v3.2.0 (Zero19-85/Popcorn#13).
+workaround. **Status: fixed in v3.2.0** (`03c970c`, Zero19-85/Popcorn#13).
 
 **Observed (v3.1.2, `d0576be`).** User programs have no general network path:
 - the personality has no `AF_INET`/`AF_INET6`/`AF_PACKET` sockets; the only
@@ -546,17 +548,36 @@ a name and opens a TCP connection (3 runs, zero leaks). Policy ioctls: an
 added rule blocks the next match, removing a built-in rule is refused,
 `EACCES` without `NetPolicy`.
 
-**Sovereign side.** Phase 3 milestone 2 builds `sovereign-netd` on a
+**Fixed in v3.2.0.** `OPEN` with `mode = 1` gives a raw lane (one per
+NIC): `OP_SEND` takes a whole Ethernet II frame (14..=1514 bytes, source
+MAC = the NIC's, ARP or unfragmented IPv4 TCP/UDP/ICMP, else `-EPERM`),
+judged by the blackhole before DMA; frames no PCM1 stream claims complete to
+the lane. `NIC_INFO` (MAC, link, MTU, speed, driver), `SET_IPV4` (the
+address and gateway MAC user space leased), and Ring-3 block rules
+(`POLICY_ADD`/`DEL`/`LIST`, up to 32) under a delegated `NetPolicy`
+capability; the five built-in rules stay. The kernel answers no ARP and
+computes no checksums. ABI: `docs/abi/popcorn-net.md`.
+
+**Sovereign side.** Phase 3 milestone 2 built `sovereign-netd` on a
 `FrameLink` trait, host-tested against an in-memory link, with its own DNS
 sinkhole and IP/port deny list on top of the Ring-0 built-ins. Milestone 3
-(live networking + a QEMU virtio-net smoke) waits for this and a pin bump.
+runs it on a raw lane: `sovereign-sdk::net` (written from the ABI document,
+not linked to GPL `popcorn-ring`) maps the lane's rings and buffers;
+smoltcp is built IPv4-only, so netd sends no IPv6 frame the kernel would
+refuse; netd mirrors its deny nets into the kernel as TCP block rules and
+reports `SET_IPV4` after its DHCP lease. `sovereign-init` runs netd as a
+service. The smoke test leases from QEMU user networking on
+`virtio-net-pci,iommu_platform=on`, resolves a name, runs a TCP echo and
+1 MiB of TLS 1.3 HTTPS, and checks that the kernel refused none of netd's
+frames.
 
 ---
 
 ## PUI-12: F13-F24 and the assistant key never reach evdev
 
-**Priority:** P2 (Ctrl+Space works today). **Status: open**, requested for
-v3.2.0 (Zero19-85/Popcorn#14).
+**Priority:** P2 (Ctrl+Space works). **Status: fixed in v3.2.0** for
+F13-F24 (`fe5e3dd`, Zero19-85/Popcorn#14); `KEY_ASSISTANT` moved to
+PUI-15 (Zero19-85/Popcorn#17).
 
 **Observed (v3.1.2, `d0576be`).**
 - `popcorn_usb::hid::linux_key` (`crates/popcorn-usb/src/hid.rs:38`) maps
@@ -581,16 +602,22 @@ LShift + `0x72` gives presses of 125, 42, 193 in order; `EVIOCGBIT` lists
 
 **Sovereign side.** Phase 3 milestone 1 binds Ctrl+Space, Super+Shift+F23
 and `KEY_ASSISTANT` to the Quick Box (`sovereign-compositor`
-`quickbox::Hotkey`); on v3.1.2 only Ctrl+Space can fire. The other two work
-as soon as this ships, with no Sovereign change.
+`quickbox::Hotkey`); on v3.1.2 only Ctrl+Space could fire. On v3.2.0
+Super+Shift+F23 reaches evdev too, with no Sovereign change (milestone 4
+adds it to the smoke test); `KEY_ASSISTANT` waits for PUI-15.
 
 ---
 
 ## PUI-13: No user-space bus intents, capability scopes or snapshots
 
 **Priority:** P1 (Sovereign stands in with user-space checks, not
-kernel-enforced). **Status: open**, requested for v3.2.0
-(Zero19-85/Popcorn#15).
+kernel-enforced). **Status: fixed in v3.2.0** (`5d7a77a`,
+Zero19-85/Popcorn#15): `/dev/popcorn-bus` (`docs/abi/popcorn-bus.md`; user
+intents live under `app.*`), `prctl(PR_POPCORN_CAPS)`, and the `'P'`
+directory-snapshot ioctls (dropping one needs `WRITE | EXECUTE`; rollback
+answers `EBUSY` while a `MAP_SHARED` file cache exists under the
+directory). There is no `net.status` intent: network status is
+`/dev/popcorn-net` `STATUS`/`NIC_INFO`.
 
 **Observed (v3.1.2, `d0576be`).**
 - popcorn-bus intents (`sys.status`, `agent.query`,
@@ -621,13 +648,14 @@ scope is restored (digest equal), the outside untouched; 3 runs, zero leaks.
 **Sovereign side.** Until this ships, `sovereign-ai`'s tiers are enforced in
 user space: a broker process, compositor-drawn Tier-2 approvals, a
 hash-chained audit log, Tier 3 as copy-backup/restore of the touched files.
-Afterwards Tier 1/2 helpers run under attenuated kernel capabilities, tools
-go over bus intents and Tier 3 uses real snapshots.
+Milestone 4 moves Tier 1/2 helpers under attenuated kernel capabilities,
+tools onto `app.ai.*` bus intents and Tier 3 onto real snapshots.
 
 ## PUI-14: No `chmod` family; file modes are not modelled
 
-**Priority:** P2 (worked around). **Status: open**, requested for v3.2.0
-(Zero19-85/Popcorn#16).
+**Priority:** P2 (worked around). **Status: fixed in v3.2.0** (`dbcc1b1`,
+Zero19-85/Popcorn#16): modes are stored per inode and the `chmod`/`chown`
+family is implemented, so `std::fs::copy` works.
 
 **Observed (v3.1.2, `d0576be`).** `chmod` (90), `fchmod` (91), `fchmodat`
 (268), `chown` (92), `fchown` (93), `lchown` (94) and `fchownat` (260) are
@@ -649,3 +677,25 @@ with the full change `stat` reports the mode set, and a file created
 
 **Sovereign side.** `sovereign-ai`'s Tier-3 snapshots copy contents with
 read/write and do not keep modes; nothing in Sovereign calls `fs::copy`.
+Milestone 4 replaces those copies with the kernel's directory snapshots
+(PUI-13).
+
+---
+
+## PUI-15: The assistant key (consumer-control page)
+
+**Priority:** P3 (Ctrl+Space and Super+Shift+F23 work). **Status: open**
+(Zero19-85/Popcorn#17), split from PUI-12.
+
+**Observed (v3.2.0, `fa8eaaa`).** Dedicated assistant keys report usage
+`0x1CB` on the consumer-control page (`0x0C`) through a report-protocol
+interface; Popcorn configures boot-protocol keyboards and mice only, so
+`KEY_ASSISTANT` (583) never reaches `/dev/input/event0`.
+
+**Proposed change.** Configure a keyboard's consumer-control interface and
+report at least `0x1CB` as `KEY_ASSISTANT`.
+
+**How to accept.** A simulated consumer-control interface reports 583.
+
+**Sovereign side.** The compositor already binds `KEY_ASSISTANT` to the
+Quick Box; it fires as soon as this ships.

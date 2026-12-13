@@ -70,6 +70,8 @@ pub struct Stack<L: FrameLink> {
     next_port: u16,
     epoch: std::time::Instant,
     log: Vec<String>,
+    /// What the link was last told (`configured`).
+    announced: Option<(Ipv4Addr, Option<[u8; 6]>)>,
 }
 
 impl<L: FrameLink> std::fmt::Debug for Stack<L> {
@@ -111,6 +113,7 @@ impl<L: FrameLink> Stack<L> {
             next_port: FIRST_PORT + port_seed,
             epoch,
             log: Vec::new(),
+            announced: None,
         }
     }
 
@@ -126,6 +129,11 @@ impl<L: FrameLink> Stack<L> {
     /// The link (tests inspect the simulated wire).
     pub fn link(&mut self) -> &mut L {
         &mut self.device.link
+    }
+
+    /// The link, to look at.
+    pub fn link_ref(&self) -> &L {
+        &self.device.link
     }
 
     /// The lease, if any.
@@ -148,7 +156,25 @@ impl<L: FrameLink> Stack<L> {
                 break;
             }
         }
+        self.device.link.flush();
+        self.announce();
         changed
+    }
+
+    /// Tell the link the leased address and, once ARP has shown it, the
+    /// gateway's MAC (Popcorn's `SET_IPV4`).
+    fn announce(&mut self) {
+        let Some(lease) = &self.lease else { return };
+        let want = (lease.address.address(), lease.gateway.and_then(|g| self.device.arp_mac(g)));
+        if self.announced == Some(want) {
+            return;
+        }
+        self.announced = Some(want);
+        let mac = want.1.map_or("not known yet".into(), |m| sovereign_sdk::net::mac_string(&m));
+        match self.device.link.configured(want.0, want.1) {
+            Ok(()) => self.log.push(format!("link configured: address {}, gateway MAC {mac}", want.0)),
+            Err(e) => self.log.push(format!("link configuration ({}) refused: {e}", want.0)),
+        }
     }
 
     /// How long until the stack needs a poll anyway.
@@ -167,7 +193,10 @@ impl<L: FrameLink> Stack<L> {
         };
         match event {
             None => {
-                self.log.push("DHCP lease lost".into());
+                // smoltcp also reports `Deconfigured` once at start.
+                if self.lease.is_some() {
+                    self.log.push("DHCP lease lost".into());
+                }
                 self.iface.update_ip_addrs(|a| a.clear());
                 self.iface.routes_mut().remove_default_ipv4_route();
                 self.sockets.get_mut::<dns::Socket>(self.dns).update_servers(&[]);
@@ -203,22 +232,24 @@ impl<L: FrameLink> Stack<L> {
 
     /// The link state and configuration.
     pub fn status(&self) -> Status {
-        match &self.lease {
-            Some(l) => Status {
-                state: LinkState::Up,
-                address: Some((l.address.address(), l.address.prefix_len())),
-                gateway: l.gateway,
-                dns: l.dns.clone(),
-                blocked: self.blocked,
-            },
-            None => Status {
-                state: LinkState::Configuring,
-                address: None,
-                gateway: None,
-                dns: vec![],
-                blocked: self.blocked,
-            },
+        let c = self.device.link.counters();
+        let mut s = Status {
+            state: LinkState::Configuring,
+            blocked: self.blocked,
+            link: self.device.link.describe(),
+            frames_in: c.frames_in,
+            frames_out: c.frames_out,
+            kernel_blocked: c.kernel_blocked,
+            send_failed: c.send_failed + self.device.dropped,
+            ..Status::no_link()
+        };
+        if let Some(l) = &self.lease {
+            s.state = LinkState::Up;
+            s.address = Some((l.address.address(), l.address.prefix_len()));
+            s.gateway = l.gateway;
+            s.dns = l.dns.clone();
         }
+        s
     }
 
     fn up(&self) -> Result<(), Refusal> {

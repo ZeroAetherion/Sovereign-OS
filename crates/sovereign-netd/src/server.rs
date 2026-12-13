@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{dns, tcp};
-use sovereign_net::proto::{ErrorKind, LinkState, Reply, Request, Status};
+use sovereign_net::proto::{ErrorKind, Reply, Request, Status};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::unix::{Listener, Stream};
 
@@ -35,6 +35,8 @@ const IN_LIMIT: usize = 64 << 10;
 const OUT_LIMIT: usize = 256 << 10;
 
 const LISTENER: u64 = 0;
+/// The NIC's lane (sessions count up from 1).
+const LINK: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy)]
 enum Then {
@@ -94,6 +96,7 @@ pub struct Server<L: FrameLink> {
     sessions: Vec<Session>,
     next_token: u64,
     log: Vec<String>,
+    offline_reason: String,
 }
 
 impl<L: FrameLink> std::fmt::Debug for Server<L> {
@@ -102,8 +105,8 @@ impl<L: FrameLink> std::fmt::Debug for Server<L> {
     }
 }
 
-fn offline() -> Refusal {
-    (ErrorKind::Offline, "no network link (Popcorn v3.1.2 has no raw-frame lane, PUI-11)".into())
+fn offline(why: &str) -> Refusal {
+    (ErrorKind::Offline, format!("no network link ({why})"))
 }
 
 impl<L: FrameLink> Server<L> {
@@ -113,7 +116,20 @@ impl<L: FrameLink> Server<L> {
         let listener = Listener::bind(name)?;
         let poller = Poller::new()?;
         poller.add(&listener, LISTENER)?;
-        Ok(Self { listener, poller, stack, sessions: Vec::new(), next_token: 1, log: Vec::new() })
+        Ok(Self {
+            listener,
+            poller,
+            stack,
+            sessions: Vec::new(),
+            next_token: 1,
+            log: Vec::new(),
+            offline_reason: "none configured".into(),
+        })
+    }
+
+    /// Why there is no stack (said in every `Offline` answer).
+    pub fn set_offline_reason(&mut self, why: &str) {
+        self.offline_reason = why.into();
     }
 
     /// The stack.
@@ -138,7 +154,7 @@ impl<L: FrameLink> Server<L> {
     fn status(&self) -> Status {
         match &self.stack {
             Some(s) => s.status(),
-            None => Status { state: LinkState::NoLink, address: None, gateway: None, dns: vec![], blocked: 0 },
+            None => Status::no_link(),
         }
     }
 
@@ -209,7 +225,7 @@ impl<L: FrameLink> Server<L> {
     }
 
     fn start_connect(&mut self, s: &mut Session, addr: Ipv4Addr, port: u16) {
-        let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+        let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
         match stack.connect(addr, port) {
             Ok(h) => {
                 s.phase = Phase::Connecting { h, addr, port };
@@ -223,7 +239,7 @@ impl<L: FrameLink> Server<L> {
         match s.phase {
             Phase::Request => self.request(s),
             Phase::Resolving { q, then } => {
-                let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+                let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
                 match stack.lookup_result(q) {
                     None if s.since.elapsed() > RESOLVE_TIMEOUT => {
                         stack.cancel_lookup(q);
@@ -241,13 +257,12 @@ impl<L: FrameLink> Server<L> {
                 }
             }
             Phase::Connecting { h, addr, port } => {
-                let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+                let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
                 let state = stack.tcp(h).state();
                 if state == tcp::State::Established {
                     s.reply(&Reply::Connected { addr, port });
                     s.phase = Phase::Streaming { h, fin_sent: false, shut: false };
                     s.active = Instant::now();
-                    self.log.push(format!("connected to {addr}:{port}"));
                     self.stream(s);
                 } else if state == tcp::State::Closed {
                     stack.release(h);
@@ -287,7 +302,7 @@ impl<L: FrameLink> Server<L> {
                 s.phase = Phase::Closing;
             }
             Request::Resolve { name } => {
-                let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+                let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
                 match stack.resolve(&name) {
                     Ok(Lookup::Done(addrs)) => {
                         s.reply(&Reply::Resolved { addrs });
@@ -301,7 +316,7 @@ impl<L: FrameLink> Server<L> {
                 }
             }
             Request::Connect { host, port } => {
-                let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+                let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
                 if port == 0 {
                     return s.fail((ErrorKind::BadRequest, "port 0".into()));
                 }
@@ -319,7 +334,7 @@ impl<L: FrameLink> Server<L> {
 
     fn stream(&mut self, s: &mut Session) {
         let Phase::Streaming { h, mut fin_sent, mut shut } = s.phase else { return };
-        let Some(stack) = self.stack.as_mut() else { return s.fail(offline()) };
+        let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
         let t = stack.tcp(h);
         let mut moved = false;
         if !s.inbuf.is_empty() && t.can_send() {
@@ -428,5 +443,15 @@ fn write_client(s: &mut Session) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => s.dead = true,
         }
+    }
+}
+
+impl Server<crate::popcorn::PopcornLink> {
+    /// Also wake up when the NIC's lane has completions.
+    pub fn watch_lane(&self) -> io::Result<()> {
+        if let Some(s) = &self.stack {
+            self.poller.add(s.link_ref().lane(), LINK)?;
+        }
+        Ok(())
     }
 }

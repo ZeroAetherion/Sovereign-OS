@@ -13,12 +13,19 @@
 //! * no NVMe, or with `--foreign-nvme` one drive that holds no PopcornFS
 //!   (a stand-in for the desktop's Windows disk): Popcorn must leave it
 //!   untouched, and `--smoke` checks it is byte-identical afterwards;
+//! * a `virtio-net-pci` NIC (behind the IOMMU) on QEMU's user-mode network:
+//!   DHCP lease 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3, and two
+//!   test services forwarded to the host: an echo (`cat`) at
+//!   [`ECHO_ADDR`]:7 and `cargo xtask tls-serve` (TLS 1.3 with the
+//!   TEST-ONLY certificate) at [`tls_serve::ADDR`]:443;
 //! * serial = the kernel console (and user-space stdout/stderr).
 //!
 //! `--smoke` boots to the desktop and drives it with the USB mouse and
 //! keyboard over QMP, checking screenshots against reference frames
 //! (`desktop`); switches to the console shell and drives it, including
-//! `drmtest` and the `sovereign-netd` and `sovereign-ai` selftests;
+//! `drmtest`, the `sovereign-netd` and `sovereign-ai` selftests and live
+//! networking (`nettest`: lease, DNS, sinkhole, TCP echo, TLS 1.3 HTTPS,
+//! deny list, the kernel's policy);
 //! returns to the desktop and powers off from its menu.
 
 mod desktop;
@@ -34,7 +41,24 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, image, kernel, out_dir};
+use crate::{Artifacts, Opts, Result, image, kernel, out_dir, tls_serve};
+
+/// The guest address QEMU forwards to an echo server (`cat`) on port 7.
+pub const ECHO_ADDR: &str = "10.0.2.100";
+/// The NIC's MAC address.
+const MAC: &str = "52:54:00:12:34:56";
+
+/// The user-mode network with the test services.
+fn netdev() -> Result<String> {
+    let exe = std::env::current_exe().map_err(|e| format!("xtask's own path: {e}"))?;
+    let exe = exe.to_str().filter(|p| !p.contains([',', ' '])).ok_or_else(|| {
+        format!("xtask's path {} cannot go into a QEMU option (comma, space or not UTF-8)", exe.display())
+    })?;
+    Ok(format!(
+        "user,id=net0,guestfwd=tcp:{ECHO_ADDR}:7-cmd:cat,guestfwd=tcp:{}:443-cmd:{exe} tls-serve",
+        tls_serve::ADDR
+    ))
+}
 
 /// What the kernel prints on entry (version-free since v3.1.1).
 pub const BANNER: &str = "Popcorn Framekernel: Ring 0 Online";
@@ -158,6 +182,10 @@ fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
         .args(["-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"])
         .args(["-device", "usb-kbd,bus=xhci.0"])
         .args(["-device", "usb-mouse,bus=xhci.0"]);
+    c.arg("-netdev")
+        .arg(netdev()?)
+        .arg("-device")
+        .arg(format!("virtio-net-pci,netdev=net0,mac={MAC},iommu_platform=on,disable-legacy=on"));
     if let Some((disk, _)) = &files.foreign {
         // Writable on purpose: the test is that nothing writes it.
         c.arg("-drive")
@@ -435,6 +463,10 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         RAM_ROOT_READ_ONLY,
         "/sbin/init started as pid",
         "sovereign-init: Sovereign OS",
+        "sovereign-init: started service sovereign-netd (pid ",
+        "sovereign-netd: using NIC ",
+        "sovereign-netd: DHCP lease 10.0.2.15/24",
+        "sovereign-netd: link configured: address 10.0.2.15",
     ] {
         if !text.contains(want) {
             problems.push(format!("log lacks {want:?}"));
@@ -502,6 +534,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-terminal"),
             line("sovereign-monitor"),
             line("sovereign-netd"),
+            line("nettest"),
             line("sovereign-ai"),
             line("wiretest"),
         ],
@@ -520,9 +553,10 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // memfd seals and descriptor passing, as the compositor uses them.
     s.step("wiretest", &[line("wiretest: all 5 checks passed")])?;
     // Networking on a simulated LAN inside netd (DHCP, DNS, sinkhole, TCP,
-    // TLS 1.3 against the test CA): the real kernel has no raw-frame lane
-    // yet (PUI-11). Threads, getrandom and the RTC clock are the kernel's.
+    // TLS 1.3 against the test CA). Threads, getrandom and the RTC clock
+    // are the kernel's.
     s.step("sovereign-netd --selftest", &[text("sovereign-netd: selftest ok: lease 10.0.2.15/24")])?;
+    net_steps(s)?;
     // The assistant end to end against a scripted provider: tiers,
     // approvals, snapshot and rollback, the audit chain, key redaction,
     // inspecting this machine's /proc.
@@ -554,6 +588,54 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // through init: sync, then ACPI S5.
     desktop::second_session(s)?;
     Ok(())
+}
+
+/// Live networking: `sovereign-netd` (an init service) on a raw lane of
+/// `/dev/popcorn-net` over the virtio NIC and QEMU's user-mode network.
+fn net_steps(s: &mut Smoke) -> Result {
+    s.step("nettest status --wait 30", &[line("nettest: lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3")])?;
+    // A real DNS answer from QEMU's resolver at 10.0.2.3.
+    s.step("nettest resolve localhost", &[line("nettest: resolved localhost: 127.0.0.1")])?;
+    // The sinkhole answers before anything leaves the machine.
+    s.step("nettest resolve telemetry.example.com", &[text("nettest: resolve telemetry.example.com: Blocked (")])?;
+    s.step(&format!("nettest echo {ECHO_ADDR} 7 100000"), &[text("nettest: echo 100000 bytes intact")])?;
+    // TLS 1.3 in the guest's process, verified against the TEST-ONLY CA, to
+    // `cargo xtask tls-serve` on the host: 1 MiB compared by checksum.
+    let n = 1 << 20;
+    let sum = tls_serve::fnv1a(&tls_serve::bytes_body(n));
+    s.step(
+        &format!("nettest https {} 443 {} /bytes/{n}", tls_serve::ADDR, sovereign_net::testing::HOST),
+        &[text(&format!("TLS 1.3 verified, 200, {n} bytes, fnv1a {sum:016x}"))],
+    )?;
+    // netd's deny list (a telemetry port) and the kernel's copy of it.
+    s.step(
+        &format!("nettest connect {ECHO_ADDR} 4317"),
+        &[text(&format!("nettest: connect {ECHO_ADDR}:4317: Blocked ("))],
+    )?;
+    let from = s.log.len();
+    s.step("nettest policy", &[text("nettest: kernel: ")])?;
+    let out = s.log.since(from);
+    let (total, builtin) = policy_counts(&out).ok_or("nettest policy: no `kernel policy:` line")?;
+    if builtin < 5 || total < builtin + 5 {
+        return Err(format!("kernel policy: {total} rules, {builtin} built-in; expected 5+ built-in and netd's 5"));
+    }
+    // Nothing netd sent was refused by the kernel (no IPv6, no malformed
+    // frame) or lost.
+    let from = s.log.len();
+    s.step("nettest status", &[text("nettest: frames in ")])?;
+    let out = s.log.since(from);
+    if !out.contains("kernel-blocked 0, failed 0,") {
+        return Err(format!("netd's sends were refused or lost: {}", out.trim()));
+    }
+    Ok(())
+}
+
+/// `(rules, built-in)` from `nettest: kernel policy: N rules, B built-in`.
+fn policy_counts(out: &str) -> Option<(usize, usize)> {
+    let l = out.lines().find_map(|l| l.split_once("nettest: kernel policy: ").map(|(_, r)| r))?;
+    let (total, rest) = l.split_once(" rules, ")?;
+    let builtin = rest.split_whitespace().next()?;
+    Some((total.parse().ok()?, builtin.parse().ok()?))
 }
 
 /// Nothing of the desktop may outlive it: not the shell, not a terminal or
@@ -675,6 +757,8 @@ mod tests {
         assert!(leftovers(&format!("{ok}   41    30 R sh\r\n")).is_err(), "an orphaned `sh -c`");
         assert!(leftovers(&format!("{ok}   42     1 R sovereign-sh\r\n")).is_err(), "a terminal's shell");
         assert!(leftovers(&format!("{ok}   43    20 R sovereign-monitor\r\n")).is_err());
+        let netd = "    1     0 R init\r\n    9     1 S sovereign-netd\r\n   40     1 R sovereign-sh\r\n";
+        assert!(leftovers(netd).is_ok(), "the network service stays");
     }
 
     #[test]
@@ -684,6 +768,13 @@ mod tests {
         let whole = "boot\r\nsovereign-compositor: ready 1280x800, pointer at 640,400\r\n";
         assert!(has_ended(whole, "sovereign-compositor: ready "));
         assert!(has_ended(whole, "boot"));
+    }
+
+    #[test]
+    fn kernel_policy_line() {
+        let out = "nettest policy\r\nnettest: kernel policy: 10 rules, 5 built-in\r\n";
+        assert_eq!(policy_counts(out), Some((10, 5)));
+        assert_eq!(policy_counts("nettest: kernel: 1 NICs"), None);
     }
 
     #[test]

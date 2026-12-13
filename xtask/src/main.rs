@@ -17,6 +17,7 @@ mod qmp;
 mod rootfs;
 mod screen;
 mod secrets;
+mod tls_serve;
 mod user;
 
 use std::path::{Path, PathBuf};
@@ -132,6 +133,8 @@ fn main() -> ExitCode {
         "fetch-limine" => limine::fetch().map(|_| ()),
         "fonts" => fonts::generate(),
         "ci" => ci(&opts),
+        // Internal: QEMU runs it per guest connection (`guestfwd`).
+        "tls-serve" => tls_serve::run(),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())

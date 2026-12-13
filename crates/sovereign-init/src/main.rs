@@ -1,9 +1,10 @@
 //! `sovereign-init`: PID 1 of Sovereign OS on the Popcorn kernel.
 //!
 //! 1. Banner and root-volume checks (the kernel already mounted PopcornFS).
-//! 2. Run one session on the console: the desktop (`sovereign-compositor`)
+//! 2. Start the services (`sovereign-netd`) and keep them running.
+//! 3. Run one session on the console: the desktop (`sovereign-compositor`)
 //!    when `/dev/dri/card0` exists, else the console shell.
-//! 3. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
+//! 4. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
 //!    sync and power off / restart, 202/203 switch session, anything else
 //!    restarts it with back-off. A desktop that keeps failing gives way to
 //!    the console.
@@ -15,12 +16,13 @@
 use std::fs;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sovereign_init::{
-    Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, SERVICE_ENV, Session, Supervisor, Why, first_session,
+    Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Program, SERVICE_ENV, SERVICES, Service, Session, Supervisor, Why,
+    first_session,
 };
 use sovereign_sdk::power::{self, PowerAction};
 use sovereign_sdk::{drm, process, sysinfo};
@@ -46,6 +48,9 @@ fn main() -> ExitCode {
     );
     let mut runs = [0u32; 2];
     let mut hinted = false;
+    let mut services: Vec<Service> =
+        SERVICES.iter().filter(|p| is_file(p.path)).map(|p| Service::new(p, Instant::now())).collect();
+    start_due(&mut services);
 
     loop {
         let session = sup.session();
@@ -60,7 +65,7 @@ fn main() -> ExitCode {
             }
             continue;
         };
-        let exit = wait_for(pid);
+        let exit = wait_for(pid, &mut services);
         let lived = started.elapsed();
         let name = session.program().name;
         match sup.decide(exit, lived) {
@@ -123,19 +128,16 @@ fn check_root() {
     }
 }
 
-/// Start `session`'s program; its pid and start time.
-fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
-    let p = session.program();
+/// Start program `p` (a service reads nothing from the console); its pid.
+fn spawn(p: &Program, service: bool) -> Option<u32> {
     let mut cmd = Command::new(p.path);
     cmd.arg0(p.argv0).env_clear().envs(SERVICE_ENV.iter().copied()).current_dir("/");
+    if service {
+        cmd.stdin(Stdio::null());
+    }
     match cmd.spawn() {
-        Ok(child) => {
-            let pid = child.id();
-            // The child is reaped through `reap_any`, never through `Child`.
-            drop(child);
-            log!("started {} (pid {pid}, run {run}): {}", p.name, session.name());
-            Some((pid, Instant::now()))
-        }
+        // The child is reaped through `reap_any`, never through `Child`.
+        Ok(child) => Some(child.id()),
         Err(e) => {
             log!("cannot start {} ({}): {e}", p.name, p.path);
             None
@@ -143,13 +145,60 @@ fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
     }
 }
 
-/// Reap children until `pid` ends.
-fn wait_for(pid: u32) -> process::Exit {
+/// Start `session`'s program; its pid and start time.
+fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
+    let p = session.program();
+    let pid = spawn(p, false)?;
+    log!("started {} (pid {pid}, run {run}): {}", p.name, session.name());
+    Some((pid, Instant::now()))
+}
+
+/// Start every service that is due.
+fn start_due(services: &mut [Service]) {
+    let now = Instant::now();
+    for s in services.iter_mut().filter(|s| s.is_due(now)) {
+        let p = s.program();
+        match spawn(p, true) {
+            Some(pid) => {
+                s.started(pid, now);
+                log!("started service {} (pid {pid})", p.name);
+            }
+            None => {
+                let delay = s.ended(now);
+                log!("service {} not started; retrying{}", p.name, delay_note(delay));
+            }
+        }
+    }
+}
+
+/// Reap children until `pid` (the session) ends, restarting services that
+/// end meanwhile.
+fn wait_for(pid: u32, services: &mut [Service]) -> process::Exit {
     loop {
-        match process::reap_any() {
+        start_due(services);
+        // Block only while no service waits for its restart time.
+        let reaped = if services.iter().any(|s| s.due().is_some()) {
+            match process::try_reap_any() {
+                Ok(process::Reap::Ended(p, exit)) => Ok(Some((p, exit))),
+                Ok(process::Reap::Running) => {
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Ok(process::Reap::NoChildren) => Ok(None),
+                Err(e) => Err(e),
+            }
+        } else {
+            process::reap_any()
+        };
+        match reaped {
             Ok(Some((p, exit))) if p == pid => return exit,
-            // Not the session (cannot happen on Popcorn: orphans are kernel-reaped).
-            Ok(Some(_)) => {}
+            Ok(Some((p, exit))) => {
+                if let Some(s) = services.iter_mut().find(|s| s.pid() == Some(p)) {
+                    let delay = s.ended(Instant::now());
+                    log!("service {} (pid {p}) ended: {exit}; restarting{}", s.program().name, delay_note(delay));
+                }
+                // Anything else cannot happen on Popcorn: orphans are kernel-reaped.
+            }
             Ok(None) => {
                 log!("pid {pid} vanished without an exit status");
                 return process::Exit::Code(-1);

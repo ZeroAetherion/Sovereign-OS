@@ -11,7 +11,9 @@
 //! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
 //! * `/bin/sovereign-terminal`, `/bin/sovereign-monitor`  the Terminal and
 //!   Monitor apps (clients the desktop shell starts)
-//! * `/bin/sovereign-netd`  the network daemon (offline until PUI-11)
+//! * `/bin/sovereign-netd`  the network daemon (a service init runs; a raw
+//!   lane of `/dev/popcorn-net`, offline without a NIC)
+//! * `/bin/nettest`        drives netd on the running system (smoke test)
 //! * `/bin/sovereign-ai`    the assistant daemon behind the Quick Box
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
@@ -118,6 +120,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/sovereign-terminal".into(), read(&bins.terminal)?),
         ("/bin/sovereign-monitor".into(), read(&bins.monitor)?),
         ("/bin/sovereign-netd".into(), read(&bins.netd)?),
+        ("/bin/nettest".into(), read(&bins.nettest)?),
         ("/bin/sovereign-ai".into(), read(&bins.ai)?),
     ];
     files.extend(static_files()?);

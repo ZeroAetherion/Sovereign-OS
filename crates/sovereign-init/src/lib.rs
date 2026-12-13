@@ -15,10 +15,14 @@
 //! session asks for what comes next with its
 //! exit code ([`sovereign_sdk::session`]): 200 power off, 201 restart,
 //! 202 console, 203 desktop; anything else restarts it with back-off.
+//!
+//! Beside the session, init keeps *services* running (`sovereign-netd`):
+//! started before the first session, restarted with back-off when they end,
+//! never switched or stopped by a session.
 
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::process::Exit;
@@ -40,6 +44,12 @@ pub const COMPOSITOR: Program =
     Program { name: "sovereign-compositor", path: "/bin/sovereign-compositor", argv0: "sovereign-compositor" };
 /// The console shell.
 pub const SHELL: Program = Program { name: "sovereign-sh", path: "/bin/sovereign-sh", argv0: "sh" };
+
+/// The network daemon (a service).
+pub const NETD: Program = Program { name: "sovereign-netd", path: "/bin/sovereign-netd", argv0: "sovereign-netd" };
+
+/// Services init keeps running beside the session.
+pub const SERVICES: &[Program] = &[NETD];
 
 /// What runs on the console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +86,62 @@ pub const fn first_session(display: bool, compositor: bool) -> Session {
 }
 
 /// Every program init may start (checked at boot).
-pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL];
+pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL, NETD];
+
+/// One service: its process, if running, and when to start it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Service {
+    program: &'static Program,
+    pid: Option<u32>,
+    started: Option<Instant>,
+    due: Option<Instant>,
+    backoff: Backoff,
+}
+
+impl Service {
+    /// `program`, due to start at `now`.
+    pub const fn new(program: &'static Program, now: Instant) -> Self {
+        Self { program, pid: None, started: None, due: Some(now), backoff: Backoff { quick_exits: 0 } }
+    }
+
+    /// The program.
+    pub const fn program(&self) -> &'static Program {
+        self.program
+    }
+
+    /// Its process, while it runs.
+    pub const fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// When it is to be started again (`None` while it runs).
+    pub const fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    /// Whether it is to be started at `now`.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.due.is_some_and(|d| d <= now)
+    }
+
+    /// It was started as `pid` at `now`.
+    pub fn started(&mut self, pid: u32, now: Instant) {
+        self.pid = Some(pid);
+        self.started = Some(now);
+        self.due = None;
+    }
+
+    /// It ended (or could not start) at `now`: the restart delay, by the
+    /// session back-off rules.
+    pub fn ended(&mut self, now: Instant) -> Duration {
+        let lived = self.started.map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+        let delay = self.backoff.on_exit(lived);
+        self.pid = None;
+        self.started = None;
+        self.due = Some(now + delay);
+        delay
+    }
+}
 
 /// Environment every session starts with.
 pub const SERVICE_ENV: &[(&str, &str)] =
@@ -267,6 +332,25 @@ mod tests {
         assert_eq!(s.quick_exits(), 0, "fresh back-off for the console");
         // `desktop` from the shell tries again.
         assert_eq!(s.decide(Exit::Code(203), LONG), Decision::Switch(Session::Desktop, Why::Requested));
+    }
+
+    #[test]
+    fn services_restart_with_back_off() {
+        let t0 = Instant::now();
+        let mut s = Service::new(&NETD, t0);
+        assert!(s.is_due(t0));
+        s.started(42, t0);
+        assert_eq!(s.pid(), Some(42));
+        assert!(!s.is_due(t0 + LONG));
+        assert_eq!(s.ended(t0 + QUICK), MIN_BACKOFF);
+        assert_eq!(s.pid(), None);
+        assert!(!s.is_due(t0 + QUICK));
+        assert!(s.is_due(t0 + QUICK + MIN_BACKOFF));
+        // Failing to start counts as a quick exit.
+        assert_eq!(s.ended(t0 + LONG), MIN_BACKOFF * 2);
+        s.started(43, t0 + LONG);
+        assert_eq!(s.ended(t0 + LONG * 2), Duration::ZERO, "a healthy run restarts at once");
+        assert!(SERVICES.iter().all(|p| PROGRAMS.contains(p)));
     }
 
     #[test]

@@ -45,6 +45,7 @@
 pub mod console;
 pub mod drm;
 pub mod evdev;
+pub mod net;
 pub mod poll;
 pub mod power;
 pub mod process;

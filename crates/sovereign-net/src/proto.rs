@@ -55,7 +55,7 @@ pub enum Request {
 /// Why netd refused or failed a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// No network link (on Popcorn v3.1.2: no raw-frame lane, PUI-11) or
+    /// No network link (no NIC, no Net capability, or no raw lane) or
     /// no DHCP lease yet.
     Offline,
     /// The telemetry sinkhole or the deny list refused it.
@@ -137,6 +137,35 @@ pub struct Status {
     pub dns: Vec<Ipv4Addr>,
     /// How many names the sinkhole refused since start.
     pub blocked: u32,
+    /// The NIC, in a line (`virtio-net 52:54:00:12:34:56, link up, mtu
+    /// 1500`); empty without one.
+    pub link: String,
+    /// Frames received and sent through the NIC.
+    pub frames_in: u64,
+    /// Frames the kernel sent.
+    pub frames_out: u64,
+    /// Sends the kernel's blackhole dropped or refused (`EPERM`).
+    pub kernel_blocked: u64,
+    /// Other lost sends (device queue full, malformed).
+    pub send_failed: u64,
+}
+
+impl Status {
+    /// No link at all.
+    pub fn no_link() -> Self {
+        Self {
+            state: LinkState::NoLink,
+            address: None,
+            gateway: None,
+            dns: vec![],
+            blocked: 0,
+            link: String::new(),
+            frames_in: 0,
+            frames_out: 0,
+            kernel_blocked: 0,
+            send_failed: 0,
+        }
+    }
 }
 
 /// What netd answers.
@@ -216,6 +245,12 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Result<u32, DecodeError> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
     }
 
     fn ip(&mut self) -> Result<Ipv4Addr, DecodeError> {
@@ -338,6 +373,11 @@ impl Reply {
                     p.extend_from_slice(&a.octets());
                 }
                 p.extend_from_slice(&s.blocked.to_le_bytes());
+                let link: String = s.link.chars().take(120).collect();
+                put_str(&mut p, &link);
+                for c in [s.frames_in, s.frames_out, s.kernel_blocked, s.send_failed] {
+                    p.extend_from_slice(&c.to_le_bytes());
+                }
                 frame(op::STATUS_IS, &p)
             }
             Self::Error { kind, message } => {
@@ -378,12 +418,18 @@ impl Reply {
                 }
                 let dns = (0..n).map(|_| r.ip()).collect::<Result<_, _>>()?;
                 let blocked = r.u32()?;
+                let link = r.str()?;
                 Self::Status(Status {
                     state,
                     address: (state == LinkState::Up).then_some((ip, prefix)),
                     gateway: (!gateway.is_unspecified()).then_some(gateway),
                     dns,
                     blocked,
+                    link,
+                    frames_in: r.u64()?,
+                    frames_out: r.u64()?,
+                    kernel_blocked: r.u64()?,
+                    send_failed: r.u64()?,
                 })
             }
             op::ERROR => {
@@ -421,12 +467,17 @@ mod tests {
             gateway: Some(Ipv4Addr::new(10, 0, 2, 2)),
             dns: vec![Ipv4Addr::new(10, 0, 2, 3)],
             blocked: 7,
+            link: "virtio-net 52:54:00:12:34:56, link up, mtu 1500".into(),
+            frames_in: 1,
+            frames_out: u64::MAX,
+            kernel_blocked: 3,
+            send_failed: 4,
         };
         for reply in [
             Reply::Resolved { addrs: vec![Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)] },
             Reply::Connected { addr: Ipv4Addr::new(10, 0, 2, 10), port: 443 },
             Reply::Status(status),
-            Reply::Status(Status { state: LinkState::NoLink, address: None, gateway: None, dns: vec![], blocked: 0 }),
+            Reply::Status(Status::no_link()),
             Reply::Error { kind: ErrorKind::Blocked, message: "telemetry sinkhole".into() },
         ] {
             let bytes = reply.encode();

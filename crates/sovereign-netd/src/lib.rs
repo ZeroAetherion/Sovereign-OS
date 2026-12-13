@@ -1,8 +1,8 @@
 //! `sovereign-netd`: the user-space TCP/IP stack of Sovereign OS.
 //!
 //! * [`link::FrameLink`]: whole Ethernet frames in and out of a NIC (on
-//!   Popcorn: a raw-frame lane of `/dev/popcorn-net`, requested as PUI-11;
-//!   v3.1.2 has none, so netd serves its socket offline);
+//!   Popcorn v3.2.0+: a raw lane of `/dev/popcorn-net`, [`popcorn`];
+//!   without one netd serves its socket offline);
 //! * [`stack::Stack`]: smoltcp over the link, DHCPv4, DNS through the
 //!   leased servers, TCP;
 //! * [`policy::Policy`]: the telemetry sinkhole and the deny list, checked
@@ -18,6 +18,7 @@
 pub mod link;
 pub mod mock;
 pub mod policy;
+pub mod popcorn;
 pub mod server;
 pub mod stack;
 

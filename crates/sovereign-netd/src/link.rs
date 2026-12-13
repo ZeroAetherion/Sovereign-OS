@@ -1,12 +1,13 @@
 //! The network link: whole Ethernet II frames in and out.
 //!
-//! [`FrameLink`] is all netd needs from a NIC. On Popcorn it will be a
-//! raw-frame lane of `/dev/popcorn-net` (requested as PUI-11; v3.1.2 has
-//! none, so netd runs with no link). Tests and `--selftest` use
+//! [`FrameLink`] is all netd needs from a NIC. On Popcorn (v3.2.0+) it is
+//! a raw lane of `/dev/popcorn-net` ([`crate::popcorn::PopcornLink`]);
+//! without one netd serves offline ([`NoLink`]). Tests and `--selftest` use
 //! [`crate::mock::SimLink`], a simulated wire.
 
 use std::collections::VecDeque;
 use std::io;
+use std::net::Ipv4Addr;
 
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
@@ -23,9 +24,59 @@ pub trait FrameLink {
     fn send(&mut self, frame: &[u8]) -> io::Result<()>;
     /// The next received frame, if any (never blocks).
     fn recv(&mut self) -> Option<Vec<u8>>;
+    /// Whether a frame can be sent now (a full transmit queue holds the
+    /// stack's frames back instead of losing them).
+    fn can_send(&mut self) -> bool {
+        true
+    }
+    /// Hand everything queued since the last call to the NIC.
+    fn flush(&mut self) {}
+    /// The stack now uses `addr` (its lease), with the gateway at
+    /// `gateway_mac` if known.
+    fn configured(&mut self, addr: Ipv4Addr, gateway_mac: Option<[u8; 6]>) -> io::Result<()> {
+        let _ = (addr, gateway_mac);
+        Ok(())
+    }
+    /// The NIC in one line (empty if there is nothing to say).
+    fn describe(&self) -> String {
+        String::new()
+    }
+    /// What went over the link.
+    fn counters(&self) -> Counters {
+        Counters::default()
+    }
 }
 
-/// No NIC at all (Popcorn v3.1.2): netd answers every request `Offline`.
+/// What went over a link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Frames received.
+    pub frames_in: u64,
+    /// Frames sent.
+    pub frames_out: u64,
+    /// Sends the kernel's blackhole dropped or refused.
+    pub kernel_blocked: u64,
+    /// Other lost sends.
+    pub send_failed: u64,
+}
+
+/// Remembered ARP senders (for the gateway's MAC).
+const ARP_TABLE: usize = 16;
+
+/// The sender of an ARP packet in an Ethernet frame.
+pub fn arp_sender(frame: &[u8]) -> Option<(Ipv4Addr, [u8; 6])> {
+    // Ethernet (14) + ARP: htype 1, ptype 0x0800, hlen 6, plen 4; sender
+    // MAC at 22..28, sender IP at 28..32.
+    if frame.len() < 42 || frame[12..14] != [0x08, 0x06] || frame[14..20] != [0, 1, 8, 0, 6, 4] {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&frame[22..28]);
+    Some((Ipv4Addr::new(frame[28], frame[29], frame[30], frame[31]), mac))
+}
+
+/// No NIC (no `/dev/popcorn-net`, no Net capability, no NIC, or its raw
+/// lane taken): netd answers every request `Offline`.
 #[derive(Debug, Default)]
 pub struct NoLink;
 
@@ -52,12 +103,30 @@ pub struct LinkDevice<L> {
     /// Frames smoltcp wanted to send that the link refused.
     pub dropped: u64,
     pending: VecDeque<Vec<u8>>,
+    arp: VecDeque<(Ipv4Addr, [u8; 6])>,
 }
 
 impl<L: FrameLink> LinkDevice<L> {
     /// Wrap `link`.
     pub fn new(link: L) -> Self {
-        Self { link, dropped: 0, pending: VecDeque::new() }
+        Self { link, dropped: 0, pending: VecDeque::new(), arp: VecDeque::new() }
+    }
+
+    /// The MAC an ARP packet last gave for `ip`.
+    pub fn arp_mac(&self, ip: Ipv4Addr) -> Option<[u8; 6]> {
+        self.arp.iter().rev().find(|(a, _)| *a == ip).map(|(_, m)| *m)
+    }
+
+    fn note(&mut self, frame: &[u8]) {
+        if let Some((ip, mac)) = arp_sender(frame)
+            && !ip.is_unspecified()
+        {
+            self.arp.retain(|(a, _)| *a != ip);
+            if self.arp.len() == ARP_TABLE {
+                self.arp.pop_front();
+            }
+            self.arp.push_back((ip, mac));
+        }
     }
 
     /// Whether a received frame is waiting.
@@ -111,10 +180,14 @@ impl<L: FrameLink> Device for LinkDevice<L> {
 
     fn receive(&mut self, _: Instant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         let frame = self.pending.pop_front().or_else(|| self.link.recv())?;
+        self.note(&frame);
         Some((Rx(frame), Tx { link: &mut self.link, dropped: &mut self.dropped }))
     }
 
     fn transmit(&mut self, _: Instant) -> Option<Self::TxToken<'_>> {
+        if !self.link.can_send() {
+            return None;
+        }
         Some(Tx { link: &mut self.link, dropped: &mut self.dropped })
     }
 
@@ -123,5 +196,26 @@ impl<L: FrameLink> Device for LinkDevice<L> {
         caps.medium = Medium::Ethernet;
         caps.max_transmission_unit = MAX_FRAME;
         caps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arp_senders() {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&[0x52, 0x55, 10, 0, 2, 2, 0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, 2]);
+        f.extend_from_slice(&[0x52, 0x55, 10, 0, 2, 2, 10, 0, 2, 2]);
+        f.extend_from_slice(&[0; 10]);
+        assert_eq!(arp_sender(&f), Some((Ipv4Addr::new(10, 0, 2, 2), [0x52, 0x55, 10, 0, 2, 2])));
+        f[13] = 0x00; // IPv4, not ARP
+        assert_eq!(arp_sender(&f), None);
+        let mut d = LinkDevice::new(NoLink);
+        f[13] = 0x06;
+        d.note(&f);
+        assert_eq!(d.arp_mac(Ipv4Addr::new(10, 0, 2, 2)), Some([0x52, 0x55, 10, 0, 2, 2]));
+        assert_eq!(d.arp_mac(Ipv4Addr::new(10, 0, 2, 3)), None);
     }
 }

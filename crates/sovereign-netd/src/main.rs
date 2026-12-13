@@ -5,13 +5,28 @@
 
 #![forbid(unsafe_code)]
 
+use std::io::{self, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use sovereign_netd::link::NoLink;
+use sovereign_netd::link::{FrameLink, NoLink};
+use sovereign_netd::policy::Policy;
+use sovereign_netd::popcorn::{self, PopcornLink};
 use sovereign_netd::server::Server;
+use sovereign_netd::stack::Stack;
+use sovereign_sdk::net::{NetDevice, NicInfo};
 
 const NAME: &str = "sovereign-netd";
+
+/// One console line in one `write`, so it never splits another process's
+/// line (netd shares the console with the session).
+macro_rules! say {
+    ($($arg:tt)*) => { say(&format!($($arg)*)) };
+}
+
+fn say(line: &str) {
+    let _ = io::stderr().write_all(format!("{NAME}: {line}\n").as_bytes());
+}
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -27,34 +42,81 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{NAME}: selftest FAILED: {e}");
+                    say!("selftest FAILED: {e}");
                     ExitCode::FAILURE
                 }
             }
         }
         Some(other) => {
-            eprintln!("{NAME}: unknown argument {other:?} (try --help)");
+            say!("unknown argument {other:?} (try --help)");
             ExitCode::from(2)
         }
         None => match serve() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{NAME}: {e}");
+                say!("{e}");
                 ExitCode::FAILURE
             }
         },
     }
 }
 
-fn serve() -> std::io::Result<()> {
-    // Popcorn v3.1.2 has no raw-frame lane for a user-space stack (PUI-11):
-    // serve the socket and answer every request `Offline` until it does.
-    eprintln!("{NAME}: no network link (Popcorn v3.1.2 has no raw-frame lane, PUI-11); serving offline");
-    let mut server = Server::<NoLink>::bind(sovereign_net::proto::SOCKET, None)?;
+fn serve() -> io::Result<()> {
+    let socket = sovereign_net::proto::SOCKET;
+    let (dev, nic) = match find_nic() {
+        Ok(found) => found,
+        Err(why) => {
+            say!("no network link ({why}); serving offline");
+            let mut server = Server::<NoLink>::bind(socket, None)?;
+            server.set_offline_reason(&why);
+            return run(&mut server, |_| None);
+        }
+    };
+    let link = match PopcornLink::open(&dev, &nic) {
+        Ok(l) => l,
+        Err(e) => {
+            let why = format!("raw lane on NIC {} ({}): {e}", nic.nic, nic.driver);
+            say!("no network link ({why}); serving offline");
+            let mut server = Server::<NoLink>::bind(socket, None)?;
+            server.set_offline_reason(&why);
+            return run(&mut server, |_| None);
+        }
+    };
+    say!("using NIC {} ({}): raw lane {} open, asking for a DHCP lease", nic.nic, nic.driver, link.lane().stream());
+    match popcorn::mirror_policy(&dev) {
+        Ok((rules, builtin, added)) => {
+            say!("kernel blackhole: {rules} rules ({builtin} built-in), {added} added for netd's deny list")
+        }
+        Err(e) => say!("kernel blackhole: netd's deny list not added ({e}); netd still enforces it"),
+    }
+    drop(dev);
+    let stack = Stack::new(link, Policy::default());
+    let mut server = Server::bind(socket, Some(stack))?;
+    server.watch_lane()?;
+    run(&mut server, |s| s.stack().and_then(|st| st.link().take_failure()))
+}
+
+/// `/dev/popcorn-net` and the NIC to use, or why there is none.
+fn find_nic() -> Result<(NetDevice, NicInfo), String> {
+    let dev = NetDevice::open().map_err(|e| format!("{}: {e}", sovereign_sdk::net::DEVICE))?;
+    let nics = dev.nics().map_err(|e| format!("NIC list: {e}"))?;
+    for n in &nics {
+        say!("found NIC {}: {n}", n.nic);
+    }
+    let nic = popcorn::choose(&nics).cloned().ok_or("the kernel drives no NIC")?;
+    Ok((dev, nic))
+}
+
+/// Serve until a fatal error; `broken` reports a link that failed for good
+/// (init then restarts netd).
+fn run<L: FrameLink>(server: &mut Server<L>, broken: impl Fn(&mut Server<L>) -> Option<String>) -> io::Result<()> {
     loop {
         server.run_once(Duration::from_secs(1))?;
         for line in server.take_log() {
-            eprintln!("{NAME}: {line}");
+            say!("{line}");
+        }
+        if let Some(why) = broken(server) {
+            return Err(io::Error::other(format!("link failed: {why}")));
         }
     }
 }

@@ -52,6 +52,12 @@ const DENY_NETS: &[(Ipv4Addr, u8)] = &[
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
+/// The address ranges no connection may reach (also added to the
+/// kernel's blackhole as TCP rules).
+pub fn deny_nets() -> &'static [(Ipv4Addr, u8)] {
+    DENY_NETS
+}
+
 /// The rules.
 #[derive(Debug, Clone)]
 pub struct Policy {
