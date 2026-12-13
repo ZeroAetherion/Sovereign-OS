@@ -16,7 +16,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use sovereign_drmtest::{Pointer, draw_cursor, draw_pattern};
-use sovereign_sdk::console;
 use sovereign_sdk::drm::{self, Card, Format, Rect};
 use sovereign_sdk::evdev::{self, Device};
 use sovereign_sdk::poll::Poller;
@@ -35,10 +34,7 @@ fn main() -> ExitCode {
         println!("usage: drmtest\n  colour bars on the display; the mouse moves a square; Esc ends");
         return ExitCode::SUCCESS;
     }
-    let r = run();
-    // The terminal collected the keys typed meanwhile (PUI-7): drop them.
-    let _ = console::discard_input();
-    match r {
+    match run() {
         Ok(()) => {
             log!("done");
             ExitCode::SUCCESS

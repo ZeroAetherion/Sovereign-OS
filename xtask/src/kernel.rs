@@ -21,7 +21,7 @@ pub fn commit_stamp() -> &'static str {
     &crate::guard::POPCORN_COMMIT[..12]
 }
 
-/// The kernel's release line, e.g. `popcorn     v3.1.1 (e94f209a3581)`.
+/// The kernel's release line, e.g. `popcorn     v3.1.2 (d0576be5b48a)`.
 pub fn version_line() -> String {
     format!("popcorn     {} ({})", crate::guard::POPCORN_TAG, commit_stamp())
 }

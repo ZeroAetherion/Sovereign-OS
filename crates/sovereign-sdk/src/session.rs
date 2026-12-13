@@ -11,7 +11,7 @@
 //!
 //! Any other exit restarts the same session (with back-off). Init runs one
 //! session at a time: the desktop and the console shell never share the
-//! keyboard (PUI-7).
+//! keyboard.
 
 use std::fmt;
 

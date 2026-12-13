@@ -23,7 +23,7 @@ use sovereign_init::{
     Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, SERVICE_ENV, Session, Supervisor, Why, first_session,
 };
 use sovereign_sdk::power::{self, PowerAction};
-use sovereign_sdk::{console, drm, process, sysinfo};
+use sovereign_sdk::{drm, process, sysinfo};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -46,17 +46,9 @@ fn main() -> ExitCode {
     );
     let mut runs = [0u32; 2];
     let mut hinted = false;
-    let mut after_desktop = false;
 
     loop {
         let session = sup.session();
-        if session == Session::Console && after_desktop {
-            // Keys typed on the desktop also reached the console terminal
-            // (PUI-7): the shell must not run them.
-            if let Err(e) = console::discard_input() {
-                log!("could not discard pending console input: {e}");
-            }
-        }
         let run = &mut runs[usize::from(session == Session::Console)];
         *run += 1;
         let Some((pid, started)) = start(session, *run) else {
@@ -68,7 +60,6 @@ fn main() -> ExitCode {
             }
             continue;
         };
-        after_desktop = session == Session::Desktop;
         let exit = wait_for(pid);
         let lived = started.elapsed();
         let name = session.program().name;

@@ -253,12 +253,20 @@ fn has_line(text: &str, line: &str) -> bool {
     text.lines().any(|l| l.trim_end_matches('\r') == line)
 }
 
+/// Whether a newline-terminated line of `text` contains `t`.
+fn has_ended(text: &str, t: &str) -> bool {
+    text.split_inclusive('\n').any(|l| l.ends_with('\n') && l.contains(t))
+}
+
 /// What a smoke step waits for.
 enum Expect {
     /// A substring of the log after the step started.
     Text(String),
     /// A whole output line after the step started.
     Line(String),
+    /// A substring of an output line that has ended (its newline is in), so
+    /// a parser never sees half of a line still on the serial port.
+    Ended(String),
 }
 
 fn text(t: &str) -> Expect {
@@ -294,6 +302,7 @@ impl Smoke {
             let ok = expect.iter().all(|e| match e {
                 Expect::Text(t) => text.contains(t.as_str()),
                 Expect::Line(l) => has_line(&text, l),
+                Expect::Ended(t) => has_ended(&text, t),
             });
             if ok {
                 return Ok(());
@@ -611,6 +620,15 @@ mod tests {
     }
 
     #[test]
+    fn ended_lines_only() {
+        let half = "boot\r\nsovereign-compositor: ready 1280x8";
+        assert!(!has_ended(half, "sovereign-compositor: ready "));
+        let whole = "boot\r\nsovereign-compositor: ready 1280x800, pointer at 640,400\r\n";
+        assert!(has_ended(whole, "sovereign-compositor: ready "));
+        assert!(has_ended(whole, "boot"));
+    }
+
+    #[test]
     fn drmtest_ready_line() {
         let log = "x\r\ndrmtest: ready 1280x800, pointer at 640,400 (move the mouse; Esc ends)\r\n";
         assert_eq!(parse_ready(log), Some((1280, 800, 640, 400)));
@@ -619,7 +637,7 @@ mod tests {
 
     #[test]
     fn grid_from_the_boot_line() {
-        let log = "  popcorn     v3.1.1 (e94f209a3581)\r\n  framebuffer 2560x1440 32bpp (r8@16 g8@8 b8@0), console 320x90 cells\r\n";
+        let log = "  popcorn     v3.1.2 (d0576be5b48a)\r\n  framebuffer 2560x1440 32bpp (r8@16 g8@8 b8@0), console 320x90 cells\r\n";
         assert_eq!(console_grid(log), Some((320, 90)));
         assert_eq!(console_grid("no framebuffer"), None);
     }

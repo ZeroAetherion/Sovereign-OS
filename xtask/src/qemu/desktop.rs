@@ -181,7 +181,9 @@ impl Session {
     /// Wait for the compositor started after log offset `from` and its
     /// shell's first window.
     fn start(s: &mut Smoke, from: usize) -> Result<Self> {
-        s.wait_for(from, &[text(READY)], Duration::from_secs(90), "desktop start")?;
+        // The whole line: it is parsed below, and the serial port may
+        // still be carrying its tail when its start arrives.
+        s.wait_for(from, &[Expect::Ended(READY.into())], Duration::from_secs(90), "desktop start")?;
         let (w, h) = parse_ready(&s.log.since(from)).ok_or("unreadable compositor `ready` line")?;
         let mut m = Model::new(w, h)?;
         let (x, y) = m.d.pointer();
@@ -350,7 +352,8 @@ pub fn first_session(s: &mut Smoke) -> Result {
     )?;
     ds.expect_screen(s, "notes")?;
 
-    ds.type_text(s, "Hello, Sovereign!\nPhase 2 desktop")?;
+    let typed_from = s.log.len();
+    ds.type_text(s, TYPED)?;
     ds.expect_screen(s, "typed")?;
 
     let from = s.log.len();
@@ -364,8 +367,9 @@ pub fn first_session(s: &mut Smoke) -> Result {
     s.wait_for(from, &[line_of("closed 'Notes'")], STEP, "close button")?;
     ds.expect_screen(s, "closed")?;
 
-    // Leave for the console; init drops the keys the console terminal
-    // collected meanwhile (PUI-7), so the shell never runs them.
+    // Leave for the console. The compositor grabs the keyboard, so nothing
+    // typed on the desktop reached the console terminal (PUI-7, fixed in
+    // Popcorn v3.1.2): no echo on the console, no line for the shell to run.
     let from = s.log.len();
     println!("xtask: smoke  Ctrl+Alt+Backspace");
     ds.chord(s, &["ctrl", "alt", "backspace"], &[keys::LEFTCTRL, keys::LEFTALT, keys::BACKSPACE])?;
@@ -381,7 +385,24 @@ pub fn first_session(s: &mut Smoke) -> Result {
         Duration::from_secs(45),
         "switch to the console",
     )?;
-    println!("xtask: smoke  console session after the desktop");
+    no_console_leak(&s.log.since(typed_from))?;
+    println!("xtask: smoke  console session after the desktop; no desktop keystroke reached the console terminal");
+    Ok(())
+}
+
+/// What the smoke test types into Notes.
+const TYPED: &str = "Hello, Sovereign!\nPhase 2 desktop";
+
+/// None of [`TYPED`]'s lines may reach the console while the compositor
+/// grabs the keyboard, nor after it hands over to the console session: not
+/// as the kernel's echo, not as a line the console shell runs.
+fn no_console_leak(log: &str) -> Result {
+    for l in TYPED.lines() {
+        let word = l.split_whitespace().next().unwrap_or(l);
+        if log.contains(l) || log.contains(&format!("sh: {word}: command not found")) {
+            return Err(format!("text typed on the desktop reached the console terminal: {l:?} (PUI-7)"));
+        }
+    }
     Ok(())
 }
 
@@ -426,6 +447,13 @@ pub fn second_session(s: &mut Smoke) -> Result {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_desktop_line_on_the_console_is_a_leak() {
+        assert!(super::no_console_leak("sovereign-compositor: focus 'Welcome'\r\n# ").is_ok());
+        assert!(super::no_console_leak("Hello, Sovereign!\r\nPhase 2 desktop\tsovereign-compositor: focus").is_err());
+        assert!(super::no_console_leak("# sh: Phase: command not found\r\n").is_err());
+    }
+
     use super::*;
     use sovereign_compositor::backend::{Memory, draw_frame};
 

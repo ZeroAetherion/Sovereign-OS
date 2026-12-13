@@ -40,11 +40,6 @@ use sovereign_wire::{Decoder, Event, Message, Request};
 
 /// Shortest time between two presented frames: motion within it coalesces.
 const FRAME_MS: u64 = 8;
-/// PUI-9 workaround: Popcorn v3.1.1's console can keep drawing on the
-/// screen after a client took it, while a log drain that began earlier is
-/// still running. Repaint everything at these times (ms after start); a
-/// drain that old has ended by the last one. Remove with the kernel fix.
-const CONSOLE_GUARD_MS: [u64; 6] = [250, 500, 1000, 2000, 3500, 5000];
 
 /// The first client.
 const SHELL: &str = "/bin/sovereign-shell";
@@ -291,20 +286,13 @@ fn run() -> Result<Handoff, Fatal> {
     let mut server: Server<SharedImage> = Server::new();
     let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut last_frame = ms();
-    let mut guard = CONSOLE_GUARD_MS.iter().copied().peekable();
 
     loop {
         let now = ms();
-        while guard.next_if(|&at| at <= now).is_some() {
-            desktop.damage_screen();
-        }
         let to_minute = 60_000 - u64::try_from(unix_now().as_millis() % 60_000).unwrap_or(0);
         let mut timeout = to_minute.min(500);
         if let Some(d) = desktop.deadline() {
             timeout = timeout.min(d.saturating_sub(now));
-        }
-        if let Some(&at) = guard.peek() {
-            timeout = timeout.min(at.saturating_sub(now));
         }
         if desktop.has_damage() {
             timeout = timeout.min((last_frame + FRAME_MS).saturating_sub(now));

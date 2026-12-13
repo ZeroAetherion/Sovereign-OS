@@ -8,9 +8,11 @@
 //! mounting it.
 //!
 //! Init runs exactly one *session* on the console at a time: the desktop
-//! (`sovereign-compositor`) or the console shell (`sovereign-sh`). Never
-//! both, because the kernel still feeds grabbed keyboard input to the
-//! console terminal (PUI-7). The session asks for what comes next with its
+//! (`sovereign-compositor`) or the console shell (`sovereign-sh`), so the
+//! keyboard has one owner. While the compositor grabs it, the kernel keeps
+//! typed text from the console terminal (PUI-7, fixed in Popcorn v3.1.2),
+//! so a console session after the desktop starts with no stale input. The
+//! session asks for what comes next with its
 //! exit code ([`sovereign_sdk::session`]): 200 power off, 201 restart,
 //! 202 console, 203 desktop; anything else restarts it with back-off.
 

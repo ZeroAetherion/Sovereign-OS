@@ -4,7 +4,7 @@
 //! Reading needs READ on the process's `Object::Input` capability, which
 //! Popcorn grants when an xHCI controller is up.
 //!
-//! What Popcorn v3.1.1 reports:
+//! What Popcorn (v3.1.1 and later) reports:
 //! * keyboard: `EV_KEY` codes 1..=248, press (1) and release (0) only: there
 //!   are **no repeat events** (value 2), so key repeat is user space's job;
 //!   plus `EV_MSC`/`MSC_SCAN`;
@@ -13,8 +13,10 @@
 //! * each report ends with `EV_SYN`/`SYN_REPORT`; a queue overflow becomes
 //!   one `SYN_DROPPED`.
 //!
-//! [`Device::grab`] (`EVIOCGRAB`) keeps the events from other readers, but
-//! on v3.1.1 typed text still reaches the console terminal (PUI-7).
+//! [`Device::grab`] (`EVIOCGRAB`) keeps the events from other readers. Since
+//! v3.1.2 a keyboard grab also keeps typed text, echo, `^C` and `^D` from
+//! the console terminal (PUI-7), and starting one discards a half-typed
+//! console line.
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;

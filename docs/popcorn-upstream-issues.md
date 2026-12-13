@@ -1,6 +1,6 @@
 # Popcorn upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.1.1 (`e94f209`)** and never
+Sovereign OS pins `kernel/popcorn` read-only at **v3.1.2 (`d0576be`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -9,8 +9,9 @@ to accept it, and what changed on the Sovereign side.
 
 PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
-desktop) and are requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
-Phase 2 milestone 2 smoke test and is requested for **v3.1.2** too.
+desktop) and were requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
+Phase 2 milestone 2 smoke test and was requested for **v3.1.2** too. v3.1.2
+fixed all four (PUI-6 to PUI-9); PUI-3 stays open.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -26,10 +27,10 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Open (deferred)** | Zero19-85/Popcorn#3 |
 | [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#4 |
 | [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#5 |
-| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | Open, for v3.1.2 | Zero19-85/Popcorn#7 |
-| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#8 |
-| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#9 |
-| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | Open, for v3.1.2 | Zero19-85/Popcorn#10 |
+| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | Zero19-85/Popcorn#7 |
+| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#8 |
+| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
+| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
 
 ---
 
@@ -149,9 +150,9 @@ decoding tests.
 
 ## PUI-3: USB devices behind hubs are not enumerated
 
-**Priority:** P1. **Status: open, deferred past v3.1.1** (Zero19-85/Popcorn#3).
+**Priority:** P1. **Status: open, deferred past v3.1.2** (Zero19-85/Popcorn#3).
 
-**Observed (v3.1.0, unchanged in v3.1.1).** `usb::init` enumerates root ports only. Devices
+**Observed (v3.1.0, unchanged in v3.1.1 and v3.1.2).** `usb::init` enumerates root ports only. Devices
 behind hubs are not enumerated (hubs are only listed). See CLAUDE.md §3 and
 `popcorn-usb`.
 
@@ -223,8 +224,8 @@ the `console CxR cells` boot line shows it (80x25 on a serial-only boot).
 
 ## PUI-6: No pseudo-terminals
 
-**Priority:** P0 for the Terminal window (Phase 2 milestone 5). **Status:
-open, requested for v3.1.2** (Zero19-85/Popcorn#7).
+**Priority:** P0 for the Terminal window. **Status: fixed in v3.1.2**
+(Zero19-85/Popcorn#7).
 
 **Observed (v3.1.1).**
 - The device table (`popcorn-linux-abi/src/vfs.rs:87`) has `/dev/tty` and
@@ -249,15 +250,38 @@ editing, and `^C` would have to be faked with `kill(2)`.
 **Acceptance.** Host tests for line editing, `^C`/`^D`, window size per pair,
 hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
 
-**Sovereign side.** `sovereign-sdk::pty` and `sovereign-terminal` wait for it.
-Milestones 1-4 do not need it.
+**Fixed in v3.1.2.**
+- `/dev/ptmx` (5:2) creates a locked pair (at most 64, then `ENOSPC`) and
+  returns the master: `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTLCK`. `/dev/pts/N`
+  (136:N) is listed while the pair exists; opening a locked or hung-up
+  pair's slave fails with `EIO`.
+- Each slave has its own instance of the console's line discipline:
+  termios, canonical editing and echo, `ECHOCTL`, `^C` (`ISIG`) to the
+  pair's own foreground group, `^D`, `TIOCGWINSZ`/`TIOCSWINSZ` (a new pair
+  is 0x0 until set). Slave output reaches the master with `\n` as `\r\n`
+  (`OPOST|ONLCR`, the default).
+- 4 KiB each way; a writer to a full side blocks, or gets `EAGAIN` with
+  `O_NONBLOCK`; `poll`/`epoll` on both ends.
+- Hang-up: after the master's last close, slave reads see end of file and
+  slave writes fail with `EIO`; **no `SIGHUP` is sent**. After every slave
+  description has closed, master reads drain, then fail with `EIO` (poll
+  reports `HUP`).
+- Sessions and controlling terminals: `setsid` detaches (`EPERM` only for
+  a session leader, since every process leads its own process group);
+  opening a slave without `O_NOCTTY`, or `TIOCSCTTY`, makes it the session
+  leader's controlling terminal and foreground group; `/dev/tty` follows
+  it (`ENXIO` with none); `/proc/<pid>/stat` reports session, `tty_nr` and
+  `tpgid`.
+
+**Sovereign side (planned, Phase 2 milestone 4).** `sovereign-sdk::pty` and
+`sovereign-terminal`. Because closing the master sends no `SIGHUP`, the
+terminal must end and reap its child's session itself when a window closes.
 
 ---
 
 ## PUI-7: `EVIOCGRAB` does not stop console text
 
-**Priority:** P1. **Status: open, requested for v3.1.2**
-(Zero19-85/Popcorn#8).
+**Priority:** P1. **Status: fixed in v3.1.2** (Zero19-85/Popcorn#8).
 
 **Observed (v3.1.1).** A grab gives the grabber the keyboard's evdev events
 exclusively (`input.rs:304`). However, `linux::input`
@@ -273,20 +297,31 @@ the compositor itself.
 `ISIG` processing. Resume when the grab is released or its description is
 closed. Optionally, discard a partial line when the grab starts.
 
-**Sovereign side.**
-- `sovereign-init` never runs the compositor and a console `sovereign-sh`
-  together.
-- It starts the compositor itself, never as the console shell's foreground
-  child.
-- Typed text still collects in the console buffer (up to 4 KiB) until this
-  is fixed.
+**Fixed in v3.1.2.** While a description grabs the keyboard (event0),
+typed text never reaches the console terminal: no line, no echo, no `^C`
+or `^D`, and the kernel's own key echo is off. Starting the grab discards a
+half-typed console line. Text reaches the terminal again once the grab is
+released or its description closes (its process dying included).
+
+**Sovereign side (done).**
+- The workarounds are gone: `sovereign-init` no longer discards console
+  input before a console session that follows the desktop, and `drmtest`
+  (which grabs the keyboard) no longer discards it when it ends.
+  `sovereign-sh`'s `keytest` still does, because it reads evdev without a
+  grab.
+- `sovereign-init` still runs one session at a time and starts the
+  compositor itself, so the keyboard has one owner.
+- The smoke test checks it: none of the text typed into Notes may appear on
+  the console, neither as the kernel's echo nor as a line the console shell
+  runs after Ctrl+Alt+Backspace. On v3.1.1 the echo appeared in the serial
+  log.
 
 ---
 
 ## PUI-8: CPU time is never accounted
 
 **Priority:** P1 for the System Monitor (Phase 2 milestone 4). **Status:
-open, requested for v3.1.2** (Zero19-85/Popcorn#9).
+fixed in v3.1.2** (Zero19-85/Popcorn#9).
 
 **Observed (v3.1.1).** These all report zeros or constants:
 - `/proc/stat` is `cpu  0 0 0 ...`, with no `cpuN` lines and `btime 0`
@@ -304,16 +339,32 @@ open, requested for v3.1.2** (Zero19-85/Popcorn#9).
   clocks report those counters.
 - Optionally, a real `loadavg`.
 
-**Sovereign side.** Until it is fixed, `sovereign-monitor` shows memory,
-processes and uptime, and labels CPU usage "unavailable" rather than showing
-0%.
+**Fixed in v3.1.2.** The scheduler keeps exact TSC accounting: every
+switch charges the CPU's previous occupant, Ring-3 time is measured around
+each user run, idle time is measured around `hlt`, and a CPU's system time
+is the rest.
+- `/proc/stat`: the `cpu` line is the sum of the `cpuN` lines (one per
+  active CPU), in `USER_HZ` (100) ticks; **`nice`, `iowait`, `irq`,
+  `softirq`, `steal` and the guest fields are always 0**. Also `ctxt`,
+  `btime`, `processes`, `procs_running`.
+- `/proc/<pid>/stat` fields 14-17 (`utime`, `stime`, `cutime`, `cstime`);
+  a reaped child's time moves to its parent at `wait4`.
+- `getrusage` (`RUSAGE_SELF`, `RUSAGE_CHILDREN`, `RUSAGE_THREAD`), `times`,
+  `CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`.
+- `/proc/loadavg`: the Linux fixed-point 1/5/15-minute averages, sampled
+  every 5 s.
+
+**Sovereign side (planned, Phase 2 milestone 4).** `sovereign-monitor` and
+the bottom bar's CPU readout. Usage comes from deltas of `user + system`
+over `user + system + idle`; the always-zero fields are parsed but never
+shown as measured values.
 
 ---
 
 ## PUI-9: The console keeps drawing over a GOP client during a log drain
 
 **Priority:** P1 for the desktop (the compositor's screen gets the boot log
-drawn over it). **Status: open, requested for v3.1.2** (Zero19-85/Popcorn#10).
+drawn over it). **Status: fixed in v3.1.2** (Zero19-85/Popcorn#10).
 
 **Observed (v3.1.1).** On the GOP fallback, a client's `SETCRTC` sets
 `gpu::GOP_ACTIVE`, and the console is meant to stop drawing on the
@@ -341,6 +392,17 @@ screen still goes to serial and stays in the console's own buffer.
 draining a large backlog gets no console pixels on screen afterwards. A host
 test of the sink with the flag flipped mid-drain covers it.
 
-**Sovereign side.** `sovereign-compositor` repaints the whole screen at
-0.25, 0.5, 1, 2, 3.5 and 5 seconds after it starts (`CONSOLE_GUARD_MS` in
-`crates/sovereign-compositor/src/main.rs`). Remove that with the kernel fix.
+**Fixed in v3.1.2.**
+- The console decides per byte whether the framebuffer is shown.
+- A client's `SETCRTC` waits for a console draw in progress, so a scroll
+  can't paint over its first frame.
+- While hidden, the console keeps its text grid up to date and repaints
+  it in full when the client releases the screen.
+- Popcorn's desktop self-test holds a scanout while two CPUs drain a
+  backlog, and checks that the client's picture stays pixel for pixel.
+
+**Sovereign side (done).** The compositor's start-up repaints
+(`CONSOLE_GUARD_MS`, six full-screen repaints in the first 5 s) are gone:
+the compositor draws its first frame once and repaints only damage. The
+smoke test's pixel-for-pixel screenshots, starting with the first desktop
+frame, find any console pixel over the desktop.
