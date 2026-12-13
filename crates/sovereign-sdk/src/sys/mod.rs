@@ -13,7 +13,9 @@
 //! * [`drm`]: the `/dev/dri` ioctls whose arguments carry user pointers or
 //!   that rustix only offers as `unsafe` (`ioctl(2)` with a raw opcode);
 //! * [`evdev`]: `EVIOCGRAB` and `EVIOCGBIT`;
-//! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers and surface memfds.
+//! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers and surface memfds;
+//! * [`pty`]: the hook that runs in a forked child before `exec`
+//!   (`setsid` + `TIOCSCTTY`), for programs started on a pseudo-terminal.
 //!
 //! **Shared-memory rule.** A mapping may be exposed as `&mut [u32]` only if
 //! nothing but this process can write it while the borrow lives. That holds
@@ -27,3 +29,4 @@
 pub(crate) mod drm;
 pub(crate) mod evdev;
 pub(crate) mod map;
+pub(crate) mod pty;

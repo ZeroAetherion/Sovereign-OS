@@ -6,10 +6,15 @@
 //! Every window belongs to a client (`sovereign-wire`): the desktop draws
 //! its frame, title bar and shadow around a private copy of its content
 //! ([`Desktop::content_mut`]), which [`crate::server`] fills from the
-//! client's surface. A window is shown at its first commit. The bar, the
-//! launcher menu (with each client's entries above the session items),
-//! the cursor and the session hand-off stay here: no client can draw over
-//! them or request a hand-off.
+//! client's surface. A window is shown at its first commit. The bar (with
+//! the CPU/RAM tray, [`Desktop::set_tray`]), the launcher menu (with each
+//! client's entries above the session items), the cursor and the session
+//! hand-off stay here: no client can draw over them or request a hand-off.
+//!
+//! Pointer events go to the window whose content is under the pointer
+//! (motion coalesced, `Leave` when it moves off); a button pressed there
+//! holds the pointer for that window until every button is up. A press
+//! anywhere else (title bar, bar, desktop, menu) holds it for nobody.
 //!
 //! The model is deterministic (time only enters through the millisecond
 //! clock passed in, the bar clock through [`Desktop::set_clock`]), so the
@@ -21,7 +26,7 @@ use std::collections::BTreeMap;
 use sovereign_gfx::{Canvas, Damage, Image, Rect};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::session::Handoff;
-use sovereign_wire::{Event, KeyState, mods};
+use sovereign_wire::{Event, KeyState, PointerButton, mods};
 
 use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
 use crate::theme::{self, Metrics};
@@ -46,6 +51,9 @@ enum Entry {
     Item(MenuItem, String),
     Separator,
 }
+
+/// Characters of the bar's CPU/RAM tray.
+pub const TRAY_CHARS: i32 = 26;
 
 /// The session part of the menu.
 const SESSIONS: [(Handoff, &str); 3] = [
@@ -117,6 +125,15 @@ pub struct Desktop {
     next_id: u32,
     pointer: Pointer,
     drag: Option<Drag>,
+    /// The window taking pointer events (it got the last `Motion`).
+    hover: Option<u32>,
+    /// The window a held button belongs to (`None` while buttons are
+    /// held: pressed outside any window's content).
+    grab: Option<u32>,
+    /// Buttons held ([`PointerButton::bit`]s).
+    buttons: u8,
+    /// The bar's CPU/RAM text.
+    tray: String,
     /// Open menu, with the hovered entry.
     menu: Option<Option<usize>>,
     /// Apps menu entries per client.
@@ -157,6 +174,10 @@ impl Desktop {
             next_id: 1,
             pointer: Pointer::new(width, height),
             drag: None,
+            hover: None,
+            grab: None,
+            buttons: 0,
+            tray: String::new(),
             menu: None,
             launchers: BTreeMap::new(),
             clock: String::new(),
@@ -229,6 +250,16 @@ impl Desktop {
         }
     }
 
+    /// Set the bar's CPU/RAM text (at most [`TRAY_CHARS`] characters,
+    /// right-aligned left of the clock; see [`crate::tray_text`]).
+    pub fn set_tray(&mut self, text: &str) {
+        let text: String = text.chars().take(TRAY_CHARS as usize).collect();
+        if self.tray != text {
+            self.tray = text;
+            self.damage.add(self.tray_rect());
+        }
+    }
+
     // ---- layout -------------------------------------------------------
 
     /// The bottom bar.
@@ -249,6 +280,13 @@ impl Desktop {
         Rect::new(self.width - self.m.pad - w, self.bar().y + (self.m.bar_h - self.m.fh) / 2, w, self.m.fh)
     }
 
+    /// The CPU/RAM tray, left of the clock.
+    pub const fn tray_rect(&self) -> Rect {
+        let k = self.clock_rect();
+        let w = TRAY_CHARS * self.m.fw;
+        Rect::new(k.x - 2 * self.m.pad - w, k.y, w, k.h)
+    }
+
     /// The largest window content a client may ask for.
     pub const fn max_content(&self) -> (u32, u32) {
         let b = self.m.border;
@@ -259,7 +297,7 @@ impl Desktop {
 
     fn task_rects(&self) -> Vec<(u32, Rect)> {
         let a = self.apps_button();
-        let limit = self.clock_rect().x - self.m.pad;
+        let limit = self.tray_rect().x - self.m.pad;
         let mut x = a.right() + self.m.pad;
         let mut out = Vec::new();
         for &id in &self.order {
@@ -405,6 +443,11 @@ impl Desktop {
         self.find(id).map(|w| self.info(w))
     }
 
+    /// Every shown window titled `title`, oldest first.
+    pub fn windows_titled(&self, title: &str) -> Vec<WindowInfo> {
+        self.order.iter().filter_map(|&id| self.find(id)).filter(|w| w.title == title).map(|w| self.info(w)).collect()
+    }
+
     /// Shown window `id`.
     pub fn window(&self, id: u32) -> Option<WindowInfo> {
         self.find(id).map(|w| self.info(w))
@@ -449,6 +492,7 @@ impl Desktop {
             self.order.push(id);
             self.windows.push(w);
             self.focus_changed(before);
+            self.update_pointer(false);
             return;
         }
         let Some(w) = self.find(id) else { return };
@@ -478,12 +522,14 @@ impl Desktop {
     /// Raise and focus window `id` (restoring it if minimized).
     pub fn activate(&mut self, id: u32) {
         self.raise(id);
+        self.update_pointer(false);
     }
 
     /// Remove window `id` at its owner's request.
     pub fn destroy(&mut self, id: u32) {
         self.pending.retain(|w| w.id != id);
         self.close(id, false);
+        self.update_pointer(false);
     }
 
     /// Set client `owner`'s Apps menu entries.
@@ -511,6 +557,7 @@ impl Desktop {
             self.close(id, false);
         }
         self.set_launcher(owner, Vec::new());
+        self.update_pointer(false);
         self.events.retain(|(o, _)| *o != owner);
     }
 
@@ -601,6 +648,13 @@ impl Desktop {
         if self.drag.is_some_and(|d| d.id == id) {
             self.drag = None;
         }
+        // A closed window gets no more pointer events (no Leave either).
+        if self.hover == Some(id) {
+            self.hover = None;
+        }
+        if self.grab == Some(id) {
+            self.grab = None;
+        }
         self.damage.add(self.outer(w.frame));
         self.damage.add(self.bar());
         self.log.push(format!("closed '{}'", w.title));
@@ -655,10 +709,20 @@ impl Desktop {
     /// Apply one input event at `now` (ms, monotonic).
     pub fn handle(&mut self, input: Input, now: u64) {
         match input {
-            Input::Motion { dx, dy } => self.motion(dx, dy),
-            Input::Button { button: Button::Left, pressed: true } => self.click(),
-            Input::Button { button: Button::Left, pressed: false } => self.release(),
-            Input::Button { .. } | Input::Wheel(_) => {}
+            Input::Motion { dx, dy } => {
+                let moved = self.motion(dx, dy);
+                self.update_pointer(moved);
+                return;
+            }
+            Input::Button { button, pressed } => self.button(button, pressed),
+            Input::Wheel(detents) => {
+                if let Some(id) = self.pointer_target()
+                    && let Some((x, y)) = self.content_pos(id)
+                {
+                    let delta = detents.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    self.send(id, |cid| Event::Scroll { id: cid, x, y, delta });
+                }
+            }
             Input::Key { code, pressed } => {
                 let m = self.keyboard.mods();
                 if pressed && matches!(code, keys::LEFTMETA | keys::RIGHTMETA) && !(m.ctrl || m.alt || m.shift) {
@@ -674,6 +738,114 @@ impl Desktop {
                 }
             }
         }
+        // Clicks and keys change what is under the pointer (raise, close,
+        // minimize, the menu).
+        self.update_pointer(false);
+    }
+
+    /// The window that takes pointer events now: while buttons are held,
+    /// the one they were pressed in (if any); else the one whose content
+    /// is under the pointer. Nobody while the menu is open or a window is
+    /// dragged.
+    fn pointer_target(&self) -> Option<u32> {
+        if self.menu.is_some() || self.drag.is_some() {
+            return None;
+        }
+        if self.buttons != 0 {
+            return self.grab;
+        }
+        match self.hit(self.pointer.x, self.pointer.y) {
+            Hit::Content(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The pointer in window `id`'s content coordinates, clamped to it.
+    fn content_pos(&self, id: u32) -> Option<(u32, u32)> {
+        let c = self.content_rect(self.find(id)?.frame);
+        let x = (self.pointer.x - c.x).clamp(0, (c.w - 1).max(0));
+        let y = (self.pointer.y - c.y).clamp(0, (c.h - 1).max(0));
+        Some((x as u32, y as u32))
+    }
+
+    /// Tell the window under the pointer (or holding it) where it is: a
+    /// `Leave` to the one it left, a `Motion` to one it entered or (when
+    /// `moved`) moved over. A run of motion reaches a client as one
+    /// `Motion`.
+    fn update_pointer(&mut self, moved: bool) {
+        let target = self.pointer_target();
+        if target != self.hover {
+            if let Some(old) = self.hover {
+                self.send(old, |cid| Event::Leave { id: cid });
+            }
+            self.hover = target;
+        } else if !moved {
+            return;
+        }
+        let Some(id) = target else { return };
+        let (Some((x, y)), Some(w)) = (self.content_pos(id), self.find(id)) else { return };
+        let (owner, cid, buttons) = (w.owner, w.cid, self.buttons);
+        if let Some((o, Event::Motion { id: last, .. })) = self.events.last()
+            && *o == owner
+            && *last == cid
+        {
+            self.events.pop();
+        }
+        self.events.push((owner, Event::Motion { id: cid, x, y, buttons }));
+    }
+
+    /// A pointer button went down or up.
+    fn button(&mut self, button: Button, pressed: bool) {
+        let wire = match button {
+            Button::Left => PointerButton::Left,
+            Button::Right => PointerButton::Right,
+            Button::Middle => PointerButton::Middle,
+        };
+        let bit = wire.bit();
+        if pressed {
+            if self.buttons & bit != 0 {
+                return;
+            }
+            let first = self.buttons == 0;
+            // What the press lands on, before it raises or closes anything.
+            let on = if self.menu.is_some() || self.drag.is_some() {
+                Hit::Desktop
+            } else {
+                self.hit(self.pointer.x, self.pointer.y)
+            };
+            if button == Button::Left {
+                self.click();
+            } else if let Hit::Content(id) = on {
+                self.raise(id);
+            }
+            if first {
+                self.grab = match on {
+                    Hit::Content(id) => Some(id),
+                    _ => None,
+                };
+                if self.grab != self.hover {
+                    // Leave the old window before the press reaches the new one.
+                    self.update_pointer(false);
+                }
+            }
+            self.buttons |= bit;
+        } else {
+            if button == Button::Left {
+                self.release();
+            }
+            if self.buttons & bit == 0 {
+                return;
+            }
+            self.buttons &= !bit;
+        }
+        if let Some(id) = self.grab
+            && let Some((x, y)) = self.content_pos(id)
+        {
+            self.send(id, |cid| Event::Button { id: cid, x, y, button: wire, pressed });
+        }
+        if self.buttons == 0 {
+            self.grab = None;
+        }
     }
 
     /// Run timers due at `now` (key repeat).
@@ -683,12 +855,13 @@ impl Desktop {
         }
     }
 
-    fn motion(&mut self, dx: i32, dy: i32) {
+    /// Move the pointer; whether it moved.
+    fn motion(&mut self, dx: i32, dy: i32) -> bool {
         let old = self.cursor_rect();
         self.pointer.move_by(dx, dy);
         let new = self.cursor_rect();
         if old == new {
-            return;
+            return false;
         }
         self.damage.add(old);
         self.damage.add(new);
@@ -711,6 +884,7 @@ impl Desktop {
                 self.menu_damage();
             }
         }
+        true
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
@@ -882,6 +1056,9 @@ impl Desktop {
         }
         let k = self.clock_rect();
         c.text(m.font, k.x, k.y, &self.clock, theme::TEXT);
+        let t = self.tray_rect();
+        let tw = m.font.text_width(&self.tray);
+        c.clipped(t).text(m.font, t.right() - tw, t.y, &self.tray, theme::TEXT_DIM);
     }
 
     fn paint_menu(&self, c: &mut Canvas<'_>, hover: Option<usize>) {
@@ -1210,6 +1387,109 @@ mod tests {
 
     /// Redrawing only the damage after each event gives the same screen as
     /// a full redraw: the compositor's frames equal the reference frames.
+    #[test]
+    fn pointer_events_go_to_the_window_under_it() {
+        use sovereign_wire::PointerButton as B;
+        let mut d = Desktop::new(1280, 800);
+        let a = welcome(&mut d);
+        let b = notes(&mut d);
+        let (wa, wb) = (d.window(a).expect("a"), d.window(b).expect("b"));
+        d.take_events();
+        let motion = |id, x, y, buttons| (OWNER, Event::Motion { id, x, y, buttons });
+        let button = |id, x, y, button, pressed| (OWNER, Event::Button { id, x, y, button, pressed });
+        let leave = |id| (OWNER, Event::Leave { id });
+
+        // Entering Welcome's content; a run of motion coalesces.
+        point(&mut d, wa.content.x + 5, wa.content.y + 6);
+        point(&mut d, wa.content.x + 7, wa.content.y + 8);
+        assert_eq!(d.take_events(), [motion(1, 7, 8, 0)]);
+        // Onto its title bar: Leave (the frame is the compositor's).
+        point(&mut d, wa.title.x + 30, wa.title.y + 2);
+        assert_eq!(d.take_events(), [leave(1)]);
+        // Into Notes.
+        point(&mut d, wb.content.x, wb.content.y + 1);
+        assert_eq!(d.take_events(), [motion(2, 0, 1, 0)]);
+
+        // A press holds the pointer for Notes: motion off it is clamped, no
+        // Leave until the release.
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        assert_eq!(d.take_events(), [button(2, 0, 1, B::Left, true)]);
+        point(&mut d, wb.content.x - 50, wb.content.y + 3);
+        assert_eq!(d.take_events(), [motion(2, 0, 3, B::Left.bit())]);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        // Released over Welcome (beside Notes): Notes is left, Welcome entered.
+        let (x, y) = ((wb.content.x - 50 - wa.content.x) as u32, (wb.content.y + 3 - wa.content.y) as u32);
+        assert!(wa.content.contains(wb.content.x - 50, wb.content.y + 3));
+        assert_eq!(d.take_events(), [button(2, 0, 3, B::Left, false), leave(2), motion(1, x, y, 0)]);
+
+        // A press outside every content holds it for nobody.
+        point(&mut d, 2, 2);
+        assert_eq!(d.take_events(), [leave(1)]);
+        d.handle(Input::Button { button: Button::Middle, pressed: true }, 0);
+        point(&mut d, wa.content.x + 1, wa.content.y + 1);
+        assert!(d.take_events().is_empty());
+        d.handle(Input::Button { button: Button::Middle, pressed: false }, 0);
+        assert_eq!(d.take_events(), [motion(1, 1, 1, 0)], "released over Welcome: it is entered");
+
+        // Right button in a background window raises it and reaches it; the
+        // wheel scrolls it.
+        assert!(!d.window(a).expect("a").focused);
+        d.handle(Input::Button { button: Button::Right, pressed: true }, 0);
+        d.handle(Input::Button { button: Button::Right, pressed: false }, 0);
+        d.handle(Input::Wheel(-3), 0);
+        assert!(d.window(a).expect("a").focused);
+        assert_eq!(
+            d.take_events(),
+            [
+                (OWNER, Event::Focus { id: 2, focused: false }),
+                (OWNER, Event::Focus { id: 1, focused: true }),
+                button(1, 1, 1, B::Right, true),
+                button(1, 1, 1, B::Right, false),
+                (OWNER, Event::Scroll { id: 1, x: 1, y: 1, delta: -3 }),
+            ]
+        );
+
+        // The menu takes the pointer from clients.
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert_eq!(d.take_events(), [leave(1)]);
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert_eq!(d.take_events(), [motion(1, 1, 1, 0)]);
+
+        // Dragging a title bar sends nothing to clients.
+        let wa = d.window(a).expect("a");
+        point(&mut d, wa.title.x + 30, wa.title.y + 2);
+        d.take_events();
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        point(&mut d, wa.title.x + 60, wa.title.y + 30);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Motion { .. } | Event::Button { .. })));
+
+        // A window closed under the pointer gets no Leave.
+        let wa = d.window(a).expect("a");
+        point(&mut d, wa.content.x + 2, wa.content.y + 2);
+        d.take_events();
+        d.destroy(a);
+        assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Leave { id: 1 })));
+    }
+
+    #[test]
+    fn tray_sits_left_of_the_clock() {
+        let mut d = Desktop::new(1280, 800);
+        let (t, k) = (d.tray_rect(), d.clock_rect());
+        assert!(t.right() < k.x && t.y == k.y && d.bar().contains(t.x, t.y));
+        d.take_damage();
+        d.set_tray("CPU  12%  RAM 0.4/1.0G");
+        assert_eq!(d.take_damage(), [t]);
+        d.set_tray("CPU  12%  RAM 0.4/1.0G");
+        assert!(d.take_damage().is_empty(), "unchanged: nothing to redraw");
+        let img = render_full(&d);
+        let ink = (t.y..t.bottom())
+            .flat_map(|y| (t.x..t.right()).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&img, x, y) == theme::TEXT_DIM)
+            .count();
+        assert!(ink > 50, "tray text drawn ({ink} pixels)");
+    }
+
     #[test]
     fn incremental_frames_match_full_render() {
         let mut d = Desktop::new(1280, 800);

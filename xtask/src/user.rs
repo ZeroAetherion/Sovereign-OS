@@ -24,10 +24,16 @@ pub struct Binaries {
     pub shell: PathBuf,
     /// `/bin/wiretest`.
     pub wiretest: PathBuf,
+    /// `/bin/sovereign-terminal`.
+    pub terminal: PathBuf,
+    /// `/bin/sovereign-monitor`.
+    pub monitor: PathBuf,
 }
 
 /// Build `sovereign-init`, `sovereign-sh`, `sovereign-compositor`,
-/// `sovereign-shell`, `wiretest` and `drmtest` (release, static musl) and check each is a static, interpreter-free, W^X ELF64 executable.
+/// `sovereign-shell`, `wiretest`, `sovereign-terminal`,
+/// `sovereign-monitor` and `drmtest` (release, static musl) and check each
+/// is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
     status(cargo().current_dir(root()).args([
         "build",
@@ -44,6 +50,10 @@ pub fn build() -> Result<Binaries> {
         "sovereign-compositor",
         "--package",
         "sovereign-shell",
+        "--package",
+        "sovereign-terminal",
+        "--package",
+        "sovereign-monitor",
         "--bins",
     ]))?;
     let dir = root().join("target").join(TARGET).join("release");
@@ -54,8 +64,19 @@ pub fn build() -> Result<Binaries> {
         compositor: dir.join("sovereign-compositor"),
         shell: dir.join("sovereign-shell"),
         wiretest: dir.join("wiretest"),
+        terminal: dir.join("sovereign-terminal"),
+        monitor: dir.join("sovereign-monitor"),
     };
-    for p in [&bins.init, &bins.sh, &bins.drmtest, &bins.compositor, &bins.shell, &bins.wiretest] {
+    for p in [
+        &bins.init,
+        &bins.sh,
+        &bins.drmtest,
+        &bins.compositor,
+        &bins.shell,
+        &bins.wiretest,
+        &bins.terminal,
+        &bins.monitor,
+    ] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         elf::check_user(&data).map_err(|e| format!("{}: {e}", p.display()))?;
         println!("xtask: user   {} ({} KiB, static ELF64)", p.display(), data.len() / 1024);

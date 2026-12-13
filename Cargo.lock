@@ -94,6 +94,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sovereign-client"
+version = "0.1.0"
+dependencies = [
+ "sovereign-gfx",
+ "sovereign-sdk",
+ "sovereign-wire",
+]
+
+[[package]]
 name = "sovereign-compositor"
 version = "0.1.0"
 dependencies = [
@@ -121,6 +130,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sovereign-monitor"
+version = "0.1.0"
+dependencies = [
+ "sovereign-client",
+ "sovereign-gfx",
+ "sovereign-sdk",
+ "sovereign-wire",
+]
+
+[[package]]
 name = "sovereign-sdk"
 version = "0.1.0"
 dependencies = [
@@ -138,6 +157,17 @@ dependencies = [
 name = "sovereign-shell"
 version = "0.1.0"
 dependencies = [
+ "sovereign-client",
+ "sovereign-gfx",
+ "sovereign-sdk",
+ "sovereign-wire",
+]
+
+[[package]]
+name = "sovereign-terminal"
+version = "0.1.0"
+dependencies = [
+ "sovereign-client",
  "sovereign-gfx",
  "sovereign-sdk",
  "sovereign-wire",
@@ -170,7 +200,9 @@ dependencies = [
  "sovereign-compositor",
  "sovereign-drmtest",
  "sovereign-gfx",
+ "sovereign-monitor",
  "sovereign-sdk",
  "sovereign-shell",
+ "sovereign-terminal",
  "sovereign-wire",
 ]

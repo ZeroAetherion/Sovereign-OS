@@ -493,16 +493,24 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     s.step("stty size", &[line(&format!("{rows} {cols}"))])?;
     s.step(
         "ls -1 /sbin /bin",
-        &[line("init"), line("sovereign-sh"), line("sovereign-compositor"), line("sovereign-shell"), line("wiretest")],
+        &[
+            line("init"),
+            line("sovereign-sh"),
+            line("sovereign-compositor"),
+            line("sovereign-shell"),
+            line("sovereign-terminal"),
+            line("sovereign-monitor"),
+            line("wiretest"),
+        ],
     )?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
+    // What the terminal's shell wrote on the desktop.
+    s.step("cat /tmp/term.txt", &[line("terminal-ok")])?;
     let from = s.log.len();
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
-    if s.log.since(from).contains("sovereign-shell") {
-        return Err("the desktop shell outlived its compositor".into());
-    }
+    leftovers(&s.log.since(from))?;
     // memfd seals and descriptor passing, as the compositor uses them.
     s.step("wiretest", &[line("wiretest: all 5 checks passed")])?;
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
@@ -528,6 +536,29 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // Back to the desktop (203), then a clean power-off from its menu (200)
     // through init: sync, then ACPI S5.
     desktop::second_session(s)?;
+    Ok(())
+}
+
+/// Nothing of the desktop may outlive it: not the shell, not a terminal or
+/// the monitor, not a program a terminal ran (only the console's
+/// `sovereign-sh` is left), in `ps` output (`PID PPID S COMMAND`).
+fn leftovers(ps: &str) -> Result {
+    let comms: Vec<&str> = ps
+        .lines()
+        .filter_map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+            [pid, _, _, comm] if pid.parse::<u32>().is_ok() => Some(comm),
+            _ => None,
+        })
+        .collect();
+    for gone in ["sovereign-shell", "sovereign-terminal", "sovereign-monitor", "sh"] {
+        if comms.contains(&gone) {
+            return Err(format!("{gone} outlived the desktop session (ps: {comms:?})"));
+        }
+    }
+    let shells = comms.iter().filter(|c| **c == "sovereign-sh").count();
+    if shells != 1 {
+        return Err(format!("{shells} sovereign-sh processes after the desktop, expected only the console's"));
+    }
     Ok(())
 }
 
@@ -617,6 +648,16 @@ mod tests {
         assert!(has_line(t, "smoke-passed"));
         assert!(!has_line(t, "smoke-"));
         assert!(!has_line("x smoke-passed", "smoke-passed"));
+    }
+
+    #[test]
+    fn nothing_of_the_desktop_left() {
+        let ok = "ps\r\n  PID  PPID S COMMAND\r\n    1     0 R init\r\n   40     1 R sovereign-sh\r\n";
+        assert!(leftovers(ok).is_ok());
+        assert!(leftovers(&format!("{ok}\r\n# ")).is_ok(), "the prompt and short lines");
+        assert!(leftovers(&format!("{ok}   41    30 R sh\r\n")).is_err(), "an orphaned `sh -c`");
+        assert!(leftovers(&format!("{ok}   42     1 R sovereign-sh\r\n")).is_err(), "a terminal's shell");
+        assert!(leftovers(&format!("{ok}   43    20 R sovereign-monitor\r\n")).is_err());
     }
 
     #[test]

@@ -9,6 +9,9 @@ members = [
     "crates/sovereign-compositor",
     "crates/sovereign-wire",
     "crates/sovereign-shell",
+    "crates/sovereign-client",
+    "crates/sovereign-terminal",
+    "crates/sovereign-monitor",
     "xtask",
 ]
 # The pinned Popcorn kernel is its own workspace. Excluding it keeps the
@@ -30,6 +33,9 @@ sovereign-gfx = { path = "crates/sovereign-gfx" }
 sovereign-compositor = { path = "crates/sovereign-compositor" }
 sovereign-wire = { path = "crates/sovereign-wire" }
 sovereign-shell = { path = "crates/sovereign-shell" }
+sovereign-client = { path = "crates/sovereign-client" }
+sovereign-terminal = { path = "crates/sovereign-terminal" }
+sovereign-monitor = { path = "crates/sovereign-monitor" }
 
 # Guardrail 1: every crate forbids `unsafe`. Only sovereign-sdk opts out
 # (it declares its own lints) and confines `unsafe` to its `sys` module.

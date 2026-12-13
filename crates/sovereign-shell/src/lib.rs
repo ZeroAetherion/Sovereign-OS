@@ -2,8 +2,12 @@
 //!
 //! The desktop shell: the compositor's first client. It gives the Apps
 //! menu its entries and runs the two built-in apps, Welcome (what the
-//! desktop can do) and Notes (a scratch text area), each in a window drawn
-//! here and shown by the compositor.
+//! desktop can do, with a button per app) and Notes (a scratch text area),
+//! each in a window drawn here and shown by the compositor. Terminal and
+//! Monitor are programs of their own (`/bin/sovereign-terminal`,
+//! `/bin/sovereign-monitor`): choosing one asks the binary to start it
+//! ([`Shell::take_spawns`]), and it connects to the compositor as a
+//! client itself.
 //!
 //! [`Shell`] is the whole client as a deterministic state machine: events
 //! from the compositor go in ([`Shell::handle`]), requests come out
@@ -23,7 +27,7 @@
 
 use sovereign_gfx::color::{Color, rgb};
 use sovereign_gfx::{Damage, Font, Image, Rect};
-use sovereign_wire::{Area, Event, KeyState, LaunchEntry, Request, VERSION};
+use sovereign_wire::{Area, Event, KeyState, LaunchEntry, PointerButton, Request, VERSION};
 
 /// The name the shell gives the compositor.
 pub const NAME: &str = "sovereign-shell";
@@ -36,6 +40,12 @@ pub const WINDOW_TEXT: Color = rgb(0x1c, 0x21, 0x2b);
 pub const WINDOW_DIM: Color = rgb(0x7a, 0x82, 0x93);
 /// Headings and the caret.
 pub const ACCENT: Color = rgb(0x4f, 0x8c, 0xff);
+/// A Welcome button.
+pub const BUTTON: Color = rgb(0xe1, 0xe5, 0xed);
+/// A Welcome button under the pointer.
+pub const BUTTON_HOVER: Color = rgb(0xcf, 0xdc, 0xf7);
+/// Text on a pressed Welcome button (on [`ACCENT`]).
+pub const BUTTON_PRESSED_TEXT: Color = rgb(0xff, 0xff, 0xff);
 
 /// Linux key codes the apps use.
 mod keys {
@@ -43,24 +53,41 @@ mod keys {
     pub const ENTER: u16 = 28;
 }
 
-/// A built-in app; its value is its Apps menu entry id.
+/// An app of the Apps menu; its value is its entry id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
     /// What the desktop can do, and its shortcuts.
     Welcome = 1,
     /// A scratch text area.
     Notes = 2,
+    /// A terminal running `sovereign-sh` (its own program).
+    Terminal = 3,
+    /// CPU, memory and processes (its own program).
+    Monitor = 4,
 }
 
 impl App {
-    /// Both, in menu order.
-    pub const ALL: [App; 2] = [App::Welcome, App::Notes];
+    /// All, in menu order.
+    pub const ALL: [App; 4] = [App::Welcome, App::Notes, App::Terminal, App::Monitor];
+    /// The buttons of the Welcome window, left to right.
+    pub const BUTTONS: [App; 3] = [App::Terminal, App::Monitor, App::Notes];
 
     /// Window title and menu label.
     pub const fn title(self) -> &'static str {
         match self {
             App::Welcome => "Welcome",
             App::Notes => "Notes",
+            App::Terminal => "Terminal",
+            App::Monitor => "Monitor",
+        }
+    }
+
+    /// The program that runs it, for the apps that are not the shell's.
+    pub const fn program(self) -> Option<&'static str> {
+        match self {
+            App::Terminal => Some("/bin/sovereign-terminal"),
+            App::Monitor => Some("/bin/sovereign-monitor"),
+            App::Welcome | App::Notes => None,
         }
     }
 
@@ -69,11 +96,11 @@ impl App {
         App::ALL.into_iter().find(|a| *a as u32 == entry)
     }
 
-    /// Content size in character cells.
+    /// Content size in character cells (the shell's own windows).
     const fn cells(self) -> (u32, u32) {
         match self {
-            App::Welcome => (46, 11),
             App::Notes => (40, 10),
+            _ => (46, 14),
         }
     }
 }
@@ -84,7 +111,7 @@ pub const WELCOME: [&str; 11] = [
     "A pure-Rust desktop on the Popcorn kernel.",
     "",
     "Drag a window by its title bar. The Apps",
-    "button (bottom left) opens Notes, and the",
+    "button (bottom left) opens the apps and the",
     "session menu: Console, Restart, Power off.",
     "",
     "Super          Apps menu",
@@ -107,6 +134,26 @@ struct Window {
     /// A commit is out and not yet answered with `Done`.
     waiting: bool,
     focused: bool,
+    /// Welcome: the button under the pointer.
+    hover: Option<App>,
+    /// Welcome: the button the left button went down on.
+    pressed: Option<App>,
+}
+
+/// Where Welcome's buttons are, in content pixels.
+fn button_rects(m: &Metrics) -> Vec<(App, Rect)> {
+    let y = m.pad + 12 * m.fh;
+    let h = m.fh + m.fh / 2;
+    let mut x = m.pad;
+    App::BUTTONS
+        .iter()
+        .map(|&app| {
+            let w = (app.title().len() as i32 + 4) * m.fw;
+            let r = Rect::new(x, y, w, h);
+            x += w + m.fw;
+            (app, r)
+        })
+        .collect()
 }
 
 /// Font sizes for a screen: the compositor's rule (the font from the
@@ -127,6 +174,7 @@ pub struct Shell {
     serial: u32,
     out: Vec<Request>,
     log: Vec<String>,
+    spawns: Vec<App>,
 }
 
 impl std::fmt::Debug for Shell {
@@ -151,7 +199,19 @@ impl Shell {
             serial: 0,
             out: vec![Request::Hello { version: VERSION, name: NAME.into() }],
             log: Vec::new(),
+            spawns: Vec::new(),
         }
+    }
+
+    /// Apps whose programs the binary should start, in order.
+    pub fn take_spawns(&mut self) -> Vec<App> {
+        std::mem::take(&mut self.spawns)
+    }
+
+    /// Where Welcome's button for `app` is, in its content (once
+    /// connected).
+    pub fn button_rect(&self, app: App) -> Option<Rect> {
+        button_rects(self.m.as_ref()?).into_iter().find_map(|(a, r)| (a == app).then_some(r))
     }
 
     /// Requests to send, in order. An `Attach` must carry a surface with
@@ -227,6 +287,12 @@ impl Shell {
                     self.key(id, code, ch);
                 }
             }
+            Event::Motion { id, x, y, .. } => self.pointer(id, Some((x, y)), None),
+            Event::Leave { id } => self.pointer(id, None, None),
+            Event::Button { id, x, y, button: PointerButton::Left, pressed } => {
+                self.pointer(id, Some((x, y)), Some(pressed));
+            }
+            Event::Button { .. } | Event::Scroll { .. } => {}
             Event::Closed { id } => self.windows.retain(|w| w.id != id),
             Event::Done { id, .. } => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -238,9 +304,49 @@ impl Shell {
         Ok(())
     }
 
-    /// Open `app` (raise it if it is open).
+    /// The pointer over window `id`: at `at` (`None`: it left), with the
+    /// left button going down or up (`press`). Welcome's buttons light up
+    /// under it, show pressed, and open their app when released on.
+    fn pointer(&mut self, id: u32, at: Option<(u32, u32)>, press: Option<bool>) {
+        let Some(m) = self.m else { return };
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.app == App::Welcome) else { return };
+        let under = at.and_then(|(x, y)| {
+            button_rects(&m).into_iter().find_map(|(a, r)| r.contains(x as i32, y as i32).then_some(a))
+        });
+        let (hover, mut pressed) = (under, w.pressed);
+        let mut launch = None;
+        match press {
+            Some(true) => pressed = under,
+            Some(false) => {
+                if pressed.is_some() && pressed == under {
+                    launch = under;
+                }
+                pressed = None;
+            }
+            None => {}
+        }
+        if (hover, pressed) != (w.hover, w.pressed) {
+            w.hover = hover;
+            w.pressed = pressed;
+            paint(&m, w);
+            for (_, r) in button_rects(&m) {
+                w.damage.add(r);
+            }
+        }
+        if let Some(app) = launch {
+            self.log.push(format!("button '{}'", app.title()));
+            self.open(app);
+        }
+    }
+
+    /// Open `app` (raise it if it is open; start the program of an app
+    /// that has one).
     fn open(&mut self, app: App) {
         let Some(m) = self.m else { return };
+        if app.program().is_some() {
+            self.spawns.push(app);
+            return;
+        }
         if let Some(id) = self.window_of(app) {
             self.out.push(Request::Activate { id });
             return;
@@ -258,6 +364,8 @@ impl Shell {
             damage: Damage::new(w, h),
             waiting: false,
             focused: false,
+            hover: None,
+            pressed: None,
         };
         paint(&m, &mut win);
         win.damage.add_screen();
@@ -324,7 +432,20 @@ fn paint(m: &Metrics, w: &mut Window) {
             for (i, line) in WELCOME.iter().enumerate() {
                 c.text(m.font, x0, line_y(i), line, if i == 0 { ACCENT } else { WINDOW_TEXT });
             }
+            for (app, r) in button_rects(m) {
+                let (bg, ink) = if w.pressed == Some(app) && w.hover == Some(app) {
+                    (ACCENT, BUTTON_PRESSED_TEXT)
+                } else if w.hover == Some(app) {
+                    (BUTTON_HOVER, WINDOW_TEXT)
+                } else {
+                    (BUTTON, WINDOW_TEXT)
+                };
+                c.fill_rounded(r, (m.fw / 2).max(2), bg);
+                let tw = m.font.text_width(app.title());
+                c.text(m.font, r.x + (r.w - tw) / 2, r.y + (r.h - m.fh) / 2, app.title(), ink);
+            }
         }
+        App::Terminal | App::Monitor => {}
         App::Notes => {
             let (cols, rows) = App::Notes.cells();
             let (lines, (cx, cy)) = wrap(&w.text, cols as usize, rows as usize);
@@ -358,11 +479,11 @@ mod tests {
     fn opens_welcome_and_lists_its_apps() {
         let mut s = connected();
         let r = s.take_requests();
-        assert!(matches!(&r[0], Request::Launcher { entries } if entries.len() == 2 && entries[1].label == "Notes"));
-        // 46x11 cells of 8x16 plus a cell of padding each side.
-        assert_eq!(r[1], Request::CreateWindow { id: 1, title: "Welcome".into(), width: 384, height: 192 });
-        assert_eq!(r[2], Request::Attach { id: 1, width: 384, height: 192, stride: 384 });
-        assert_eq!(r[3], Request::Commit { id: 1, serial: 1, damage: vec![Area::new(0, 0, 384, 192)] });
+        assert!(matches!(&r[0], Request::Launcher { entries } if entries.len() == 4 && entries[1].label == "Notes"));
+        // 46x14 cells of 8x16 plus a cell of padding each side.
+        assert_eq!(r[1], Request::CreateWindow { id: 1, title: "Welcome".into(), width: 384, height: 240 });
+        assert_eq!(r[2], Request::Attach { id: 1, width: 384, height: 240, stride: 384 });
+        assert_eq!(r[3], Request::Commit { id: 1, serial: 1, damage: vec![Area::new(0, 0, 384, 240)] });
         let img = s.image(1).expect("image");
         assert_eq!(img.pixel(1, 1), Some(WINDOW_BG));
         assert!(img.pixels().contains(&ACCENT), "the heading");
@@ -403,6 +524,55 @@ mod tests {
         assert_eq!(s.window_of(App::Notes), Some(3));
         assert_eq!(s.notes_text(), Some(""));
         assert!(s.handle(Event::Error { message: "no".into() }).is_err());
+    }
+
+    #[test]
+    fn terminal_and_monitor_are_programs() {
+        let mut s = connected();
+        s.take_requests();
+        s.handle(Event::Launch { entry: App::Terminal as u32 }).expect("launch");
+        s.handle(Event::Launch { entry: App::Monitor as u32 }).expect("launch");
+        s.handle(Event::Launch { entry: App::Terminal as u32 }).expect("launch");
+        assert!(s.take_requests().is_empty(), "no window of the shell's own");
+        assert_eq!(s.take_spawns(), [App::Terminal, App::Monitor, App::Terminal]);
+        assert_eq!(App::Terminal.program(), Some("/bin/sovereign-terminal"));
+        assert_eq!(App::Notes.program(), None);
+    }
+
+    #[test]
+    fn welcome_buttons_follow_the_pointer() {
+        let mut s = connected();
+        s.take_requests();
+        s.handle(Event::Done { id: 1, serial: 1 }).expect("done");
+        let r = s.button_rect(App::Terminal).expect("button");
+        let (x, y) = ((r.x + 3) as u32, (r.y + 3) as u32);
+        let before = s.image(1).expect("image").clone();
+        s.handle(Event::Motion { id: 1, x, y, buttons: 0 }).expect("motion");
+        assert_eq!(s.image(1).expect("image").pixel(x, y), Some(BUTTON_HOVER));
+        let reqs = s.take_requests();
+        assert!(matches!(&reqs[..], [Request::Commit { id: 1, damage, .. }] if damage.len() == 3), "{reqs:?}");
+        // Pressed, dragged off and released elsewhere: nothing opens.
+        let press = |pressed, x, y| Event::Button { id: 1, x, y, button: PointerButton::Left, pressed };
+        s.handle(press(true, x, y)).expect("press");
+        assert_eq!(s.image(1).expect("image").pixel(x, y), Some(ACCENT));
+        s.handle(press(false, 1, 1)).expect("release");
+        assert!(s.take_spawns().is_empty());
+        // Pressed and released on it: Terminal starts.
+        s.handle(press(true, x, y)).expect("press");
+        s.handle(press(false, x, y)).expect("release");
+        assert_eq!(s.take_spawns(), [App::Terminal]);
+        assert_eq!(s.take_log(), ["connected: 1280x800, font Spleen 8x16", "button 'Terminal'"]);
+        // The Notes button opens the shell's own window; the right button
+        // does nothing.
+        let n = s.button_rect(App::Notes).expect("button");
+        let (nx, ny) = ((n.x + 2) as u32, (n.y + 2) as u32);
+        s.handle(Event::Button { id: 1, x: nx, y: ny, button: PointerButton::Right, pressed: true }).expect("right");
+        s.handle(press(true, nx, ny)).expect("press");
+        s.handle(press(false, nx, ny)).expect("release");
+        assert!(s.window_of(App::Notes).is_some());
+        // Leaving clears the highlight: the image is as it started.
+        s.handle(Event::Leave { id: 1 }).expect("leave");
+        assert!(s.image(1).expect("image").pixels() == before.pixels());
     }
 
     #[test]

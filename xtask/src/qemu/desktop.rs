@@ -21,9 +21,11 @@ use sovereign_compositor::desktop::{Desktop, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
 use sovereign_compositor::server::{Pixels, Server};
 use sovereign_gfx::{Image, Rect};
+use sovereign_monitor::{Column as MonitorColumn, Monitor};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::session::Handoff;
-use sovereign_shell::Shell;
+use sovereign_shell::{App as ShellApp, Shell};
+use sovereign_terminal::Terminal;
 use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
 use super::{Expect, SH_READY, Smoke, text};
@@ -72,84 +74,165 @@ fn wire<M: Message>(m: &M) -> Result<M> {
     d.next_message::<M>().map_err(|e| e.to_string())?.ok_or_else(|| "message did not decode whole".into())
 }
 
+/// A client program in the model: the shell, or one it started.
+enum App {
+    Shell(Shell),
+    Terminal(Terminal),
+    Monitor(Monitor),
+}
+
+impl App {
+    fn take_requests(&mut self) -> Vec<Request> {
+        match self {
+            App::Shell(a) => a.take_requests(),
+            App::Terminal(a) => a.take_requests(),
+            App::Monitor(a) => a.take_requests(),
+        }
+    }
+
+    fn image(&self, id: u32) -> Option<&Image> {
+        match self {
+            App::Shell(a) => a.image(id),
+            App::Terminal(a) => a.image(id),
+            App::Monitor(a) => a.image(id),
+        }
+    }
+
+    fn handle(&mut self, ev: Event) -> Result {
+        match self {
+            App::Shell(a) => a.handle(ev),
+            App::Terminal(a) => a.handle(ev),
+            App::Monitor(a) => a.handle(ev),
+        }
+    }
+}
+
+/// One client of the model's compositor.
+struct Client {
+    id: u32,
+    app: App,
+    /// Its surfaces, as the client binary keeps them.
+    surfaces: BTreeMap<u32, Rc<RefCell<Image>>>,
+}
+
 /// The desktop session as it should be: the compositor's desktop and
-/// server with the shell as client 1.
+/// server with the shell as client 1, and the Terminal and Monitor
+/// clients the shell starts (their window contents are live data: the
+/// screen comparison leaves those areas out).
 pub struct Model {
     /// The compositor's desktop.
     pub d: Desktop,
     server: Server<Mem>,
-    shell: Shell,
-    client: u32,
-    /// The shell's surfaces, as the shell binary keeps them.
-    surfaces: BTreeMap<u32, Rc<RefCell<Image>>>,
+    clients: Vec<Client>,
     log: Vec<String>,
 }
 
 impl Model {
     /// A fresh `width` x `height` session once the shell connected.
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        let mut server = Server::new();
-        let client = server.connect();
-        let mut m = Self {
-            d: Desktop::new(width, height),
-            server,
-            shell: Shell::new(),
-            client,
-            surfaces: BTreeMap::new(),
-            log: Vec::new(),
-        };
+        let mut m =
+            Self { d: Desktop::new(width, height), server: Server::new(), clients: Vec::new(), log: Vec::new() };
+        m.connect(App::Shell(Shell::new()));
         m.pump()?;
         Ok(m)
     }
 
-    /// Exchange messages until both sides are idle.
+    fn connect(&mut self, app: App) {
+        let id = self.server.connect();
+        self.clients.push(Client { id, app, surfaces: BTreeMap::new() });
+    }
+
+    /// The desktop shell.
+    pub fn shell(&self) -> &Shell {
+        match self.clients.first().map(|c| &c.app) {
+            Some(App::Shell(s)) => s,
+            _ => unreachable!("client 1 is the shell"),
+        }
+    }
+
+    /// The newest monitor.
+    pub fn monitor(&self) -> Option<&Monitor> {
+        self.clients.iter().rev().find_map(|c| match &c.app {
+            App::Monitor(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The program of the newest terminal window ends: it closes the window.
+    pub fn end_terminal(&mut self) -> Result {
+        let t = self.clients.iter_mut().rev().find_map(|c| match &mut c.app {
+            App::Terminal(t) if t.image(sovereign_terminal::WINDOW).is_some() => Some(t),
+            _ => None,
+        });
+        t.ok_or("model: no terminal window")?.close();
+        self.pump()
+    }
+
+    /// Exchange messages until every side is idle.
     fn pump(&mut self) -> Result {
         for _ in 0..1000 {
-            let reqs = self.shell.take_requests();
-            let mut busy = !reqs.is_empty();
-            for req in reqs {
-                // The shell binary's side.
-                let surface = match &req {
-                    Request::Attach { id, .. } => {
-                        let img = self.shell.image(*id).ok_or("attach without an image")?.clone();
-                        let rc = Rc::new(RefCell::new(img));
-                        self.surfaces.insert(*id, rc.clone());
-                        Some(Mem(rc))
-                    }
-                    Request::Commit { id, damage, .. } => {
-                        if let (Some(img), Some(surf)) = (self.shell.image(*id), self.surfaces.get(id)) {
-                            let mut surf = surf.borrow_mut();
-                            let whole = [Area::new(0, 0, surf.width(), surf.height())];
-                            for a in if damage.is_empty() { &whole[..] } else { &damage[..] } {
-                                let Some(a) = a.clip(surf.width(), surf.height()) else { continue };
-                                for y in a.y..a.y + a.h {
-                                    let (x0, x1) = (a.x as usize, (a.x + a.w) as usize);
-                                    surf.row_mut(y)[x0..x1].copy_from_slice(&img.row(y)[x0..x1]);
+            let mut busy = false;
+            for c in &mut self.clients {
+                let reqs = c.app.take_requests();
+                busy |= !reqs.is_empty();
+                for req in reqs {
+                    // The client binary's side (sovereign_client::Connection).
+                    let surface = match &req {
+                        Request::Attach { id, .. } => {
+                            let img = c.app.image(*id).ok_or("attach without an image")?.clone();
+                            let rc = Rc::new(RefCell::new(img));
+                            c.surfaces.insert(*id, rc.clone());
+                            Some(Mem(rc))
+                        }
+                        Request::Commit { id, damage, .. } => {
+                            if let (Some(img), Some(surf)) = (c.app.image(*id), c.surfaces.get(id)) {
+                                let mut surf = surf.borrow_mut();
+                                let whole = [Area::new(0, 0, surf.width(), surf.height())];
+                                for a in if damage.is_empty() { &whole[..] } else { &damage[..] } {
+                                    let Some(a) = a.clip(surf.width(), surf.height()) else { continue };
+                                    for y in a.y..a.y + a.h {
+                                        let (x0, x1) = (a.x as usize, (a.x + a.w) as usize);
+                                        surf.row_mut(y)[x0..x1].copy_from_slice(&img.row(y)[x0..x1]);
+                                    }
                                 }
                             }
+                            None
                         }
-                        None
-                    }
-                    _ => None,
-                };
-                let req = wire(&req)?;
-                self.server.handle(&mut self.d, self.client, req, surface).map_err(|e| format!("model: {e}"))?;
+                        _ => None,
+                    };
+                    let req = wire(&req)?;
+                    self.server.handle(&mut self.d, c.id, req, surface).map_err(|e| format!("model: {e}"))?;
+                }
             }
             self.server.route(&mut self.d);
-            let events = self.server.take_events(self.client);
-            busy |= !events.is_empty();
-            for ev in events {
-                let ev: Event = wire(&ev)?;
-                self.shell.handle(ev).map_err(|e| format!("model shell: {e}"))?;
+            let mut spawned = Vec::new();
+            for c in &mut self.clients {
+                let events = self.server.take_events(c.id);
+                busy |= !events.is_empty();
+                for ev in events {
+                    let ev: Event = wire(&ev)?;
+                    c.app.handle(ev).map_err(|e| format!("model client {}: {e}", c.id))?;
+                }
+                if let App::Shell(sh) = &mut c.app {
+                    spawned.extend(sh.take_spawns());
+                }
+                let app = &c.app;
+                c.surfaces.retain(|id, _| app.image(*id).is_some());
             }
-            let shell = &self.shell;
-            self.surfaces.retain(|id, _| shell.image(*id).is_some());
+            for app in spawned {
+                busy = true;
+                match app {
+                    ShellApp::Terminal => self.connect(App::Terminal(Terminal::new())),
+                    ShellApp::Monitor => self.connect(App::Monitor(Monitor::new())),
+                    other => return Err(format!("model: the shell started {other:?}")),
+                }
+            }
             self.log.extend(self.d.take_log());
             if !busy {
                 return Ok(());
             }
         }
-        Err("model: the shell and the compositor never settle".into())
+        Err("model: the clients and the compositor never settle".into())
     }
 
     /// Apply one input event.
@@ -169,6 +252,17 @@ impl Model {
         let mut img = Image::new(w as u32, h as u32, 0);
         self.d.render(&mut img.canvas(), Rect::new(0, 0, w, h));
         img
+    }
+
+    /// What a screenshot may differ in: the clock, the CPU/RAM tray, and
+    /// the contents of Terminal and Monitor windows (live output and
+    /// `/proc` data).
+    pub fn live_areas(&self) -> Vec<Rect> {
+        let mut out = vec![self.d.clock_rect(), self.d.tray_rect()];
+        for title in [sovereign_terminal::TITLE, sovereign_monitor::TITLE] {
+            out.extend(self.d.windows_titled(title).into_iter().filter(|w| !w.minimized).map(|w| w.content));
+        }
+        out
     }
 }
 
@@ -234,7 +328,7 @@ impl Session {
                     want.height()
                 ));
             }
-            match shot.compare(&want, &[self.d().clock_rect()]) {
+            match shot.compare(&want, &self.m.live_areas()) {
                 Ok(()) => {
                     println!("xtask: smoke  screen '{name}' matches the reference frame");
                     return Ok(());
@@ -367,6 +461,8 @@ pub fn first_session(s: &mut Smoke) -> Result {
     s.wait_for(from, &[line_of("closed 'Notes'")], STEP, "close button")?;
     ds.expect_screen(s, "closed")?;
 
+    apps_steps(s, &mut ds)?;
+
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
     // Popcorn v3.1.2): no echo on the console, no line for the shell to run.
@@ -377,6 +473,7 @@ pub fn first_session(s: &mut Smoke) -> Result {
         from,
         &[
             text("sovereign-shell: the compositor closed the connection"),
+            text("sovereign-monitor: the compositor closed the connection"),
             line_of("exiting: console session requested (exit code 202)"),
             text("ended: exit code 202; switching to the console session"),
             text(SH_READY),
@@ -387,6 +484,124 @@ pub fn first_session(s: &mut Smoke) -> Result {
     )?;
     no_console_leak(&s.log.since(typed_from))?;
     println!("xtask: smoke  console session after the desktop; no desktop keystroke reached the console terminal");
+    Ok(())
+}
+
+/// Open an app from the Apps menu.
+fn from_menu(s: &mut Smoke, ds: &mut Session, label: &str) -> Result {
+    let from = s.log.len();
+    let apps = ds.d().apps_button();
+    ds.click_on(s, apps)?;
+    s.wait_for(from, &[line_of("menu opened")], STEP, "Apps button")?;
+    let item = ds.d().menu_item_labeled(label).ok_or_else(|| format!("no {label} menu item"))?;
+    ds.click_on(s, item)
+}
+
+/// The pid in `sovereign-terminal: started /bin/sovereign-sh (pid N)`.
+fn terminal_shell_pid(log: &str) -> Option<u32> {
+    let rest = log.rsplit_once("sovereign-terminal: started /bin/sovereign-sh (pid ")?.1;
+    rest.split(')').next()?.parse().ok()
+}
+
+/// Pointer events reach clients (Welcome's buttons light up, press and
+/// open the Terminal; the Monitor sorts on a click), a terminal runs
+/// `sovereign-sh` on a pty and closes when it exits, and closing a
+/// terminal window ends the program's whole session (Popcorn sends no
+/// `SIGHUP`, PUI-6), grandchildren included.
+fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
+    let b = ds.m.shell().button_rect(ShellApp::Terminal).ok_or("no Terminal button")?;
+    let b = b.offset(w.content.x, w.content.y);
+    ds.move_to(s, b.x + b.w / 2, b.y + b.h / 2)?;
+    ds.expect_screen(s, "button-hover")?;
+    ds.button(s, true)?;
+    ds.expect_screen(s, "button-pressed")?;
+    let from = s.log.len();
+    ds.button(s, false)?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal did not open in the model")?.frame;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-shell: button 'Terminal'"),
+            text("sovereign-shell: started /bin/sovereign-terminal (pid "),
+            text("sovereign-terminal: started /bin/sovereign-sh (pid "),
+            line_of(&format!("opened 'Terminal' at {},{}", t.x, t.y)),
+        ],
+        STEP,
+        "Terminal from the Welcome button",
+    )?;
+    ds.expect_screen(s, "terminal")?;
+    // Typed into the terminal: the pty's shell runs it, then exits 3, which
+    // closes the window. (The file is checked from the console later.)
+    let from = s.log.len();
+    println!("xtask: smoke  terminal: echo terminal-ok > /tmp/term.txt; exit 3");
+    ds.type_text(s, "echo terminal-ok > /tmp/term.txt\nexit 3\n")?;
+    s.wait_for(
+        from,
+        &[text("ended: exit code 3; closing the window"), line_of("closed 'Terminal'")],
+        STEP,
+        "the terminal's shell exits",
+    )?;
+    ds.m.end_terminal()?;
+    ds.expect_screen(s, "terminal-exited")?;
+
+    // The Monitor from the Apps menu; a click on its MEM heading reaches it.
+    let from = s.log.len();
+    from_menu(s, ds, "Monitor")?;
+    let mw = ds.d().window_titled("Monitor").ok_or("Monitor did not open in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of("launch 'Monitor'"),
+            text("sovereign-shell: started /bin/sovereign-monitor (pid "),
+            line_of(&format!("opened 'Monitor' at {},{}", mw.frame.x, mw.frame.y)),
+        ],
+        STEP,
+        "Monitor from the Apps menu",
+    )?;
+    ds.expect_screen(s, "monitor")?;
+    let h = ds.m.monitor().and_then(|m| m.heading_rect(MonitorColumn::Mem)).ok_or("no MEM heading")?;
+    let h = h.offset(mw.content.x, mw.content.y);
+    let from = s.log.len();
+    ds.click_on(s, h)?;
+    s.wait_for(from, &[text("sovereign-monitor: sorted by MEM")], STEP, "click on the Monitor's MEM heading")?;
+
+    // A second terminal runs a program with a child of its own; closing the
+    // window ends both (no SIGHUP from the kernel: the terminal does it).
+    let from = s.log.len();
+    from_menu(s, ds, "Terminal")?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal did not open in the model")?;
+    if !t.focused {
+        return Err("the new terminal does not have the keyboard".into());
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of("launch 'Terminal'"),
+            text("sovereign-terminal: started /bin/sovereign-sh (pid "),
+            line_of(&format!("opened 'Terminal' at {},{}", t.frame.x, t.frame.y)),
+        ],
+        STEP,
+        "Terminal from the Apps menu",
+    )?;
+    let pid = terminal_shell_pid(&s.log.since(from)).ok_or("unreadable terminal start line")?;
+    println!("xtask: smoke  terminal: /bin/sh -c 'sleep 600'");
+    ds.type_text(s, "/bin/sh -c 'sleep 600'\n")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = s.log.len();
+    // Alt+F4 (it is focused; a cascaded window's close button may be off
+    // the screen): the terminal gets the same `Closed` as from its button.
+    ds.chord(s, &["alt", "f4"], &[keys::LEFTALT, keys::F4])?;
+    let ended = format!("sovereign-terminal: window closed: ended session {pid} (");
+    s.wait_for(from, &[text(&ended), line_of("closed 'Terminal'")], STEP, "close the terminal")?;
+    let log = s.log.since(from);
+    let rest = log.split_once(ended.as_str()).map(|(_, r)| r).unwrap_or_default();
+    let signals: usize = rest.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    if signals < 2 {
+        return Err(format!("closing the terminal signalled {signals} process(es); its shell and `sh -c` are two"));
+    }
+    println!("xtask: smoke  terminal closed: session {pid} ended ({signals} signals, no SIGHUP needed)");
+    ds.expect_screen(s, "terminal-closed")?;
     Ok(())
 }
 
@@ -472,7 +687,7 @@ mod tests {
         let mut m = Model::new(1280, 800).expect("model");
         let mut screen = Memory::new(1280, 800);
         let log = m.take_log();
-        assert_eq!(log[0], "opened 'Welcome' at 447,183");
+        assert_eq!(log[0], "opened 'Welcome' at 447,167");
         assert!(m.d.window_titled("Welcome").expect("open").focused);
         let check = |m: &mut Model, screen: &mut Memory, what: &str| {
             draw_frame(&mut m.d, screen).expect("draw");
@@ -497,7 +712,7 @@ mod tests {
                 m.input(Input::Key { code: keys::LEFTSHIFT, pressed: false }).expect("key");
             }
         }
-        assert_eq!(m.shell.notes_text(), Some("Hi!"));
+        assert_eq!(m.shell().notes_text(), Some("Hi!"));
         check(&mut m, &mut screen, "typed");
         // The text is on screen, in the window's content area.
         let frame = m.frame();
@@ -508,9 +723,37 @@ mod tests {
         assert!(ink > 20, "typed text drawn ({ink} pixels)");
         click(&mut m, n.close);
         assert!(m.d.window_titled("Notes").is_none());
-        assert_eq!(m.shell.notes_text(), None, "the shell heard the close");
+        assert_eq!(m.shell().notes_text(), None, "the shell heard the close");
         check(&mut m, &mut screen, "closed");
         assert!(m.take_log().iter().all(|l| !l.contains("Hi")), "typed text is never logged");
+
+        // Welcome's Terminal button: pointer events reach the shell, which
+        // starts a terminal client; its content is a live area.
+        let w = m.d.window_titled("Welcome").expect("Welcome");
+        let b = m.shell().button_rect(ShellApp::Terminal).expect("button").offset(w.content.x, w.content.y);
+        let idle = m.frame();
+        let (px, py) = m.d.pointer();
+        m.input(Input::Motion { dx: b.x + 2 - px, dy: b.y + 2 - py }).expect("move");
+        assert_ne!(m.frame().pixel((b.x + 1) as u32, (b.y + 4) as u32), idle.pixel((b.x + 1) as u32, (b.y + 4) as u32));
+        check(&mut m, &mut screen, "hover");
+        click(&mut m, b);
+        let t = m.d.window_titled("Terminal").expect("the shell started a terminal");
+        assert!(t.focused);
+        assert!(m.live_areas().contains(&t.content));
+        check(&mut m, &mut screen, "terminal");
+        m.end_terminal().expect("program ends");
+        assert!(m.d.window_titled("Terminal").is_none());
+        // The Monitor from the menu; its MEM heading sorts.
+        let apps = m.d.apps_button();
+        click(&mut m, apps);
+        let item = m.d.menu_item_labeled("Monitor").expect("menu entry");
+        click(&mut m, item);
+        let mw = m.d.window_titled("Monitor").expect("monitor");
+        let h = m.monitor().and_then(|x| x.heading_rect(MonitorColumn::Mem)).expect("heading");
+        click(&mut m, h.offset(mw.content.x, mw.content.y));
+        assert_eq!(m.monitor().map(Monitor::sort), Some(MonitorColumn::Mem));
+        assert_eq!(m.live_areas().len(), 3, "clock, tray, Monitor content");
+        check(&mut m, &mut screen, "monitor");
     }
 
     #[test]

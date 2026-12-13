@@ -273,9 +273,22 @@ hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
   it (`ENXIO` with none); `/proc/<pid>/stat` reports session, `tty_nr` and
   `tpgid`.
 
-**Sovereign side (planned, Phase 2 milestone 4).** `sovereign-sdk::pty` and
-`sovereign-terminal`. Because closing the master sends no `SIGHUP`, the
-terminal must end and reap its child's session itself when a window closes.
+**Sovereign side (done, Phase 2 milestone 4).**
+- `sovereign-sdk::pty::spawn` opens `/dev/ptmx`, unlocks it, opens
+  `/dev/pts/N` and sets the size, all in the parent. The child runs
+  `setsid` + `TIOCSCTTY` in a `pre_exec` hook. That hook is the one new
+  `unsafe` block, in `sys/pty.rs`; it makes two raw syscalls and does not
+  allocate.
+- Popcorn refuses `kill(-pgid)` (`EPERM`; every process is its own group).
+  So `Child::terminate` first signals the leader's group, then signals
+  each process whose `/proc/<pid>/stat` session is the child's. `ESRCH`
+  counts as already gone. After a grace period it sends `SIGKILL` and
+  reaps the leader.
+- `sovereign-terminal` ends the session itself when its window closes or
+  the compositor goes. It closes its window when the shell exits.
+- The smoke test checks both paths. It closes a terminal running
+  `sh -c 'sleep 600'` and expects at least 2 signals, then checks that
+  `ps` shows no `sh` left after the desktop.
 
 ---
 
@@ -354,10 +367,20 @@ is the rest.
 - `/proc/loadavg`: the Linux fixed-point 1/5/15-minute averages, sampled
   every 5 s.
 
-**Sovereign side (planned, Phase 2 milestone 4).** `sovereign-monitor` and
-the bottom bar's CPU readout. Usage comes from deltas of `user + system`
-over `user + system + idle`; the always-zero fields are parsed but never
-shown as measured values.
+**Sovereign side (done, Phase 2 milestone 4).**
+- `sovereign-sdk::sysinfo` parses `/proc/stat` (`CpuTimes`, every field),
+  `/proc/loadavg` and the session and CPU-tick fields of
+  `/proc/<pid>/stat`.
+- Usage is the share of busy ticks between two samples: Δ(total − idle −
+  iowait) / Δtotal.
+- `irq`, `softirq` and `steal` count as busy time on a kernel that reports
+  them. Popcorn reports 0, so they add nothing. They are never shown.
+- No tick between two samples, or only one sample, means no reading: `--`,
+  never 0 % and never a division by zero.
+- The compositor's bar tray samples once a second and shows `CPU 12%  RAM
+  0.4/1.0G`. `sovereign-monitor` shows overall and per-CPU usage, memory,
+  load, uptime, and per-process CPU% (ticks over one CPU's ticks) and
+  resident memory.
 
 ---
 

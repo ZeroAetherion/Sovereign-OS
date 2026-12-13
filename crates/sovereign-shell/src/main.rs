@@ -3,20 +3,19 @@
 //! The compositor starts it once it listens at `sovereign_wire::SOCKET`.
 //! Each window gets a sealed memfd [`Surface`] at its `Attach`; before
 //! every commit the damaged rows of the shell's image are copied into it.
-//! The shell ends when the compositor closes the connection (exit 0) or
-//! refuses it (exit 1).
+//! It starts the Terminal and Monitor programs when asked
+//! ([`Shell::take_spawns`]) and reaps them; they connect to the compositor
+//! themselves. The shell ends when the compositor closes the connection
+//! (exit 0, after giving its programs a moment to end: they see the
+//! compositor go too) or refuses it (exit 1).
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use sovereign_gfx::Image;
-use sovereign_sdk::shm::Surface;
-use sovereign_sdk::unix::Stream;
+use sovereign_client::Connection;
 use sovereign_shell::Shell;
-use sovereign_wire::{Area, Decoder, Event, Message, Request, SOCKET};
 
 macro_rules! log {
     ($($t:tt)*) => { println!("sovereign-shell: {}", format_args!($($t)*)) };
@@ -24,6 +23,56 @@ macro_rules! log {
 
 /// How long to keep trying to connect.
 const CONNECT_FOR: Duration = Duration::from_secs(5);
+/// Most programs (Terminal, Monitor) running at once: the compositor takes
+/// 8 clients, one of them the shell.
+const MAX_PROGRAMS: usize = 6;
+/// How long programs get to end once the compositor is gone.
+const PROGRAMS_END_FOR: Duration = Duration::from_millis(800);
+
+/// Programs the shell started.
+#[derive(Default)]
+struct Programs {
+    running: Vec<(&'static str, Child)>,
+}
+
+impl Programs {
+    fn start(&mut self, program: &'static str) {
+        self.reap();
+        if self.running.len() >= MAX_PROGRAMS {
+            log!("not starting {program}: {MAX_PROGRAMS} programs running");
+            return;
+        }
+        match Command::new(program).spawn() {
+            Ok(c) => {
+                log!("started {program} (pid {})", c.id());
+                self.running.push((program, c));
+            }
+            Err(e) => log!("cannot start {program}: {e}"),
+        }
+    }
+
+    /// Reap the programs that ended.
+    fn reap(&mut self) {
+        self.running.retain_mut(|(program, c)| match c.try_wait() {
+            Ok(Some(st)) => {
+                log!("{program} (pid {}) ended: {}", c.id(), sovereign_sdk::process::Exit::from(st));
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        });
+    }
+
+    /// Wait a moment for every program to end (they leave when the
+    /// compositor does); ones still running are left to the kernel.
+    fn wait_all(&mut self) {
+        let end = Instant::now() + PROGRAMS_END_FOR;
+        while !self.running.is_empty() && Instant::now() < end {
+            self.reap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
 
 fn main() -> ExitCode {
     if std::env::args().nth(1).is_some_and(|a| a == "-h" || a == "--help") {
@@ -39,95 +88,43 @@ fn main() -> ExitCode {
     }
 }
 
-fn connect() -> Result<Stream, String> {
-    let start = Instant::now();
-    loop {
-        match Stream::connect(SOCKET) {
-            Ok(s) => return Ok(s),
-            Err(e) if start.elapsed() > CONNECT_FOR => return Err(format!("connect to @{SOCKET}: {e}")),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-}
-
-/// Send all of `bytes`, `surface` riding on the first one.
-fn send_all(stream: &Stream, mut bytes: &[u8], mut surface: Option<&Surface>) -> Result<(), String> {
-    while !bytes.is_empty() {
-        let n = stream.send(bytes, surface).map_err(|e| format!("send: {e}"))?;
-        if n == 0 {
-            return Err("send: connection closed".into());
-        }
-        bytes = &bytes[n..];
-        surface = None;
-    }
-    Ok(())
-}
-
-/// Copy `area` of `img` into `surface` (same size).
-fn copy(img: &Image, surface: &mut Surface, area: Area) {
-    let Some(a) = area.clip(surface.width().min(img.width()), surface.height().min(img.height())) else { return };
-    let stride = surface.width() as usize;
-    let px = surface.pixels();
-    for y in a.y..a.y + a.h {
-        let (x0, x1) = (a.x as usize, (a.x + a.w) as usize);
-        let at = y as usize * stride;
-        px[at + x0..at + x1].copy_from_slice(&img.row(y)[x0..x1]);
-    }
+fn run() -> Result<(), String> {
+    let mut conn = Connection::connect(CONNECT_FOR)?;
+    let mut programs = Programs::default();
+    let result = serve(&mut conn, &mut programs);
+    programs.wait_all();
+    result
 }
 
 /// Send the shell's requests, with surfaces.
-fn flush(stream: &Stream, shell: &mut Shell, surfaces: &mut BTreeMap<u32, Surface>) -> Result<(), String> {
-    for req in shell.take_requests() {
-        let mut attach = None;
-        match &req {
-            Request::Attach { id, width, height, .. } => {
-                let img = shell.image(*id).ok_or("attach for a window the shell lacks")?;
-                let mut s = Surface::new(*width, *height).map_err(|e| format!("surface: {e}"))?;
-                copy(img, &mut s, Area::new(0, 0, *width, *height));
-                surfaces.insert(*id, s);
-                attach = Some(*id);
-            }
-            Request::Commit { id, damage, .. } => {
-                let (Some(img), Some(s)) = (shell.image(*id), surfaces.get_mut(id)) else { continue };
-                let whole = [Area::new(0, 0, s.width(), s.height())];
-                for a in if damage.is_empty() { &whole[..] } else { &damage[..] } {
-                    copy(img, s, *a);
-                }
-            }
-            _ => {}
-        }
-        let mut bytes = Vec::new();
-        req.encode(&mut bytes);
-        send_all(stream, &bytes, attach.and_then(|id| surfaces.get(&id)))?;
-    }
+fn flush(conn: &mut Connection, shell: &mut Shell) -> Result<(), String> {
+    let reqs = shell.take_requests();
+    conn.send(reqs, |id| shell.image(id))?;
     // Surfaces of windows the user closed.
-    surfaces.retain(|id, _| shell.image(*id).is_some());
+    conn.retain_windows(|id| shell.image(id).is_some());
     Ok(())
 }
 
-fn run() -> Result<(), String> {
-    let stream = connect()?;
+fn serve(conn: &mut Connection, programs: &mut Programs) -> Result<(), String> {
     let mut shell = Shell::new();
-    let mut surfaces = BTreeMap::new();
-    let mut decoder = Decoder::new();
-    let mut buf = vec![0u8; 16 << 10];
-    flush(&stream, &mut shell, &mut surfaces)?;
+    flush(conn, &mut shell)?;
     loop {
-        let mut fds = Vec::new();
-        let n = stream.recv(&mut buf, &mut fds).map_err(|e| format!("recv: {e}"))?;
-        if n == 0 {
+        let Some(events) = conn.recv()? else {
             log!("the compositor closed the connection");
             return Ok(());
-        }
-        // The compositor never sends descriptors: drop (close) any.
-        drop(fds);
-        decoder.push(&buf[..n]).map_err(|e| e.to_string())?;
-        while let Some(ev) = decoder.next_message::<Event>().map_err(|e| e.to_string())? {
+        };
+        for ev in events {
             shell.handle(ev)?;
         }
         for line in shell.take_log() {
             log!("{line}");
         }
-        flush(&stream, &mut shell, &mut surfaces)?;
+        for app in shell.take_spawns() {
+            if let Some(program) = app.program() {
+                programs.start(program);
+            }
+        }
+        programs.reap();
+        flush(conn, &mut shell)?;
     }
 }

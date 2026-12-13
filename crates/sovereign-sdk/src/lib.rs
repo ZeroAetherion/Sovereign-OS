@@ -22,6 +22,8 @@
 //! * [`unix`]: `AF_UNIX` stream sockets that carry surfaces
 //!   (`SCM_RIGHTS`): the compositor protocol's transport.
 //! * [`poll`]: waiting on several of those at once (`epoll`).
+//! * [`pty`]: pseudo-terminals: a program started on one as the leader
+//!   of its own session, and ending that whole session.
 //!
 //! ## Unsafe policy
 //!
@@ -30,8 +32,9 @@
 //! (`clippy::undocumented_unsafe_blocks` is denied, and `cargo xtask check`
 //! scans for it). `rustix` provides safe wrappers for almost every syscall, and `sys` wraps the few that need `unsafe`: DRM and evdev
 //! ioctls (raw opcodes with user pointers), `mmap` of dumb buffers and
-//! surface memfds, and the volatile copy-out of surfaces other processes
-//! write.
+//! surface memfds, the volatile copy-out of surfaces other processes
+//! write, and the `setsid` + `TIOCSCTTY` hook a child runs between `fork`
+//! and `exec`.
 //!
 //! Typed wrappers for `popcorn-ring`, `popcorn-bus`, `popcorn-cap` and
 //! `popcorn-attest` are added once Popcorn exposes their Ring-3 ABI (today
@@ -45,6 +48,7 @@ pub mod evdev;
 pub mod poll;
 pub mod power;
 pub mod process;
+pub mod pty;
 pub mod session;
 pub mod shm;
 mod sys;

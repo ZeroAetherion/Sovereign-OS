@@ -40,7 +40,14 @@
 //!    The compositor keeps its own shortcuts (Super, Alt+Tab, Alt+F4,
 //!    Ctrl+Alt+Backspace) and the session menu: clients cannot power off,
 //!    restart or switch sessions.
-//! 5. When the user closes a window it is gone at once and its owner gets
+//! 5. The pointer: the window whose content is under it gets
+//!    [`Event::Motion`] (at most one per round: motion is coalesced),
+//!    [`Event::Button`] and [`Event::Scroll`], in content pixels, and
+//!    [`Event::Leave`] when the pointer moves off it. A button pressed in a
+//!    window holds the pointer there until every button is up (motion and
+//!    the release go to it, positions clamped to its content). Title bars,
+//!    borders, the bar, the menu and the cursor stay the compositor's.
+//! 6. When the user closes a window it is gone at once and its owner gets
 //!    [`Event::Closed`]; requests that still name it are ignored.
 //!
 //! A client that breaks the rules gets [`Event::Error`] and is
@@ -50,8 +57,8 @@
 
 use std::fmt;
 
-/// Protocol version.
-pub const VERSION: u16 = 1;
+/// Protocol version (2: pointer events).
+pub const VERSION: u16 = 2;
 /// The compositor's abstract socket name.
 pub const SOCKET: &str = "sovereign/wire-1";
 /// Header bytes (`op`, `len`).
@@ -196,6 +203,27 @@ pub mod mods {
     pub const ALL: u8 = 31;
 }
 
+/// Pointer buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerButton {
+    /// Left (primary).
+    Left = 1,
+    /// Right.
+    Right = 2,
+    /// Middle.
+    Middle = 3,
+}
+
+impl PointerButton {
+    /// Its bit in [`Event::Motion`]'s `buttons`.
+    pub const fn bit(self) -> u8 {
+        1 << (self as u8 - 1)
+    }
+}
+
+/// Every bit of [`Event::Motion`]'s `buttons`.
+pub const BUTTONS_ALL: u8 = 7;
+
 /// Compositor to client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -232,6 +260,48 @@ pub enum Event {
         mods: u8,
         /// The character it types (US layout), if any.
         ch: Option<char>,
+    },
+    /// The pointer moved over the window's content (or, holding a
+    /// button pressed there, anywhere: then clamped to the content).
+    Motion {
+        /// Window.
+        id: u32,
+        /// Column in the content.
+        x: u32,
+        /// Row in the content.
+        y: u32,
+        /// Buttons held ([`PointerButton::bit`]s).
+        buttons: u8,
+    },
+    /// A pointer button went down or up over the window's content.
+    Button {
+        /// Window.
+        id: u32,
+        /// Column in the content.
+        x: u32,
+        /// Row in the content.
+        y: u32,
+        /// Which.
+        button: PointerButton,
+        /// Down (`true`) or up.
+        pressed: bool,
+    },
+    /// The wheel turned over the window's content.
+    Scroll {
+        /// Window.
+        id: u32,
+        /// Column in the content.
+        x: u32,
+        /// Row in the content.
+        y: u32,
+        /// Detents, up (away from the user) positive.
+        delta: i16,
+    },
+    /// The pointer left the window's content (or the window stopped
+    /// getting pointer events: the menu opened).
+    Leave {
+        /// Window.
+        id: u32,
     },
     /// The user closed the window; it is gone.
     Closed {
@@ -391,6 +461,10 @@ mod op {
     pub const CLOSED: u16 = 0x85;
     pub const DONE: u16 = 0x86;
     pub const ERROR: u16 = 0x87;
+    pub const MOTION: u16 = 0x88;
+    pub const BUTTON: u16 = 0x89;
+    pub const SCROLL: u16 = 0x8a;
+    pub const LEAVE: u16 = 0x8b;
 }
 
 impl Request {
@@ -499,6 +573,26 @@ impl Message for Event {
                 w.u8(*mods & mods::ALL);
                 w.u32(ch.map_or(0, u32::from));
             }),
+            Event::Motion { id, x, y, buttons } => frame(op::MOTION, out, |w| {
+                for v in [*id, *x, *y] {
+                    w.u32(v);
+                }
+                w.u8(*buttons & BUTTONS_ALL);
+            }),
+            Event::Button { id, x, y, button, pressed } => frame(op::BUTTON, out, |w| {
+                for v in [*id, *x, *y] {
+                    w.u32(v);
+                }
+                w.u8(*button as u8);
+                w.u8(u8::from(*pressed));
+            }),
+            Event::Scroll { id, x, y, delta } => frame(op::SCROLL, out, |w| {
+                for v in [*id, *x, *y] {
+                    w.u32(v);
+                }
+                w.u16(*delta as u16);
+            }),
+            Event::Leave { id } => frame(op::LEAVE, out, |w| w.u32(*id)),
             Event::Closed { id } => frame(op::CLOSED, out, |w| w.u32(*id)),
             Event::Done { id, serial } => frame(op::DONE, out, |w| {
                 w.u32(*id);
@@ -540,6 +634,31 @@ impl Message for Event {
                 };
                 Event::Key { id, code, state, mods, ch }
             }
+            op::MOTION => {
+                let (id, x, y) = (r.u32()?, r.u32()?, r.u32()?);
+                let buttons = r.u8()?;
+                if buttons & !BUTTONS_ALL != 0 {
+                    return Err(WireError::Malformed("button bits"));
+                }
+                Event::Motion { id, x, y, buttons }
+            }
+            op::BUTTON => {
+                let (id, x, y) = (r.u32()?, r.u32()?, r.u32()?);
+                let button = match r.u8()? {
+                    1 => PointerButton::Left,
+                    2 => PointerButton::Right,
+                    3 => PointerButton::Middle,
+                    _ => return Err(WireError::Malformed("pointer button")),
+                };
+                let pressed = match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::Malformed("button state")),
+                };
+                Event::Button { id, x, y, button, pressed }
+            }
+            op::SCROLL => Event::Scroll { id: r.u32()?, x: r.u32()?, y: r.u32()?, delta: r.u16()? as i16 },
+            op::LEAVE => Event::Leave { id: r.u32()? },
             op::CLOSED => Event::Closed { id: r.u32()? },
             op::DONE => Event::Done { id: r.u32()?, serial: r.u32()? },
             op::ERROR => Event::Error { message: r.str()? },
@@ -640,6 +759,12 @@ mod tests {
             Event::Key { id: 7, code: 30, state: KeyState::Pressed, mods: mods::SHIFT, ch: Some('A') },
             Event::Key { id: 7, code: 14, state: KeyState::Repeated, mods: 0, ch: None },
             Event::Key { id: 7, code: 30, state: KeyState::Released, mods: mods::ALL, ch: Some('é') },
+            Event::Motion { id: 7, x: 0, y: 175, buttons: PointerButton::Left.bit() | PointerButton::Middle.bit() },
+            Event::Button { id: 7, x: 335, y: 0, button: PointerButton::Right, pressed: true },
+            Event::Button { id: 7, x: 1, y: 2, button: PointerButton::Left, pressed: false },
+            Event::Scroll { id: 7, x: 3, y: 4, delta: -2 },
+            Event::Scroll { id: 7, x: 3, y: 4, delta: i16::MAX },
+            Event::Leave { id: 7 },
             Event::Closed { id: 7 },
             Event::Done { id: 7, serial: 3 },
             Event::Error { message: "bad".into() },
@@ -723,6 +848,19 @@ mod tests {
         let n = key.len();
         key[n - 4..].copy_from_slice(&0xd800u32.to_le_bytes()); // a surrogate
         assert!(Event::decode(0x84, &key[HEADER..]).is_err());
+
+        let mut m = encode(&Event::Motion { id: 1, x: 2, y: 3, buttons: 0 });
+        let n = m.len();
+        m[n - 1] = 8; // no such button
+        assert!(Event::decode(0x88, &m[HEADER..]).is_err());
+        let mut b = encode(&Event::Button { id: 1, x: 2, y: 3, button: PointerButton::Middle, pressed: true });
+        let n = b.len();
+        b[n - 2] = 4; // no such button
+        assert!(Event::decode(0x89, &b[HEADER..]).is_err());
+        b[n - 2] = 1;
+        b[n - 1] = 2; // neither up nor down
+        assert!(Event::decode(0x89, &b[HEADER..]).is_err());
+        assert!(Event::decode(0x8b, &[1, 0, 0]).is_err(), "short Leave");
 
         let mut d = Decoder::new();
         assert_eq!(d.push(&vec![0; MAX_BUFFERED + 1]), Err(WireError::Overflow));

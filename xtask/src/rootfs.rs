@@ -9,6 +9,8 @@
 //!   (PopcornFS deduplicates the extents)
 //! * `/bin/sovereign-compositor`  the desktop session
 //! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
+//! * `/bin/sovereign-terminal`, `/bin/sovereign-monitor`  the Terminal and
+//!   Monitor apps (clients the desktop shell starts)
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
@@ -110,6 +112,8 @@ pub fn make(img: &Path, bins: &Binaries) -> Result {
         ("/bin/sovereign-shell".into(), read(&bins.shell)?),
         ("/bin/drmtest".into(), read(&bins.drmtest)?),
         ("/bin/wiretest".into(), read(&bins.wiretest)?),
+        ("/bin/sovereign-terminal".into(), read(&bins.terminal)?),
+        ("/bin/sovereign-monitor".into(), read(&bins.monitor)?),
     ];
     files.extend(static_files()?);
 

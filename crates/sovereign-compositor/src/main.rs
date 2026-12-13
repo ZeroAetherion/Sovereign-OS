@@ -6,7 +6,9 @@
 //!    client (restarted with back-off if it dies, at most
 //!    [`SHELL_RESTARTS`] times).
 //! 3. Runs one epoll loop: input events, client requests and key-repeat /
-//!    clock timers update the [`Desktop`]; its damage is redrawn into the
+//!    clock / tray timers update the [`Desktop`] (the tray samples
+//!    `/proc/stat` and `/proc/meminfo` every [`TELEMETRY_MS`]); its damage
+//!    is redrawn into the
 //!    dumb buffer and flushed with `DIRTYFB`, at most one frame every
 //!    [`FRAME_MS`]. Client sockets are non-blocking: a client that stops
 //!    reading or breaks the protocol is disconnected, never waited for.
@@ -25,21 +27,24 @@ use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sovereign_compositor::backend::{DisplayBackend, draw_frame};
-use sovereign_compositor::clock_text;
 use sovereign_compositor::desktop::Desktop;
 use sovereign_compositor::input::Translator;
 use sovereign_compositor::kms::KmsDumb;
 use sovereign_compositor::server::Server;
+use sovereign_compositor::{Telemetry, clock_text};
 use sovereign_sdk::drm;
 use sovereign_sdk::evdev::{self, Device};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::session::{EXIT_CONSOLE, Handoff};
 use sovereign_sdk::shm::{Incoming, SharedImage};
+use sovereign_sdk::sysinfo;
 use sovereign_sdk::unix::{Listener, MAX_FDS, Stream};
 use sovereign_wire::{Decoder, Event, Message, Request};
 
 /// Shortest time between two presented frames: motion within it coalesces.
 const FRAME_MS: u64 = 8;
+/// How often the bar's CPU/RAM tray is sampled.
+const TELEMETRY_MS: u64 = 1000;
 
 /// The first client.
 const SHELL: &str = "/bin/sovereign-shell";
@@ -277,6 +282,13 @@ fn run() -> Result<Handoff, Fatal> {
     let (w, h) = backend.size();
     let mut desktop = Desktop::new(w, h);
     desktop.set_clock(&clock_text(unix_now().as_secs()));
+    let mut telemetry = Telemetry::default();
+    let mut sample = |desktop: &mut Desktop| {
+        telemetry.sample(sysinfo::read_cpu_stat().as_ref(), sysinfo::read_meminfo());
+        desktop.set_tray(&telemetry.text());
+    };
+    sample(&mut desktop);
+    let mut next_sample = TELEMETRY_MS;
     draw_frame(&mut desktop, &mut backend).map_err(Fatal::Failed)?;
     let (px, py) = desktop.pointer();
     log!("ready {w}x{h} on {}, font {}, pointer at {px},{py}", backend.describe(), desktop.metrics().font.name);
@@ -294,6 +306,7 @@ fn run() -> Result<Handoff, Fatal> {
         if let Some(d) = desktop.deadline() {
             timeout = timeout.min(d.saturating_sub(now));
         }
+        timeout = timeout.min(next_sample.saturating_sub(now));
         if desktop.has_damage() {
             timeout = timeout.min((last_frame + FRAME_MS).saturating_sub(now));
         }
@@ -371,6 +384,10 @@ fn run() -> Result<Handoff, Fatal> {
         }
         desktop.tick(now);
         desktop.set_clock(&clock_text(unix_now().as_secs()));
+        if now >= next_sample {
+            sample(&mut desktop);
+            next_sample = now + TELEMETRY_MS;
+        }
         server.route(&mut desktop);
         for id in server.pending() {
             let events = server.take_events(id);

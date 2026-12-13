@@ -1,0 +1,17 @@
+[package]
+name = "sovereign-client"
+description = "Client side of sovereign-wire: connect to the compositor, mirror window images into sealed memfd surfaces, send requests and receive events"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-gfx.workspace = true
+sovereign-wire.workspace = true
+
+[lints]
+workspace = true

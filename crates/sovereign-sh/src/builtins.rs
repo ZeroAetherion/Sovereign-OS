@@ -689,8 +689,17 @@ fn exit(sh: &mut Shell, args: &[String], io: &mut Io<'_>) -> Ret {
     Ret { status: code, exit: Some(code) }
 }
 
-/// Exit with the hand-off code init maps to `h` (200-203).
-fn request(h: Handoff, io: &mut Io<'_>) -> Ret {
+/// Set by `sovereign-terminal` for the shell it runs in a window.
+pub const IN_TERMINAL: &str = "SOVEREIGN_TERMINAL";
+
+/// Exit with the hand-off code init maps to `h` (200-203). A shell in a
+/// terminal window is not init's session: there the request is refused
+/// (the desktop's Apps menu has power off, restart and the console).
+fn request(sh: &Shell, name: &str, h: Handoff, io: &mut Io<'_>) -> Ret {
+    if sh.vars.get(IN_TERMINAL).is_some_and(|v| !v.is_empty()) {
+        complain(io, name, "this shell runs in a terminal window; use the Apps menu");
+        return Ret { status: 1, exit: None };
+    }
     let what = match h {
         Handoff::Power(a) => a.to_string(),
         other => format!("start the {other}"),
@@ -700,16 +709,16 @@ fn request(h: Handoff, io: &mut Io<'_>) -> Ret {
     Ret { status: code, exit: Some(code) }
 }
 
-fn poweroff(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
-    request(Handoff::Power(PowerAction::PowerOff), io)
+fn poweroff(sh: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
+    request(sh, "poweroff", Handoff::Power(PowerAction::PowerOff), io)
 }
 
-fn reboot(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
-    request(Handoff::Power(PowerAction::Reboot), io)
+fn reboot(sh: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
+    request(sh, "reboot", Handoff::Power(PowerAction::Reboot), io)
 }
 
-fn desktop(_: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
-    request(Handoff::Desktop, io)
+fn desktop(sh: &mut Shell, _: &[String], io: &mut Io<'_>) -> Ret {
+    request(sh, "desktop", Handoff::Desktop, io)
 }
 
 #[cfg(test)]
@@ -795,6 +804,18 @@ mod tests {
         assert_eq!(status, sovereign_sdk::session::EXIT_DESKTOP);
         assert_eq!(out, "sh: asking init to start the desktop session\n");
         assert_eq!(run("exit 300", "").0, 300 & 0xff);
+        // In a terminal window the session belongs to the desktop.
+        let b = find("poweroff").expect("builtin");
+        let mut sh = Shell::default();
+        sh.vars.insert(IN_TERMINAL.into(), "1".into());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut stdin = io::Cursor::new(Vec::new());
+        let r = (b.run)(&mut sh, &["poweroff".into()], &mut Io { stdin: &mut stdin, out: &mut out, err: &mut err });
+        assert_eq!((r.status, r.exit), (1, None));
+        assert_eq!(
+            String::from_utf8_lossy(&err),
+            "poweroff: this shell runs in a terminal window; use the Apps menu\n"
+        );
     }
 
     #[test]
