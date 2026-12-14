@@ -70,7 +70,7 @@ fn netdev() -> Result<String> {
     ))
 }
 
-/// TODO(PUI-21): Popcorn's `epoll_wait` never sees a descriptor that
+/// TODO(PUI-21, Zero19-85/Popcorn#22): Popcorn's `epoll_wait` never sees a descriptor that
 /// another thread adds while it waits, and ignores `EPOLLET`. Servo's tokio
 /// runtime registers each netd connection from one worker while another
 /// sleeps in `epoll_wait`, so a page load over the network never completes.

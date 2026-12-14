@@ -66,7 +66,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | Zero19-85/Popcorn#19 |
 | [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Popcorn#20 |
 | [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Popcorn#21 |
-| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Open (not filed)** | — |
+| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Open** | Zero19-85/Popcorn#22 |
 
 ---
 
@@ -998,7 +998,7 @@ back in turn.
 ## PUI-21: `epoll` misses descriptors added during a wait and ignores `EPOLLET`
 
 **Priority:** P1 (blocks Sovereign Browser's network on the guest).
-**Status: open, not filed yet**; requested for v3.4.2.
+**Status: open** (Zero19-85/Popcorn#22), requested for v3.4.2.
 
 **Observed (v3.4.1 `c85f0ca`).** `popcorn-linux-abi`'s epoll differs from
 Linux in three ways:
