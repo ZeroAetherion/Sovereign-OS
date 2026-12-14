@@ -11,10 +11,13 @@
 //!   process*: the net angel carries only ciphertext and never sees API keys or
 //!   plaintext.
 //!
-//! [`proto`] is the wire format; [`testing`] holds test-only certificates.
+//! [`proto`] is the wire format; [`testing`] holds test-only certificates;
+//! [`blocklist`] is the ad and tracker list both the net angel (at DNS) and
+//! Sovereign Browser (per request) block.
 
 #![forbid(unsafe_code)]
 
+pub mod blocklist;
 pub mod proto;
 pub mod testing;
 pub mod tls;

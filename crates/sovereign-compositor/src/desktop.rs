@@ -196,6 +196,8 @@ pub struct Desktop {
     quick: Option<QuickBox>,
     /// The conversation with the AI service.
     ai: Assistant,
+    /// The Health deck's last log line.
+    health_logged: String,
     /// The window last told it has the keyboard.
     kb_focus: Option<u32>,
     /// Apps menu entries per client.
@@ -245,6 +247,7 @@ impl Desktop {
             menu: None,
             quick: None,
             ai: Assistant::new(),
+            health_logged: String::new(),
             kb_focus: None,
             launchers: BTreeMap::new(),
             clock: String::new(),
@@ -400,6 +403,26 @@ impl Desktop {
     /// once at start; sent to the AI service on every connection).
     pub fn set_profile(&mut self, p: sovereign_ai::decks::Profile) {
         self.ai_changed(|a| a.set_profile(p));
+    }
+
+    /// Whether the Quick Box shows the System Health deck (the binary then
+    /// reads the Kingdom's state about once a second).
+    pub fn health_shown(&self) -> bool {
+        self.quick.is_some() && self.ai.tab() == quickbox::Tab::Deck(sovereign_ai::decks::DeckId::Health)
+    }
+
+    /// What the Health deck shows of the Kingdom: init's record, the index,
+    /// uptime. Logs [`Assistant::health_summary`] when it changes.
+    pub fn set_kingdom(&mut self, k: crate::health::Kingdom) {
+        // The deck's height does not depend on what it shows.
+        if self.ai.set_kingdom(k) && self.quick.is_some() {
+            self.damage.add(self.quick_layout().frame);
+        }
+        let summary = self.ai.health_summary();
+        if summary != self.health_logged {
+            self.log.push(summary.clone());
+            self.health_logged = summary;
+        }
     }
 
     /// Whether a Sovereign AI service is connected.
@@ -2208,6 +2231,7 @@ mod tests {
         let approval = |id| ai::Event::Approval {
             id,
             tier: Tier::Confirm,
+            worker: sovereign_choir::WorkerKind::Scribe,
             tool: "write_file".into(),
             summary: "create /tmp/x (2 bytes)".into(),
             diff: "--- /dev/null\n+++ b/tmp/x\n@@ -0,0 +1 @@\n+x\n".into(),

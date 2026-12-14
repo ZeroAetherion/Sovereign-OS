@@ -1,9 +1,22 @@
-//! What the net angel refuses: the telemetry sinkhole (names) and the deny list
-//! (addresses and ports). A refused name is never sent to a DNS server; a
-//! refused address never gets a SYN. These sit on top of Aetherion's Ring-0
-//! blackhole rules, which judge every frame again.
+//! What the net angel refuses: the telemetry sinkhole and the ad/tracker
+//! blocklist (names), and the deny list (addresses and ports). A refused
+//! name is never sent to a DNS server; a refused address never gets a SYN.
+//! These sit on top of Aetherion's Ring-0 blackhole rules, which judge
+//! every frame again.
+//!
+//! The blocklist is the network level of Sovereign OS's two-level blocker
+//! ([`sovereign_net::blocklist`], which Sovereign Browser also checks per
+//! request), plus any names the owner lists in [`USER_LIST`].
 
 use std::net::Ipv4Addr;
+
+use sovereign_net::blocklist;
+
+/// Extra names to sinkhole, one per line (`#` starts a comment), if the
+/// file exists.
+pub const USER_LIST: &str = "/etc/gabriel-net/blocklist";
+/// Most names read from [`USER_LIST`].
+pub const MAX_USER_NAMES: usize = 4096;
 
 /// Telemetry, analytics and crash-report collectors: these names (and
 /// every name under them) resolve to nothing.
@@ -108,7 +121,37 @@ impl Policy {
         if let Some(label) = name.split('.').find(|l| self.labels.iter().any(|b| b == l)) {
             return Err(format!("telemetry sinkhole (label {label:?})"));
         }
+        if let Some(rule) = blocklist::rule_for(&name) {
+            return Err(format!("ad/tracker blocklist ({rule})"));
+        }
         Ok(())
+    }
+
+    /// Sinkhole the names of a blocklist file's text (one per line, `#`
+    /// comments, blank lines ignored; at most [`MAX_USER_NAMES`]). The
+    /// names taken, or the first bad line.
+    pub fn add_list(&mut self, text: &str) -> Result<usize, String> {
+        let mut n = 0;
+        for (i, line) in text.lines().enumerate() {
+            let name = line.split('#').next().unwrap_or("").trim().trim_end_matches('.').to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            let ok = name.len() <= 253
+                && name.contains('.')
+                && name.split('.').all(|l| {
+                    !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                });
+            if !ok {
+                return Err(format!("line {}: {name:?} is not a host name", i + 1));
+            }
+            if n == MAX_USER_NAMES {
+                return Err(format!("more than {MAX_USER_NAMES} names"));
+            }
+            self.names.push(name);
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// `Err(reason)` if a connection to `ip`:`port` is denied.
@@ -161,5 +204,22 @@ mod tests {
         p.block_name("ads.example");
         assert!(p.check_endpoint(Ipv4Addr::new(203, 0, 113, 9), 443).is_err());
         assert!(p.check_name("x.ads.example").is_err());
+    }
+
+    #[test]
+    fn ad_blocklist_and_user_list() {
+        let mut p = Policy::builtin();
+        assert_eq!(p.check_name("securepubads.g.doubleclick.net"), Err("telemetry sinkhole (doubleclick.net)".into()));
+        assert_eq!(
+            p.check_name("pagead2.googlesyndication.com"),
+            Err("ad/tracker blocklist (googlesyndication.com)".into())
+        );
+        assert_eq!(p.check_name("github.com"), Ok(()));
+        assert_eq!(p.add_list("# mine\n\ntrack.example.net.  # a tracker\nAds.Example.ORG\n"), Ok(2));
+        assert!(p.check_name("x.track.example.net").is_err());
+        assert!(p.check_name("ads.example.org").is_err());
+        assert!(p.add_list("not a name\n").is_err());
+        assert!(p.add_list("x..y\n").is_err());
+        assert!(p.add_list("localhost\n").is_err(), "a bare label");
     }
 }

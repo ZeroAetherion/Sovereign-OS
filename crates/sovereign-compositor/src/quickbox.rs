@@ -35,9 +35,11 @@ use sovereign_ai::decks::{self, DeckId, Profile};
 use sovereign_ai::ipc::{Event, Login, Request};
 use sovereign_ai::oauth;
 use sovereign_ai::provider::ProviderId;
-use sovereign_ai::tools::Tier;
+use sovereign_ai::tools::{Tier, label};
+use sovereign_choir::WorkerKind;
 use sovereign_gfx::{Canvas, Color, Rect};
 
+use crate::health::{self, Kingdom, Workers};
 use crate::input::{KeyPress, keys};
 use crate::theme::{self, Metrics};
 
@@ -256,6 +258,8 @@ pub struct Approval {
     pub id: u32,
     /// 2 or 3.
     pub tier: u8,
+    /// The Worker Angel that carries it out.
+    pub worker: WorkerKind,
     /// One line.
     pub summary: String,
     /// The unified diff.
@@ -282,6 +286,10 @@ pub struct Assistant {
     selected: [usize; 4],
     profile: Option<Profile>,
     accounts: Vec<Account>,
+    /// What the Health deck shows of the Kingdom.
+    kingdom: Kingdom,
+    /// The Worker Angels seen in this session.
+    workers: Workers,
 }
 
 /// `text` while it streams: a citation marker `[[file:PATH@HASH]]` (checked
@@ -321,8 +329,8 @@ pub fn hide_markers(text: &str) -> String {
 /// A tool's line with the worker that ran it: `summary (Scout · tier 1)`,
 /// or for a decided action `create /x (3 bytes) (approved · Scribe · tier 2)`
 /// (the engine's summary ends in `(approved)` or `(denied)`).
-fn tool_line(summary: &str, tier: Tier) -> String {
-    let (worker, n) = (tier.worker(), tier.number());
+fn tool_line(summary: &str, tier: Tier, worker: WorkerKind) -> String {
+    let n = tier.number();
     for outcome in ["approved", "denied"] {
         if let Some(what) = summary.strip_suffix(&format!(" ({outcome})")) {
             return format!("{what} ({outcome} \u{b7} {worker} \u{b7} tier {n})");
@@ -332,9 +340,8 @@ fn tool_line(summary: &str, tier: Tier) -> String {
 }
 
 /// The approval prompt's first line: `Tier 2 Scribe at Michael's gate: SUMMARY`.
-fn approval_head(tier: u8, summary: &str) -> String {
-    let worker = Tier::from_number(tier).map_or_else(String::new, |t| format!(" {}", t.worker()));
-    format!("Tier {tier}{worker} at {}'s gate: {summary}", sovereign_ai::tools::GATE)
+fn approval_head(tier: u8, worker: WorkerKind, summary: &str) -> String {
+    format!("Tier {tier} {worker} at {}'s gate: {summary}", sovereign_ai::tools::GATE)
 }
 
 /// One drawn line of the conversation.
@@ -481,18 +488,19 @@ impl Assistant {
                     a.push_str(&t);
                 }
             }
-            Event::Tool { tier, summary } => {
+            Event::Tool { tier, worker, summary } => {
                 self.answering = false;
-                self.items.push(Item::Tool(tool_line(&summary, tier)));
-                self.log.push(format!("quick box: tool ran ({tier})"));
+                self.workers.ran(worker);
+                self.items.push(Item::Tool(tool_line(&summary, tier, worker)));
+                self.log.push(format!("quick box: tool ran ({})", label(tier, worker)));
             }
-            Event::Approval { id, tier, tool: _, summary, diff } => {
+            Event::Approval { id, tier, worker, tool: _, summary, diff } => {
                 self.answering = false;
                 self.busy = false;
                 // The diff is shown with the conversation.
                 self.tab = Tab::Chat;
-                self.log.push(format!("quick box: approval #{id} ({tier}) waits"));
-                self.approval = Some(Approval { id, tier: tier.number(), summary, diff });
+                self.log.push(format!("quick box: approval #{id} ({}) waits", label(tier, worker)));
+                self.approval = Some(Approval { id, tier: tier.number(), worker, summary, diff });
             }
             Event::Answer(t) => {
                 if self.answering {
@@ -513,16 +521,25 @@ impl Assistant {
             Event::Failed(t) => {
                 self.answering = false;
                 self.busy = false;
+                self.workers.signin = false;
                 self.items.push(Item::Error(t));
                 self.log.push("quick box: the request failed".into());
             }
             Event::Status(t) => {
                 self.busy = false;
+                if t.ends_with("sign-in cancelled") {
+                    self.workers.signin = false;
+                }
                 self.status = Some(t);
             }
-            Event::Accounts(a) => self.accounts = a,
+            Event::Accounts(a) => {
+                // Sent when a sign-in completes.
+                self.workers.signin = false;
+                self.accounts = a;
+            }
             Event::SignIn { url, code, note } => {
                 self.busy = false;
+                self.workers.signin = true;
                 let code = if code.is_empty() { String::new() } else { format!("\nCode: {code}") };
                 self.items.push(Item::Notice(format!("Sign in at {url}{code}\n{note}")));
                 self.log.push("quick box: a sign-in waits".into());
@@ -710,28 +727,70 @@ impl Assistant {
         self.log.push(format!("quick box: deck {} card {}", d.short(), i + 1));
     }
 
-    /// The card drawn on line `row` of [`Assistant::lines`], if any.
-    pub fn card_at(&self, row: usize) -> Option<usize> {
+    /// Where a deck's cards start in [`Assistant::lines`] and how many
+    /// lines each takes: the Health deck shows the Kingdom above its cards,
+    /// one line each; the others the probed machine and two lines a card.
+    pub fn card_rows(&self) -> Option<(usize, usize)> {
         match self.tab {
-            Tab::Deck(_) if row >= 2 => Some((row - 2) / 2).filter(|i| *i < self.cards().len()),
+            Tab::Deck(DeckId::Health) => Some((1 + health::ROWS, 1)),
+            Tab::Deck(_) => Some((2, 2)),
             _ => None,
         }
     }
 
+    /// The card drawn on line `row` of [`Assistant::lines`], if any.
+    pub fn card_at(&self, row: usize) -> Option<usize> {
+        let (first, each) = self.card_rows()?;
+        row.checked_sub(first).map(|r| r / each).filter(|i| *i < self.cards().len())
+    }
+
+    /// Init's record, the index and uptime for the Health deck; whether
+    /// anything it shows changed.
+    pub fn set_kingdom(&mut self, k: Kingdom) -> bool {
+        let changed = self.kingdom != k;
+        self.kingdom = k;
+        changed
+    }
+
+    /// The Worker Angels as the Health deck shows them.
+    pub fn workers(&self) -> Workers {
+        Workers { waiting: self.approval.as_ref().map(|a| a.worker), ..self.workers }
+    }
+
+    /// The Health deck's log line ([`health::summary`]).
+    pub fn health_summary(&self) -> String {
+        health::summary(&self.kingdom, &self.workers())
+    }
+
     fn deck_lines(&self, d: DeckId, cells: usize) -> Vec<Line> {
         let cut = |t: String| t.chars().take(cells.max(8)).collect::<String>();
-        let mut out = vec![
-            Line { text: cut(format!("{}: {}", d.name(), d.tagline())), color: theme::ACCENT },
-            Line {
+        let mut out = vec![Line { text: cut(format!("{}: {}", d.name(), d.tagline())), color: theme::ACCENT }];
+        let health = d == DeckId::Health;
+        if health {
+            for (i, l) in health::lines(&self.kingdom, &self.workers()).into_iter().enumerate() {
+                // The Spheres, then the Archangels, then the workers.
+                let color = if i < 3 { theme::TEXT_DIM } else { theme::TEXT };
+                out.push(Line { text: cut(l), color });
+            }
+        } else {
+            out.push(Line {
                 text: cut(self.profile.as_ref().map_or("Hardware not probed.".into(), Profile::summary)),
                 color: theme::TEXT_DIM,
-            },
-        ];
+            });
+        }
         let sel = self.selected();
         for (i, c) in self.cards().iter().enumerate() {
             let on = sel == Some(i);
+            let mark = if on { ">" } else { " " };
+            if health {
+                out.push(Line {
+                    text: cut(format!("{mark} {:<30} {}", c.title, c.detail)),
+                    color: if on { theme::ACCENT } else { theme::TEXT },
+                });
+                continue;
+            }
             out.push(Line {
-                text: cut(format!("{} {}", if on { ">" } else { " " }, c.title)),
+                text: cut(format!("{mark} {}", c.title)),
                 color: if on { theme::ACCENT } else { theme::TEXT },
             });
             out.push(Line { text: cut(format!("    {}", c.detail)), color: theme::TEXT_DIM });
@@ -787,7 +846,7 @@ impl Assistant {
             }
         }
         if let Some(a) = &self.approval {
-            let head = approval_head(a.tier, &a.summary);
+            let head = approval_head(a.tier, a.worker, &a.summary);
             wrap(&head, cells, "? ", "  ", theme::WARN, &mut out);
             let diff: Vec<&str> = a.diff.lines().collect();
             for l in diff.iter().take(MAX_DIFF_LINES) {
@@ -938,11 +997,11 @@ pub fn paint(c: &mut Canvas<'_>, m: &Metrics, l: &Layout, q: &QuickBox, a: &Assi
         let rows = (l.body.h / m.fh.max(1)) as usize;
         let skip = lines.len().saturating_sub(rows);
         let mut bc = c.clipped(l.body);
-        if let Some(sel) = a.selected() {
-            // The chosen card's two lines.
-            let row = (2 + 2 * sel) as i32 - skip as i32;
+        if let (Some(sel), Some((first, each))) = (a.selected(), a.card_rows()) {
+            // The chosen card's lines.
+            let row = (first + each * sel) as i32 - skip as i32;
             if row >= 0 {
-                let r = Rect::new(l.body.x - m.pad / 2, l.body.y + row * m.fh, l.body.w + m.pad, 2 * m.fh);
+                let r = Rect::new(l.body.x - m.pad / 2, l.body.y + row * m.fh, l.body.w + m.pad, each as i32 * m.fh);
                 bc.fill_rounded(r, m.radius, theme::GLASS_FIELD);
             }
         }
@@ -1055,12 +1114,13 @@ mod tests {
         assert_eq!(a.status(), BUSY_STATUS);
         a.submit("again");
         assert!(a.take_requests().is_empty(), "one request at a time");
-        a.event(Event::Tool { tier: Tier::Inspect, summary: "system_info".into() });
+        a.event(Event::Tool { tier: Tier::Inspect, worker: WorkerKind::Scout, summary: "system_info".into() });
         a.event(Event::Text("I will ".into()));
         a.event(Event::Text("save it.".into()));
         a.event(Event::Approval {
             id: 1,
             tier: Tier::Confirm,
+            worker: WorkerKind::Scribe,
             tool: "write_file".into(),
             summary: "create /tmp/n.txt (3 bytes)".into(),
             diff: "--- /dev/null\n+++ b/tmp/n.txt\n@@ -0,0 +1 @@\n+hi\n".into(),
@@ -1087,7 +1147,11 @@ mod tests {
         a.decide(true);
         assert_eq!(a.take_requests(), [Request::Decide { id: 1, approve: true }]);
         assert!(a.approval().is_none() && a.busy());
-        a.event(Event::Tool { tier: Tier::Confirm, summary: "create /tmp/n.txt (3 bytes) (approved)".into() });
+        a.event(Event::Tool {
+            tier: Tier::Confirm,
+            worker: WorkerKind::Scribe,
+            summary: "create /tmp/n.txt (3 bytes) (approved)".into(),
+        });
         a.event(Event::Text("Saved.".into()));
         a.event(Event::Answer("Saved.".into()));
         assert!(!a.busy());
@@ -1096,9 +1160,12 @@ mod tests {
             a.items()[a.items().len() - 2],
             Item::Tool("create /tmp/n.txt (3 bytes) (approved \u{b7} Scribe \u{b7} tier 2)".into())
         );
-        assert_eq!(tool_line("delete /x (denied)", Tier::Guarded), "delete /x (denied \u{b7} Sentinel \u{b7} tier 3)");
-        assert_eq!(tool_line("system_info", Tier::Inspect), "system_info (Scout \u{b7} tier 1)");
-        assert_eq!(approval_head(3, "delete /x"), "Tier 3 Sentinel at Michael's gate: delete /x");
+        assert_eq!(
+            tool_line("delete /x (denied)", Tier::Guarded, WorkerKind::Sentinel),
+            "delete /x (denied \u{b7} Sentinel \u{b7} tier 3)"
+        );
+        assert_eq!(tool_line("system_info", Tier::Inspect, WorkerKind::Scout), "system_info (Scout \u{b7} tier 1)");
+        assert_eq!(approval_head(3, WorkerKind::Sentinel, "delete /x"), "Tier 3 Sentinel at Michael's gate: delete /x");
         for (w, h) in [(1280, 800), (2560, 1440), (3840, 2160)] {
             assert!(Metrics::for_screen(w, h).font.has('\u{b7}'), "the font draws the middle dot");
         }
@@ -1165,6 +1232,39 @@ mod tests {
         assert_eq!(a.selected(), Some(3), "each deck keeps its selection");
         a.set_tab(Tab::Deck(DeckId::Health));
         assert_eq!(a.selected(), Some(0));
+        // The Health deck: the Kingdom above one-line cards.
+        a.event(Event::Tool { tier: Tier::Inspect, worker: WorkerKind::Scout, summary: "hardware".into() });
+        let rec = |name: &str, archangel| sovereign_choir::status::Record {
+            name: name.into(),
+            archangel,
+            state: sovereign_choir::status::State::Running,
+            pid: Some(9),
+            starts: 1,
+            since_ms: Some(0),
+            last_exit: None,
+        };
+        assert!(a.set_kingdom(Kingdom {
+            angels: Some(Ok(vec![
+                rec("gabriel-net", sovereign_choir::Archangel::Gabriel),
+                rec("uriel-index", sovereign_choir::Archangel::Uriel),
+            ])),
+            uptime_ms: 5_000,
+            index: Some("2 files, Scribe pass 1".into()),
+        }));
+        let lines = a.lines(120);
+        let t: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(t[0].starts_with("System Health: "), "{t:?}");
+        assert!(t[1].starts_with("First Sphere:"));
+        assert_eq!(t[5], "Gabriel  gabriel-net running, pid 9, up 5s, 1 start");
+        assert_eq!(t[8], "Workers  Scout 1  Scribe 0  Sentinel 0  Watcher 0", "the tools seen so far");
+        assert!(t[9].starts_with("> ") && t[10].starts_with("  "), "{t:?}");
+        assert_eq!(lines.len(), 1 + health::ROWS + a.cards().len());
+        assert_eq!((a.card_rows(), a.card_at(8), a.card_at(9), a.card_at(11)), (Some((9, 1)), None, Some(0), Some(2)));
+        assert!(!a.set_kingdom(a.kingdom.clone()), "unchanged");
+        assert_eq!(
+            a.health_summary(),
+            "health view: 3 spheres, 9 choirs, 4 archangels; angels: gabriel-net running, uriel-index running; index: answering; workers: Scout 1, Scribe 0, Sentinel 0, Watcher 0"
+        );
 
         a.take_requests();
         a.set_tab(Tab::Accounts);

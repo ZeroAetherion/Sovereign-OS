@@ -18,6 +18,7 @@ members = [
     "crates/sovereign-choir",
     "crates/sovereign-ai",
     "crates/sovereign-fs-ux",
+    "crates/sovereign-bridge",
     "xtask",
 ]
 # The pinned Aetherion kernel is its own workspace. Excluding it keeps the
@@ -47,6 +48,7 @@ sovereign-terminal = { path = "crates/sovereign-terminal" }
 sovereign-monitor = { path = "crates/sovereign-monitor" }
 sovereign-net = { path = "crates/sovereign-net" }
 sovereign-ai = { path = "crates/sovereign-ai" }
+sovereign-bridge = { path = "crates/sovereign-bridge" }
 
 # Third-party crates of user space. `cargo xtask check` walks the resolved
 # graph: licences must be on its allowlist (MIT/Apache-2.0-compatible, no

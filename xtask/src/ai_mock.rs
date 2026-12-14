@@ -37,6 +37,17 @@ pub const NOTE_PATH: &str = "/tmp/ai-note.txt";
 pub const NOTE: &str = "Sovereign OS smoke note\n";
 /// The final answer.
 pub const ANSWER: &str = "Saved the note in /tmp/ai-note.txt.";
+/// The question that has the assistant read the browser's page and open
+/// it again in a new tab (asked later in the same conversation).
+pub const BROWSER_QUESTION: &str = "Read the page in my browser and open it in a new tab";
+/// The address it opens (the browser's test page on `web-serve`).
+pub const BROWSER_URL: &str = "http://10.0.2.103/test.html";
+/// What the test page says, which the read must return.
+pub const BROWSER_PAGE_TEXT: &str = "Network test page";
+/// Said before the open.
+pub const BROWSER_INTRO: &str = "The page is the network test page. Opening it in a new tab.";
+/// The browser conversation's answer.
+pub const BROWSER_ANSWER: &str = "Opened the test page in a new tab of Sovereign Browser.";
 const MAX_BODY: usize = 4 << 20;
 
 /// The `/local` command that points the assistant here.
@@ -59,20 +70,16 @@ pub fn script(body: &Value) -> Result<Vec<String>, String> {
         return Err("no system prompt first".into());
     }
     let users: Vec<&Value> = messages.iter().filter(|m| m["role"] == "user").collect();
+    let last = messages.iter().rposition(|m| m["role"] == "user").ok_or("no question")?;
+    // Tool results of the last question.
+    let results: Vec<&str> =
+        messages[last..].iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap_or("")).collect();
+    if users.last().is_some_and(|u| u["content"] == BROWSER_QUESTION) {
+        return browser_script(tools, &results);
+    }
     if users.len() != 1 || users[0]["content"] != QUESTION {
         return Err(format!("expected one question, {QUESTION:?}"));
     }
-    let results: Vec<&str> =
-        messages.iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap_or("")).collect();
-    let chunk = |delta: Value, finish: Option<&str>| {
-        json!({"object": "chat.completion.chunk", "model": MODEL,
-               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
-        .to_string()
-    };
-    let call = |id: &str, name: &str, args: &Value| {
-        json!({"tool_calls": [{"index": 0, "id": id, "type": "function",
-               "function": {"name": name, "arguments": args.to_string()}}]})
-    };
     let mut out = Vec::new();
     match results[..] {
         [] => {
@@ -101,6 +108,52 @@ pub fn script(body: &Value) -> Result<Vec<String>, String> {
             out.push(chunk(json!({}), Some("stop")));
         }
         _ => return Err(format!("{} tool results", results.len())),
+    }
+    out.push("[DONE]".into());
+    Ok(out)
+}
+
+fn chunk(delta: Value, finish: Option<&str>) -> String {
+    json!({"object": "chat.completion.chunk", "model": MODEL,
+           "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    .to_string()
+}
+
+fn call(id: &str, name: &str, args: &Value) -> Value {
+    json!({"tool_calls": [{"index": 0, "id": id, "type": "function",
+           "function": {"name": name, "arguments": args.to_string()}}]})
+}
+
+/// [`BROWSER_QUESTION`]: `browser_read` of the focused tab (the page must
+/// come back as untrusted web content), then `browser_open` of
+/// [`BROWSER_URL`] in a new tab (Tier 2, approved), then the answer.
+fn browser_script(tools: usize, results: &[&str]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    match results {
+        [] => {
+            if tools == 0 {
+                return Err("no tools offered".into());
+            }
+            out.push(chunk(json!({"role": "assistant"}), None));
+            out.push(chunk(call("call_b1", "browser_read", &json!({"tab": 0, "offset": 0})), Some("tool_calls")));
+        }
+        [page] => {
+            let wrapped = page.starts_with(sovereign_bridge::BEGIN) && page.contains(sovereign_bridge::END);
+            if !wrapped || !page.contains(BROWSER_PAGE_TEXT) {
+                return Err(format!("browser_read gave {:?}", page.chars().take(300).collect::<String>()));
+            }
+            out.push(chunk(json!({"role": "assistant", "content": BROWSER_INTRO}), None));
+            let args = json!({"url": BROWSER_URL, "new_tab": true});
+            out.push(chunk(call("call_b2", "browser_open", &args), Some("tool_calls")));
+        }
+        [_, opened] => {
+            if !opened.starts_with("Opened in tab 2;") {
+                return Err(format!("browser_open gave {opened:?}"));
+            }
+            out.push(chunk(json!({"role": "assistant", "content": BROWSER_ANSWER}), None));
+            out.push(chunk(json!({}), Some("stop")));
+        }
+        _ => return Err(format!("{} browser tool results", results.len())),
     }
     out.push("[DONE]".into());
     Ok(out)
@@ -192,6 +245,32 @@ mod tests {
                 assert!(!e.contains("telemetry") && !e.contains("analytics"), "{e}");
             }
         }
+    }
+
+    #[test]
+    fn the_browser_script() {
+        let wrote = format!("wrote {NOTE_PATH} ({} bytes)", NOTE.len());
+        let mut c = conversation(&["cpus 4", &wrote]);
+        let msgs = c["messages"].as_array_mut().expect("messages");
+        msgs.push(json!({"role": "assistant", "content": ANSWER}));
+        msgs.push(json!({"role": "user", "content": BROWSER_QUESTION}));
+        let first = script(&c).expect("browser turn 1");
+        assert!(first[1].contains("browser_read"), "{first:?}");
+        let page =
+            sovereign_bridge::untrusted("the page in the focused tab", "Title: Network test\n\nNetwork test page");
+        let push = |c: &mut Value, r: &str| {
+            let m = c["messages"].as_array_mut().expect("messages");
+            m.push(json!({"role": "assistant", "content": null, "tool_calls": []}));
+            m.push(json!({"role": "tool", "tool_call_id": "c", "content": r}));
+        };
+        let mut bad = c.clone();
+        push(&mut bad, "Network test page");
+        assert!(script(&bad).is_err(), "the page must arrive marked untrusted");
+        push(&mut c, &page);
+        let second = script(&c).expect("browser turn 2");
+        assert!(second[1].contains("browser_open") && second[1].contains("10.0.2.103"), "{second:?}");
+        push(&mut c, "Opened in tab 2; read it with browser_read. x");
+        assert!(script(&c).expect("browser turn 3")[0].contains(BROWSER_ANSWER));
     }
 
     #[test]

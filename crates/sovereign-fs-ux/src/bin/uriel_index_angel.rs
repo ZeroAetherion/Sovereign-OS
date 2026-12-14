@@ -156,7 +156,7 @@ fn serve() -> Result<(), String> {
                     let s = ix.stats();
                     let line = if bool_field(&fields, 0).unwrap_or(false) {
                         format!(
-                            "{} files, {} text, {} words, {} excluded, {} limited, {} errors",
+                            "{} files, {} text, {} words, {} excluded, {} limited, {} errors, Scribe pass {pass}",
                             ix.len(),
                             s.text,
                             s.words,
@@ -165,7 +165,7 @@ fn serve() -> Result<(), String> {
                             s.errors
                         )
                     } else {
-                        format!("{} files", ix.len())
+                        format!("{} files, Scribe pass {pass}", ix.len())
                     };
                     (ix.len() as i64, line.into_bytes())
                 }

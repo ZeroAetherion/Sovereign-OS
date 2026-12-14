@@ -204,9 +204,14 @@ fn outcome(s: &Stream, o: Outcome) -> io::Result<()> {
         s,
         &match o {
             Outcome::Answer(t) => Event::Answer(t),
-            Outcome::Approval(a) => {
-                Event::Approval { id: a.id, tier: a.tier, tool: a.tool, summary: a.summary, diff: a.diff }
-            }
+            Outcome::Approval(a) => Event::Approval {
+                id: a.id,
+                tier: a.tier,
+                worker: a.worker,
+                tool: a.tool,
+                summary: a.summary,
+                diff: a.diff,
+            },
             Outcome::Failed(f) => Event::Failed(f),
         },
     )
@@ -231,7 +236,7 @@ fn session(
     let mut sink = |e: engine::Event| {
         let e = match e {
             engine::Event::Text(t) => Event::Text(t),
-            engine::Event::Tool { tier, summary } => Event::Tool { tier, summary },
+            engine::Event::Tool { tier, worker, summary } => Event::Tool { tier, worker, summary },
         };
         let mut failed = send_err.borrow_mut();
         if failed.is_none()
@@ -336,6 +341,11 @@ fn session(
             }
             Request::Login(which) => {
                 for e in signin.start(which, engine, config, now()) {
+                    send(s, &e)?;
+                }
+                if let Some(url) = signin.take_page()
+                    && let Some(e) = SignIn::open_page(engine, &url)
+                {
                     send(s, &e)?;
                 }
             }

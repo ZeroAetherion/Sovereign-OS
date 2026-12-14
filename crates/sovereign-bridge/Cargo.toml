@@ -1,0 +1,15 @@
+[package]
+name = "sovereign-bridge"
+description = "The app.ai.browser.* intents on /dev/aetherion-bus: how Sovereign AI inspects and drives Sovereign Browser (a bounded WebDriver-style command set) and collects a sign-in redirect the browser captured"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sovereign-sdk.workspace = true
+
+[lints]
+workspace = true

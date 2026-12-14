@@ -19,6 +19,8 @@ sovereign-wire.workspace = true
 # The private protocol to /bin/sovereign-ai (`sovereign_ai::ipc`): the
 # Quick Box and the approval prompts are the compositor's.
 sovereign-ai.workspace = true
+# The Kingdom map and init's `/run/angels/status` for the Health deck.
+sovereign-choir.workspace = true
 
 [lints]
 workspace = true

@@ -478,6 +478,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         "dominion-init: Gabriel: started angel gabriel-net (pid ",
         "dominion-init: Uriel: started angel uriel-index (pid ",
         "uriel-index-angel: Scribe pass 1: indexed ",
+        "gabriel-net-angel: blocklist: ",
         "gabriel-net-angel: using NIC ",
         "gabriel-net-angel: DHCP lease 10.0.2.15/24",
         "gabriel-net-angel: link configured: address 10.0.2.15",
@@ -714,6 +715,12 @@ fn net_steps(s: &mut Smoke) -> Result {
     s.step("nettest resolve localhost", &[line("nettest: resolved localhost: 127.0.0.1")])?;
     // The sinkhole answers before anything leaves the machine.
     s.step("nettest resolve telemetry.example.com", &[text("nettest: resolve telemetry.example.com: Blocked (")])?;
+    // The ad/tracker blocklist (sovereign_net::blocklist) at DNS: the first
+    // level of the browser's two (its own request filter is the second).
+    s.step(
+        "nettest resolve ads.taboola.com",
+        &[text("nettest: resolve ads.taboola.com: Blocked (ad/tracker blocklist (taboola.com))")],
+    )?;
     s.step(&format!("nettest echo {ECHO_ADDR} 7 100000"), &[text("nettest: echo 100000 bytes intact")])?;
     // TLS 1.3 in the guest's process, verified against the TEST-ONLY CA, to
     // `cargo xtask tls-serve` on the host: 1 MiB compared by checksum.

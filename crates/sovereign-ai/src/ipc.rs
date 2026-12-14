@@ -7,6 +7,8 @@
 //! (at most [`MAX_TEXT`] bytes). Decoding is strict: a payload must be
 //! used exactly.
 
+use sovereign_choir::WorkerKind;
+
 use crate::config::Account;
 use crate::provider::ProviderId;
 use crate::tools::Tier;
@@ -14,7 +16,7 @@ use crate::tools::Tier;
 /// The assistant's socket (abstract).
 pub const SOCKET: &str = "sovereign/ai-1";
 /// Protocol version.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// Largest payload.
 pub const MAX_PAYLOAD: usize = 512 << 10;
 /// Largest string.
@@ -131,6 +133,8 @@ pub enum Event {
     Tool {
         /// Its tier.
         tier: Tier,
+        /// Who carried it out (v4).
+        worker: WorkerKind,
         /// What it did.
         summary: String,
     },
@@ -140,6 +144,8 @@ pub enum Event {
         id: u32,
         /// 2 or 3.
         tier: Tier,
+        /// Who will carry it out (v4).
+        worker: WorkerKind,
         /// The tool.
         tool: String,
         /// One line.
@@ -262,9 +268,17 @@ impl<'a> R<'a> {
     fn tier(&mut self) -> Result<Tier, Error> {
         Tier::from_number(self.u8()?).ok_or(Error("unknown tier"))
     }
+    fn worker(&mut self) -> Result<WorkerKind, Error> {
+        WorkerKind::ALL.get(usize::from(self.u8()?)).copied().ok_or(Error("unknown worker"))
+    }
     fn end(self) -> Result<(), Error> {
         if self.0.is_empty() { Ok(()) } else { Err(Error("trailing bytes in payload")) }
     }
+}
+
+/// A worker's code on the wire: its place in [`WorkerKind::ALL`].
+fn worker_code(w: WorkerKind) -> u8 {
+    WorkerKind::ALL.iter().position(|x| *x == w).unwrap_or(0) as u8
 }
 
 /// A frame's op and payload length from its header.
@@ -346,9 +360,9 @@ impl Event {
         match self {
             Self::Ready { provider, model, usable } => W::new(1).u8(provider.code()).s(model).u8(*usable),
             Self::Text(t) => W::new(2).s(t),
-            Self::Tool { tier, summary } => W::new(3).u8(tier.number()).s(summary),
-            Self::Approval { id, tier, tool, summary, diff } => {
-                W::new(4).u32(*id).u8(tier.number()).s(tool).s(summary).s(diff)
+            Self::Tool { tier, worker, summary } => W::new(3).u8(tier.number()).u8(worker_code(*worker)).s(summary),
+            Self::Approval { id, tier, worker, tool, summary, diff } => {
+                W::new(4).u32(*id).u8(tier.number()).u8(worker_code(*worker)).s(tool).s(summary).s(diff)
             }
             Self::Answer(t) => W::new(5).s(t),
             Self::Failed(t) => W::new(6).s(t),
@@ -368,8 +382,15 @@ impl Event {
         let ev = match op {
             1 => Self::Ready { provider: r.provider()?, model: r.s()?, usable: r.u8()? },
             2 => Self::Text(r.s()?),
-            3 => Self::Tool { tier: r.tier()?, summary: r.s()? },
-            4 => Self::Approval { id: r.u32()?, tier: r.tier()?, tool: r.s()?, summary: r.s()?, diff: r.s()? },
+            3 => Self::Tool { tier: r.tier()?, worker: r.worker()?, summary: r.s()? },
+            4 => Self::Approval {
+                id: r.u32()?,
+                tier: r.tier()?,
+                worker: r.worker()?,
+                tool: r.s()?,
+                summary: r.s()?,
+                diff: r.s()?,
+            },
             5 => Self::Answer(r.s()?),
             6 => Self::Failed(r.s()?),
             7 => Self::Status(r.s()?),
@@ -422,10 +443,11 @@ mod tests {
         for e in [
             Event::Ready { provider: ProviderId::Claude, model: "claude-opus-5-5".into(), usable: 0b101 },
             Event::Text("héllo".into()),
-            Event::Tool { tier: Tier::Inspect, summary: "read /proc/cpuinfo".into() },
+            Event::Tool { tier: Tier::Inspect, worker: WorkerKind::Scout, summary: "read /proc/cpuinfo".into() },
             Event::Approval {
                 id: 3,
-                tier: Tier::Guarded,
+                tier: Tier::Confirm,
+                worker: WorkerKind::Watcher,
                 tool: "write_file".into(),
                 summary: "s".into(),
                 diff: "d".into(),
@@ -452,6 +474,7 @@ mod tests {
         assert!(Request::decode(5, &[9]).is_err(), "provider");
         assert!(Request::decode(99, &[]).is_err(), "op");
         assert!(Event::decode(3, &[4, 0, 0, 0, 0]).is_err(), "tier");
+        assert!(Event::decode(3, &[1, 4, 0, 0, 0, 0]).is_err(), "worker");
         assert!(Request::decode(11, &[4]).is_err(), "sign-in");
         assert!(Event::decode(8, &[17]).is_err(), "accounts");
         let mut big = vec![2u8];

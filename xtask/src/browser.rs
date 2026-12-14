@@ -35,9 +35,9 @@ use crate::{Result, root};
 /// The browser's repository.
 pub const REPO: &str = "Zero19-85/sovereign-browser";
 /// The pinned release.
-pub const TAG: &str = "v0.1.0";
+pub const TAG: &str = "v0.2.0";
 /// SHA-256 of the pinned release's `MANIFEST`.
-pub const MANIFEST_SHA256: &str = "4e30094f72bf1024f464ff3fb2510a6378a45ae7f9f737feb6ee2bf301fadea4";
+pub const MANIFEST_SHA256: &str = "6794cc0b6570b94059f23fb1d2257e31d877adc52ebcbce618dcbb90e97ddbac";
 /// Where its files may go on the image (relative to `/`).
 pub const BINARY: &str = "bin/sovereign-browser";
 /// The browser's data directory on the image (relative to `/`).

@@ -34,10 +34,12 @@ use sovereign_ai::decks;
 use sovereign_ai::ipc;
 use sovereign_compositor::backend::{DisplayBackend, draw_frame};
 use sovereign_compositor::desktop::Desktop;
+use sovereign_compositor::health::Kingdom;
 use sovereign_compositor::input::Translator;
 use sovereign_compositor::kms::KmsDumb;
 use sovereign_compositor::server::Server;
 use sovereign_compositor::{Telemetry, clock_text};
+use sovereign_sdk::bus::{self, Bus};
 use sovereign_sdk::drm;
 use sovereign_sdk::evdev::{self, Device};
 use sovereign_sdk::net::{self, NetDevice};
@@ -74,6 +76,9 @@ const READS_PER_WAKE: usize = 16;
 const LISTEN: u64 = 1 << 32;
 const CLIENT: u64 = 2 << 32;
 const AI_LINK: u64 = 3 << 32;
+const KINGDOM_BUS: u64 = 4 << 32;
+/// How long the index may take to answer the Health deck (ms).
+const INDEX_WAIT_MS: u64 = 3000;
 
 macro_rules! log {
     ($($t:tt)*) => { println!("sovereign-compositor: {}", format_args!($($t)*)) };
@@ -407,6 +412,79 @@ fn flush_client(conn: &mut Conn, poller: &Poller, token: u64) -> Result<(), Stri
     Ok(())
 }
 
+/// What the System Health deck shows, read while it is on screen: init's
+/// record of its Angels, the uptime and `uriel-index-angel`'s status
+/// (asked over the bus without waiting; the reply arrives in the loop).
+struct KingdomWatch {
+    kingdom: Kingdom,
+    bus: Option<Bus>,
+    /// Why the bus could not be opened (logged once).
+    bus_error: Option<String>,
+    /// The status call in flight: its tag and when it was sent.
+    asked: Option<(u64, u64)>,
+    tag: u64,
+}
+
+impl KingdomWatch {
+    fn new() -> Self {
+        Self { kingdom: Kingdom::default(), bus: None, bus_error: None, asked: None, tag: 0 }
+    }
+
+    /// Read the record and uptime, ask the index (at most one call in
+    /// flight).
+    fn sample(&mut self, poller: &Poller, now: u64) {
+        self.kingdom.angels = Some(
+            std::fs::read_to_string(sovereign_choir::STATUS_PATH)
+                .map_err(|e| e.to_string())
+                .and_then(|t| sovereign_choir::status::parse(&t)),
+        );
+        self.kingdom.uptime_ms = sysinfo::read_uptime().map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        if self.bus.is_none() && self.bus_error.is_none() {
+            match Bus::open() {
+                Ok(b) => match poller.add(&b, KINGDOM_BUS) {
+                    Ok(()) => self.bus = Some(b),
+                    Err(e) => self.bus_error = Some(format!("epoll: {e}")),
+                },
+                Err(e) => self.bus_error = Some(e.to_string()),
+            }
+            if let Some(e) = &self.bus_error {
+                log!("health view: {}: {e}; the index is not shown", bus::PATH);
+            }
+        }
+        let Some(b) = &self.bus else { return };
+        if let Some((_, at)) = self.asked {
+            if now.saturating_sub(at) < INDEX_WAIT_MS {
+                return;
+            }
+            self.kingdom.index = None;
+        }
+        self.tag = self.tag.wrapping_add(1).max(1);
+        let call = bus::Command::Call { tag: self.tag, name: "app.fs.status".into(), fields: Vec::new() };
+        match b.send(&call) {
+            Ok(()) => self.asked = Some((self.tag, now)),
+            // ENOENT: the index is not serving (yet).
+            Err(_) => {
+                self.asked = None;
+                self.kingdom.index = None;
+            }
+        }
+    }
+
+    /// The bus is readable: take the index's answer.
+    fn read(&mut self) {
+        let Some(b) = self.bus.as_mut() else { return };
+        while let Ok(Some(ev)) = b.recv() {
+            if let bus::Event::Reply { tag, result, data } = ev
+                && self.asked.is_some_and(|(t, _)| t == tag)
+            {
+                self.asked = None;
+                self.kingdom.index =
+                    (result >= 0).then(|| String::from_utf8_lossy(&data).chars().take(80).collect::<String>());
+            }
+        }
+    }
+}
+
 fn run() -> Result<Handoff, Fatal> {
     let mut backend = KmsDumb::open(drm::CARD0).map_err(Fatal::Unsupported)?;
     let mut inputs: Vec<Option<Source>> = open_inputs().into_iter().map(Some).collect();
@@ -452,6 +530,8 @@ fn run() -> Result<Handoff, Fatal> {
     let mut server: Server<SharedImage> = Server::new();
     let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut last_frame = ms();
+    let mut watch = KingdomWatch::new();
+    let mut health_shown = false;
 
     loop {
         let now = ms();
@@ -495,6 +575,11 @@ fn run() -> Result<Handoff, Fatal> {
                         conns[slot] = Some(conn);
                     }
                 }
+                continue;
+            }
+            if token == KINGDOM_BUS {
+                watch.read();
+                desktop.set_kingdom(watch.kingdom.clone());
                 continue;
             }
             if token == AI_LINK {
@@ -555,10 +640,18 @@ fn run() -> Result<Handoff, Fatal> {
         }
         desktop.tick(now);
         desktop.set_clock(&clock_text(unix_now().as_secs()));
-        if now >= next_sample {
-            sample(&mut desktop);
-            next_sample = now + TELEMETRY_MS;
+        let shown = desktop.health_shown();
+        if now >= next_sample || (shown && !health_shown) {
+            if now >= next_sample {
+                sample(&mut desktop);
+                next_sample = now + TELEMETRY_MS;
+            }
+            if shown {
+                watch.sample(&poller, now);
+                desktop.set_kingdom(watch.kingdom.clone());
+            }
         }
+        health_shown = shown;
         server.route(&mut desktop);
         for id in server.pending() {
             let events = server.take_events(id);

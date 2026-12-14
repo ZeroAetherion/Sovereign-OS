@@ -19,12 +19,16 @@
 //! domain; each deck is a realm of the Principalities ([`decks::DeckId::realm`]);
 //! each piece of work is labelled with a worker: a Scout inspects (Tier 1),
 //! a Scribe writes (Tier 2), a Sentinel guards a snapshotted change
-//! (Tier 3), a Watcher polls a sign-in or refreshes a token. The Powers
+//! (Tier 3), a Watcher polls a sign-in, refreshes a token or waits for a
+//! page it opened. Sovereign Browser is reached through [`browser`] (the
+//! `app.ai.browser.*` intents of `sovereign-bridge`): page content is
+//! untrusted data, and opening anything is Tier 2 at Michael's gate. The Powers
 //! (rank 6, the planned `power-shield-angel` under Michael) are the
 //! security, antivirus and sandbox tier still to come.
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod browser;
 pub mod config;
 pub mod decks;
 pub mod diff;

@@ -25,6 +25,7 @@ use sovereign_ai::config::Config;
 use sovereign_ai::ipc::{Event as AiEvent, Request as AiRequest};
 use sovereign_ai::provider::ProviderId;
 use sovereign_ai::tools::Tier;
+use sovereign_choir::WorkerKind;
 use sovereign_compositor::desktop::{Desktop, Half, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
 use sovereign_compositor::server::{Pixels, Server};
@@ -894,7 +895,8 @@ fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
     ds.expect_screen(s, "browser-start")?;
 
-    let title = browser_load(s, ds, &typed, &test)?;
+    browser_load(s, ds, &typed, &test)?;
+    let title = browser_m4_steps(s, ds, screen, &typed)?;
     let close = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?.close;
     let from = s.log.len();
     ds.click_on(s, close)?;
@@ -926,13 +928,181 @@ fn browser_load(s: &mut Smoke, ds: &mut Session, typed: &str, test: &web::Shot) 
     let url = format!("http://{typed}");
     s.wait_for(
         from,
-        &[text(&format!("sovereign-browser: load {url}")), text(&format!("sovereign-browser: shown {url} ("))],
+        &[
+            text(&format!("sovereign-browser: load {url}")),
+            // The browser's own filter: the page's ad pixel never leaves.
+            text("sovereign-browser: blocked ads.doubleclick.net: ad/tracker blocklist (doubleclick.net)"),
+            text(&format!("sovereign-browser: shown {url} (")),
+        ],
         Duration::from_secs(60),
         "the test page over the network",
     )?;
     ds.m.browser_show(test)?;
     ds.expect_screen(s, "browser-test")?;
     Ok(if test.title.is_empty() { web::TITLE.to_string() } else { test.title.clone() })
+}
+
+/// The address typed to stand for a provider's sign-in redirect.
+const SIGNIN_REDIRECT: &str = "127.0.0.1:8085/?state=smoke&code=x";
+
+/// Phase 4 milestone 4 in the browser, after the test page loaded:
+///
+/// 1. The assistant's bridge: in the Quick Box, a question makes
+///    `sovereign-ai` read the page (`browser_read` over
+///    `app.ai.browser.read`, Tier 1, a Scout; the page comes back marked
+///    untrusted) and ask to open it again in a new tab (`browser_open`,
+///    Tier 2, a Watcher, at Michael's gate); Enter approves and the
+///    browser opens tab 2. The approval and the answer are compared with
+///    the model, the browser with a host render of the same steps.
+/// 2. The System Health deck: Shift+Tab twice; the compositor logs the
+///    live Kingdom (init's record, the index's Scribe pass, the workers).
+/// 3. Ctrl+Shift+2 splits the window into two panes.
+/// 4. A sign-in redirect typed into the address bar is kept for Sovereign
+///    AI, not loaded: the browser shows `sovereign:signin`.
+///
+/// Returns the window title.
+fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: &str) -> Result<String> {
+    let url = ai_mock::BROWSER_URL;
+    let script = |more: &[&str]| -> Vec<String> {
+        let mut v = vec!["sovereign:start".to_string(), typed.to_string(), format!("+{url}")];
+        v.extend(more.iter().map(|m| m.to_string()));
+        v
+    };
+    let tabs = web::render(screen, &script(&[]))?;
+    let split = web::render(screen, &script(&["@panes=2"]))?;
+    let signin = web::render(screen, &script(&["@panes=2", SIGNIN_REDIRECT]))?;
+
+    // 1. The assistant reads the page and, approved, opens it again.
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "spc"], &[keys::LEFTCTRL, keys::SPACE])?;
+    s.wait_for(from, &[line_of("quick box opened (Ctrl+Space)")], STEP, "Ctrl+Space over the browser")?;
+    println!("xtask: smoke  Quick Box: {:?}", ai_mock::BROWSER_QUESTION);
+    ds.type_text(s, ai_mock::BROWSER_QUESTION)?;
+    let from = s.log.len();
+    quick_enter(s, ds, &AiRequest::Ask(ai_mock::BROWSER_QUESTION.into()))?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-browser: tab 1 read by Sovereign AI ("),
+            line_of("quick box: tool ran (tier 1, Scout)"),
+            line_of("quick box: approval #2 (tier 2, Watcher) waits"),
+        ],
+        Duration::from_secs(60),
+        "browser_read (Tier 1) and browser_open waiting at Michael's gate",
+    )?;
+    let tools = sovereign_ai::tools::Tools::new(&out_dir(), &out_dir());
+    let plan = |name: &str, input: serde_json::Value| {
+        tools.plan(&sovereign_ai::provider::ToolCall { id: "x".into(), name: name.into(), input, invalid: None })
+    };
+    let read = plan("browser_read", serde_json::json!({"tab": 0, "offset": 0}))?;
+    let open = plan("browser_open", serde_json::json!({"url": url, "new_tab": true}))?;
+    for e in [
+        AiEvent::Tool { tier: read.tier, worker: read.worker, summary: read.summary.clone() },
+        AiEvent::Text(ai_mock::BROWSER_INTRO.into()),
+        AiEvent::Approval {
+            id: 2,
+            tier: open.tier,
+            worker: open.worker,
+            tool: "browser_open".into(),
+            summary: open.summary.clone(),
+            diff: open.diff.clone(),
+        },
+    ] {
+        ds.m.ai(e)?;
+    }
+    ds.expect_screen(s, "ai-browser-approval")?;
+    let from = s.log.len();
+    println!("xtask: smoke  Quick Box: Enter approves #2 ({})", open.summary);
+    quick_enter(s, ds, &AiRequest::Decide { id: 2, approve: true })?;
+    s.wait_for(
+        from,
+        &[
+            line_of("quick box: approval #2 approved"),
+            text(&format!("sovereign-browser: Sovereign AI opens {url} in a new tab")),
+            text("sovereign-browser: tab 2 opened"),
+            text(&format!("sovereign-browser: shown {url} (")),
+            line_of("quick box: tool ran (tier 2, Watcher)"),
+            line_of(&format!("quick box: answer of {} characters", ai_mock::BROWSER_ANSWER.chars().count())),
+        ],
+        Duration::from_secs(90),
+        "the approved open and the answer",
+    )?;
+    for e in [
+        AiEvent::Tool { tier: open.tier, worker: open.worker, summary: format!("{} (approved)", open.summary) },
+        AiEvent::Text(ai_mock::BROWSER_ANSWER.into()),
+        AiEvent::Answer(ai_mock::BROWSER_ANSWER.into()),
+    ] {
+        ds.m.ai(e)?;
+    }
+    ds.m.browser_show(&tabs)?;
+    ds.expect_screen(s, "ai-browser-answer")?;
+
+    // 2. The System Health deck: the live Kingdom.
+    let from = s.log.len();
+    for _ in 0..2 {
+        ds.chord(s, &["shift", "tab"], &[keys::LEFTSHIFT, keys::TAB])?;
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of("quick box: tab Accounts"),
+            line_of("quick box: tab Health"),
+            line_of(
+                "health view: 3 spheres, 9 choirs, 4 archangels; angels: gabriel-net running, uriel-index running; \
+                 index: answering; workers: Scout 2, Scribe 1, Sentinel 0, Watcher 1",
+            ),
+        ],
+        STEP,
+        "the System Health deck",
+    )?;
+    let sent = ds.m.take_ai_requests();
+    if sent != [AiRequest::Accounts] {
+        return Err(format!("the model's Accounts tab sent {sent:?}"));
+    }
+    println!("xtask: smoke  System Health deck: the Kingdom live from /run/angels/status and the index");
+    let from = s.log.len();
+    ds.chord(s, &["esc"], &[keys::ESC])?;
+    s.wait_for(from, &[line_of("quick box closed")], STEP, "Esc")?;
+    ds.expect_screen(s, "browser-tabs")?;
+    for t in [ai_mock::BROWSER_QUESTION, ai_mock::BROWSER_INTRO, ai_mock::BROWSER_ANSWER] {
+        if s.log.since(from).contains(t) {
+            return Err(format!("{t:?} (Quick Box text) reached the log"));
+        }
+    }
+
+    // 3. Two panes.
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "shift", "2"], &[keys::LEFTCTRL, keys::LEFTSHIFT, 3])?;
+    s.wait_for(from, &[text("sovereign-browser: panes 2")], STEP, "Ctrl+Shift+2")?;
+    ds.m.browser_show(&split)?;
+    ds.expect_screen(s, "browser-split")?;
+
+    // 4. A sign-in redirect is captured, never loaded.
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
+    for _ in 0..url.len() {
+        ds.chord(s, &["backspace"], &[keys::BACKSPACE])?;
+    }
+    ds.type_text(s, &format!("{SIGNIN_REDIRECT}\n"))?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-browser: captured a sign-in redirect to 127.0.0.1:8085; kept for Sovereign AI"),
+            text("sovereign-browser: load sovereign:signin"),
+            text("sovereign-browser: shown sovereign:signin ("),
+        ],
+        Duration::from_secs(60),
+        "the captured sign-in redirect",
+    )?;
+    if s.log.since(from).contains("state=smoke") {
+        return Err("the captured redirect reached the log".into());
+    }
+    ds.m.browser_show(&signin)?;
+    ds.expect_screen(s, "browser-signin")?;
+    println!(
+        "xtask: smoke  browser: the assistant read the page and opened a tab (approved), two panes, a sign-in redirect kept: all matched host renders"
+    );
+    Ok(if signin.title.is_empty() { web::TITLE.to_string() } else { signin.title.clone() })
 }
 
 /// What `/find` looks for: in two of the demo home's files.
@@ -1154,11 +1324,12 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         "the assistant's Tier-1 inspection and Tier-2 request",
     )?;
     for e in [
-        AiEvent::Tool { tier: Tier::Inspect, summary: "system_info".into() },
+        AiEvent::Tool { tier: Tier::Inspect, worker: WorkerKind::Scout, summary: "system_info".into() },
         AiEvent::Text(ai_mock::INTRO.into()),
         AiEvent::Approval {
             id: 1,
             tier: Tier::Confirm,
+            worker: WorkerKind::Scribe,
             tool: "write_file".into(),
             summary: summary.clone(),
             diff: sovereign_ai::diff::unified(ai_mock::NOTE_PATH, None, Some(ai_mock::NOTE)),
@@ -1182,7 +1353,7 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         "the approved action and the answer",
     )?;
     for e in [
-        AiEvent::Tool { tier: Tier::Confirm, summary: format!("{summary} (approved)") },
+        AiEvent::Tool { tier: Tier::Confirm, worker: WorkerKind::Scribe, summary: format!("{summary} (approved)") },
         AiEvent::Text(ai_mock::ANSWER.into()),
         AiEvent::Answer(ai_mock::ANSWER.into()),
     ] {

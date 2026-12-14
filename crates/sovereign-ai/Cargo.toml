@@ -11,6 +11,7 @@ sovereign-sdk.workspace = true
 sovereign-choir.workspace = true
 sovereign-net.workspace = true
 sovereign-fs-ux.workspace = true
+sovereign-bridge.workspace = true
 cherub-blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true

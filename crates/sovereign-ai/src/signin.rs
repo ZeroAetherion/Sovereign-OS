@@ -5,6 +5,14 @@
 //! echo it, and tokens land in [`Config`] exactly like typed keys: in RAM
 //! for this boot, sent only to the provider that issued them. Times are
 //! seconds on the caller's monotonic clock, so tests drive them.
+//!
+//! Sovereign Browser takes part when it runs: the sign-in page opens in it
+//! ([`SignIn::take_page`], asked for by the person with `/login`, so no
+//! approval), and the redirect a Google sign-in ends on
+//! (`http://127.0.0.1:8085/?state=...&code=...`, where nothing listens) is
+//! captured by the browser and collected here once a second by its
+//! `state` ([`SignIn::poll`]), so nobody has to copy the address into
+//! `/code` (which still works).
 
 use sovereign_choir::WorkerKind;
 
@@ -20,7 +28,7 @@ const REFRESH_MARGIN: u64 = 120;
 
 enum Pending {
     OpenRouter(Pkce),
-    Google { pkce: Pkce, state: String, client: OAuthClient },
+    Google { pkce: Pkce, state: String, client: OAuthClient, next: u64 },
     GitHub(DeviceFlow),
 }
 
@@ -40,6 +48,8 @@ pub struct SignIn {
     pending: Option<Pending>,
     /// Google's client and when its access token expires.
     google: Option<(OAuthClient, Option<u64>)>,
+    /// A sign-in page to open in Sovereign Browser.
+    page: Option<String>,
 }
 
 impl std::fmt::Debug for SignIn {
@@ -97,12 +107,12 @@ impl SignIn {
                     engine.learn_secret(&Secret::new(&state));
                     let client = OAuthClient::google(id, config.google_client_secret.clone());
                     let url = client.authorize_url(&p, &state);
-                    self.pending = Some(Pending::Google { pkce: p, state, client });
+                    self.pending = Some(Pending::Google { pkce: p, state, client, next: now + 1 });
                     Ok(Event::SignIn {
                         url,
                         code: String::new(),
                         note: format!(
-                            "Sign in there. The browser then cannot open {} (nothing listens): type /code and that whole address.",
+                            "Sign in there. Sovereign Browser hands the address Google sends it back to ({}...) to Sovereign AI by itself; in another browser, type /code and that whole address.",
                             oauth::GOOGLE_REDIRECT
                         ),
                     })
@@ -135,6 +145,9 @@ impl SignIn {
         match result {
             Ok(ev) => {
                 engine.audit("login", &format!("{} sign-in started", which.name()));
+                if let Event::SignIn { url, .. } = &ev {
+                    self.page = Some(url.clone());
+                }
                 vec![ev]
             }
             Err(e) => failed(engine, &e),
@@ -165,12 +178,12 @@ impl SignIn {
                     Err(e) => failed(engine, &format!("OpenRouter: {e}")),
                 }
             }
-            Some(Pending::Google { pkce, state, client }) => {
+            Some(Pending::Google { pkce, state, client, next }) => {
                 let code = match oauth::code_from(text, &state) {
                     Ok(c) => c,
                     Err(e) => {
                         // A mistyped address: the sign-in stays open.
-                        self.pending = Some(Pending::Google { pkce, state, client });
+                        self.pending = Some(Pending::Google { pkce, state, client, next });
                         return failed(engine, &format!("Google: {e}"));
                     }
                 };
@@ -215,16 +228,61 @@ impl SignIn {
         vec![Event::Status(format!("{what}{hint}")), ready(config), accounts(config)]
     }
 
-    /// Seconds until the device flow wants a poll, if one is running.
+    /// The sign-in page just started, to open in Sovereign Browser (once).
+    pub fn take_page(&mut self) -> Option<String> {
+        self.page.take()
+    }
+
+    /// Open the sign-in page in Sovereign Browser (the person asked for it
+    /// with `/login`): a status line, or nothing when the browser is not
+    /// running (the page's address is in the conversation already).
+    pub fn open_page(engine: &mut Engine, url: &str) -> Option<Event> {
+        let opened = engine.browser().open(url, true);
+        match opened {
+            Ok((tab, _)) => {
+                engine.audit(
+                    "login",
+                    &format!("sign-in page opened in Sovereign Browser, tab {tab} (asked for with /login)"),
+                );
+                Some(Event::Status(format!("The sign-in page is open in Sovereign Browser (tab {tab}).")))
+            }
+            Err(e) => {
+                engine.audit("login", &format!("sign-in page not opened in Sovereign Browser: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Seconds until a sign-in wants a poll (the device flow, or the
+    /// browser's captured redirect), if one is running.
     pub fn wait(&self, now: u64) -> Option<u64> {
         match &self.pending {
             Some(Pending::GitHub(f)) => Some(f.wait(now)),
+            Some(Pending::Google { next, .. }) => Some(next.saturating_sub(now)),
             _ => None,
         }
     }
 
-    /// Poll the device flow (when [`SignIn::wait`] said 0).
+    /// Poll (when [`SignIn::wait`] said 0): GitHub's device flow, or
+    /// Sovereign Browser for the redirect a Google sign-in ended on (by
+    /// its `state`, which only this sign-in knows).
     pub fn poll(&mut self, engine: &mut Engine, config: &mut Config, now: u64) -> Vec<Event> {
+        if let Some(Pending::Google { state, next, .. }) = &mut self.pending {
+            *next = now + 1;
+            let captured = engine.browser().redirect(state);
+            return match captured {
+                Ok(Some(url)) => {
+                    engine.learn_secret(&Secret::new(&url));
+                    engine.audit(
+                        "login",
+                        &format!("{}: Sovereign Browser handed over the Google sign-in redirect", WorkerKind::Watcher),
+                    );
+                    self.code(&url, engine, config, now)
+                }
+                // Not yet, or no browser: keep waiting (/code still works).
+                Ok(None) | Err(_) => Vec::new(),
+            };
+        }
         let Some(Pending::GitHub(mut flow)) = self.pending.take() else { return Vec::new() };
         let poll = match engine.exchange(&flow.request()) {
             Ok((status, body)) => oauth::parse_poll(status, &body),
@@ -384,6 +442,64 @@ mod tests {
         assert_eq!(c.get(ProviderId::Gemini).key.as_ref().map(Secret::expose), Some("ya29.second-token"));
         assert_eq!(c.google_refresh.as_ref().map(Secret::expose), Some("1//refresh-token"), "kept when not rotated");
         assert_eq!(e.redact("ya29.first-token ya29.second-token 1//refresh-token"), "[redacted] [redacted] [redacted]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn google_redirect_from_the_browser() {
+        use crate::browser::BrowserLink;
+        use sovereign_sdk::bus::{Reply, str_field};
+        use std::sync::{Arc, Mutex};
+        let dir = tmp("google-browser");
+        let t = MockTransport::new();
+        let mut e = engine(&t, &dir);
+        // The browser: it opens pages, and holds one captured redirect.
+        let captured: Arc<Mutex<Option<String>>> = Arc::default();
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (cap, log) = (captured.clone(), calls.clone());
+        e.set_browser(BrowserLink::Fake(Arc::new(move |name, fields, _| {
+            log.lock().expect("lock").push(name.to_string());
+            Ok(match name {
+                sovereign_bridge::OPEN => Reply { result: 3, data: b"Sign in\nhttps://accounts.google.com/".to_vec() },
+                sovereign_bridge::REDIRECT => {
+                    let mut c = cap.lock().expect("lock");
+                    match c.as_deref() {
+                        Some(u) if sovereign_bridge::query_param(u, "state").as_deref() == str_field(&fields, 0) => {
+                            Reply { result: 1, data: c.take().expect("url").into_bytes() }
+                        }
+                        _ => Reply { result: 0, data: vec![] },
+                    }
+                }
+                _ => Reply { result: -22, data: vec![] },
+            })
+        })));
+        let mut c = Config::parse("provider = gemini\ngoogle_client_id = 1.apps.googleusercontent.com").expect("cfg");
+        let mut s = SignIn::new();
+        let ev = s.start(Login::Gemini, &mut e, &c, 100);
+        let Event::SignIn { url, .. } = &ev[0] else { panic!("{ev:?}") };
+        let state = oauth::query_param(url, "state").expect("state");
+        let page = s.take_page().expect("a page to open");
+        assert_eq!(&page, url);
+        assert!(s.take_page().is_none(), "once");
+        assert!(matches!(SignIn::open_page(&mut e, &page), Some(Event::Status(m)) if m.contains("tab 3")));
+        assert_eq!(s.wait(100), Some(1));
+        assert!(s.poll(&mut e, &mut c, 101).is_empty(), "nothing captured yet");
+        assert_eq!(s.wait(101), Some(1));
+        // A redirect for another sign-in is not handed out.
+        *captured.lock().expect("lock") = Some("http://127.0.0.1:8085/?state=other&code=x".into());
+        assert!(s.poll(&mut e, &mut c, 102).is_empty());
+        *captured.lock().expect("lock") = Some(format!("http://127.0.0.1:8085/?state={state}&code=4%2F0Ab"));
+        t.push(json(200, r#"{"access_token":"ya29.browser-token","expires_in":3600,"token_type":"Bearer"}"#));
+        let ev = s.poll(&mut e, &mut c, 103);
+        assert!(matches!(&ev[0], Event::Status(m) if m == "Signed in to Google"), "{ev:?}");
+        assert!(s.pending().is_none() && s.wait(104).is_none());
+        assert_eq!(e.redact("ya29.browser-token"), "[redacted]");
+        let audit = std::fs::read_to_string(e.audit_path()).expect("audit");
+        assert!(audit.contains("Watcher: Sovereign Browser handed over the Google sign-in redirect"), "{audit}");
+        assert!(audit.contains("sign-in page opened in Sovereign Browser, tab 3"));
+        assert!(!audit.contains("4%2F0Ab") && !audit.contains(&state));
+        let n = calls.lock().expect("lock").len();
+        assert_eq!(n, 4, "one open, three redirect polls");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

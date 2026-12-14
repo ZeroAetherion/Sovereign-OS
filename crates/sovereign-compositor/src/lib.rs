@@ -32,6 +32,7 @@
 
 pub mod backend;
 pub mod desktop;
+pub mod health;
 pub mod input;
 pub mod kms;
 pub mod quickbox;

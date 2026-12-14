@@ -998,9 +998,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sovereign-bridge",
  "sovereign-choir",
  "sovereign-fs-ux",
  "sovereign-net",
+ "sovereign-sdk",
+]
+
+[[package]]
+name = "sovereign-bridge"
+version = "0.1.0"
+dependencies = [
  "sovereign-sdk",
 ]
 
@@ -1025,6 +1033,7 @@ name = "sovereign-compositor"
 version = "0.1.0"
 dependencies = [
  "sovereign-ai",
+ "sovereign-choir",
  "sovereign-gfx",
  "sovereign-sdk",
  "sovereign-wire",
@@ -1339,6 +1348,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sovereign-ai",
+ "sovereign-bridge",
  "sovereign-choir",
  "sovereign-compositor",
  "sovereign-drmtest",

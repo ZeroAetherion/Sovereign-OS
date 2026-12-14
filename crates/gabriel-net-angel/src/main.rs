@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gabriel_net_angel::aetherion::{self, AetherionLink};
 use gabriel_net_angel::link::{FrameLink, NoLink};
-use gabriel_net_angel::policy::Policy;
+use gabriel_net_angel::policy::{self, Policy};
 use gabriel_net_angel::server::Server;
 use gabriel_net_angel::stack::Stack;
 use sovereign_sdk::net::{NetDevice, NicInfo};
@@ -91,10 +91,24 @@ fn serve() -> io::Result<()> {
         Err(e) => say!("kernel blackhole: the net angel's deny list not added ({e}); the net angel still enforces it"),
     }
     drop(dev);
-    let stack = Stack::new(link, Policy::default());
+    let stack = Stack::new(link, policy());
     let mut server = Server::bind(socket, Some(stack))?;
     server.watch_lane()?;
     run(&mut server, |s| s.stack().and_then(|st| st.link().take_failure()))
+}
+
+/// The built-in rules, the ad/tracker blocklist and the owner's own list.
+fn policy() -> Policy {
+    let mut p = Policy::default();
+    let extra = match std::fs::read_to_string(policy::USER_LIST) {
+        Ok(text) => match p.add_list(&text) {
+            Ok(n) => format!(" + {n} from {}", policy::USER_LIST),
+            Err(e) => format!(" ({}: {e}; ignored)", policy::USER_LIST),
+        },
+        Err(_) => String::new(),
+    };
+    say!("blocklist: {} ad/tracker domains sinkholed at DNS{extra}", sovereign_net::blocklist::DOMAINS.len());
+    p
 }
 
 /// `/dev/aetherion-net` and the NIC to use, or why there is none.

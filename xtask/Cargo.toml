@@ -32,6 +32,7 @@ sovereign-gfx.workspace = true
 sovereign-sdk.workspace = true
 # `--secrets FILE` is checked with the assistant's own keys-file parser.
 sovereign-ai.workspace = true
+sovereign-bridge.workspace = true
 # `tls-serve`: the smoke test's TLS 1.3 server, with the TEST-ONLY
 # certificate from sovereign-net.
 sovereign-net.workspace = true
