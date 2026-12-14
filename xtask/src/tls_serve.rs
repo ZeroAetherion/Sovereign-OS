@@ -7,11 +7,14 @@
 //! the internet.
 //!
 //! `GET /hello` answers [`HELLO`]; `GET /bytes/N` answers N bytes of
-//! [`pattern`] (N <= 16 MiB); anything else 404.
+//! [`pattern`] (N <= 16 MiB); `GET /browser/test.html` the browser
+//! release's test page ([`web_serve::HTTPS_PATH`]); anything else 404.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 
 use rustls::{ServerConnection, StreamOwned};
+
+use crate::web_serve::{self, Response};
 
 /// The guest address QEMU forwards to this server.
 pub const ADDR: &str = "10.0.2.101";
@@ -55,42 +58,37 @@ impl Write for Stdio {
     }
 }
 
-fn respond(path: &str) -> (&'static str, Vec<u8>) {
+const BINARY: &str = "application/octet-stream";
+
+fn answer(path: &str) -> Response {
     if path == "/hello" {
-        return ("200 OK", HELLO.as_bytes().to_vec());
+        return ("200 OK", BINARY, HELLO.as_bytes().to_vec());
+    }
+    if path == web_serve::HTTPS_PATH {
+        return web_serve::test_page().map_or_else(web_serve::not_found, |p| ("200 OK", "text/html; charset=utf-8", p));
     }
     match path.strip_prefix("/bytes/").and_then(|n| n.parse::<usize>().ok()) {
-        Some(n) if n <= MAX_BYTES => ("200 OK", bytes_body(n)),
-        _ => ("404 Not Found", b"not found\n".to_vec()),
+        Some(n) if n <= MAX_BYTES => ("200 OK", BINARY, bytes_body(n)),
+        _ => web_serve::not_found(),
     }
 }
 
 /// Serve one exchange on stdin/stdout (errors go to stderr, which QEMU
 /// shows on the host).
 pub fn run() -> crate::Result {
+    serve(Stdio { input: io::stdin(), output: io::stdout() })
+}
+
+/// Serve one exchange on `stream`.
+pub fn serve<S: Read + Write>(stream: S) -> crate::Result {
     let conn = ServerConnection::new(sovereign_net::testing::server_config()).map_err(|e| format!("TLS: {e}"))?;
-    let tls = StreamOwned::new(conn, Stdio { input: io::stdin(), output: io::stdout() });
+    let tls = StreamOwned::new(conn, stream);
     let mut reader = BufReader::new(tls);
-    let mut request = String::new();
-    reader.read_line(&mut request).map_err(|e| format!("tls-serve: request: {e}"))?;
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).map_err(|e| format!("tls-serve: header: {e}"))?;
-        if n == 0 || line == "\r\n" || line == "\n" {
-            break;
-        }
-    }
-    let mut parts = request.split_whitespace();
-    let (status, body) = match (parts.next(), parts.next()) {
-        (Some("GET"), Some(path)) => respond(path),
-        _ => ("400 Bad Request", b"bad request\n".to_vec()),
-    };
+    let request = web_serve::read_request(&mut reader).map_err(|e| format!("tls-serve: request: {e}"))?;
+    let Some((method, path)) = request else { return Ok(()) };
     let mut tls = reader.into_inner();
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    tls.write_all(head.as_bytes()).and_then(|()| tls.write_all(&body)).map_err(|e| format!("tls-serve: write: {e}"))?;
+    tls.write_all(&web_serve::encode(&web_serve::respond(&method, &path, answer)))
+        .map_err(|e| format!("tls-serve: write: {e}"))?;
     tls.conn.send_close_notify();
     tls.flush().map_err(|e| format!("tls-serve: flush: {e}"))?;
     while tls.conn.wants_write() {
@@ -106,10 +104,10 @@ mod tests {
 
     #[test]
     fn bodies() {
-        assert_eq!(respond("/hello"), ("200 OK", HELLO.as_bytes().to_vec()));
-        assert_eq!(respond("/bytes/3").1, vec![0, 1, 2]);
-        assert_eq!(respond("/bytes/99999999").0, "404 Not Found");
-        assert_eq!(respond("/x").0, "404 Not Found");
+        assert_eq!(answer("/hello"), ("200 OK", BINARY, HELLO.as_bytes().to_vec()));
+        assert_eq!(answer("/bytes/3").2, vec![0, 1, 2]);
+        assert_eq!(answer("/bytes/99999999").0, "404 Not Found");
+        assert_eq!(answer("/x").0, "404 Not Found");
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     }

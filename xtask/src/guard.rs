@@ -190,9 +190,13 @@ pub fn check() -> Result {
     check_crates()?;
     let packages = crate::deps::check()?;
     crate::secrets::check_repo()?;
+    let browser = crate::browser::fetch()?;
+    let components = crate::browser::check_licences(&browser)?;
     println!(
         "xtask: check  kernel/popcorn pinned at {POPCORN_TAG} and pristine; unsafe/licence guardrails ok; \
-         {packages} user-space packages: permissive licences, no C; no secrets in the repository"
+         {packages} user-space packages: permissive licences, no C; no secrets in the repository; \
+         Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",
+        crate::browser::TAG
     );
     Ok(())
 }

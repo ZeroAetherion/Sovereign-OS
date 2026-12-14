@@ -25,7 +25,11 @@ while building Phase 3 milestone 4 (`sovereign-ai` dropping its
 capabilities); it is recorded as an open item and not filed yet.
 v3.2.1 fixed PUI-10 (real process groups) and PUI-15 (`KEY_ASSISTANT`).
 PUI-17 and PUI-18 were found while planning Phase 4 (Sovereign Browser on
-Servo) and are requested for **v3.2.2**.
+Servo) and are requested for **v3.2.2**. PUI-19 was found by Phase 4
+milestone 2 (the Workload Decks' hardware profile) and is requested for
+**v3.2.2** too. PUI-20 was found by Phase 4 milestone 3 (Sovereign Browser
+on the guest), is unchanged in v3.3.0 and is requested for **v3.3.1**
+(Zero19-85/Popcorn#21).
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -54,6 +58,8 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
 | [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Open** | Zero19-85/Popcorn#18 |
 | [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Open** | Zero19-85/Popcorn#19 |
+| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Open** | Zero19-85/Popcorn#20 |
+| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Open** | Zero19-85/Popcorn#21 |
 
 ---
 
@@ -864,3 +870,103 @@ Asynchronous delivery is not requested.
 SpiderMonkey would need explicit WebAssembly bounds checks, and an
 out-of-bounds access must not kill the browser. The host spike checks
 whether that configuration is available.
+
+## PUI-19: No hardware inventory in `/sys` or `/proc/cpuinfo`
+
+**Priority:** P3 (worked around). **Status: open**
+(Zero19-85/Popcorn#20), requested for v3.2.2.
+
+**Observed (v3.2.1 `460a761`).**
+- `sys_open` (`popcorn-linux-abi/src/procfs.rs`, line 297) serves only
+  `devices/system/cpu/{online,possible,present,kernel_max}` and
+  `kernel/{osrelease,personality}`. There is no `/sys/bus/pci`,
+  `/sys/block`, `/sys/class/{nvme,drm,net,input}` or per-CPU
+  topology/cache directory.
+- `/proc/cpuinfo` (`procfs.rs`, line 88) reads `vendor_id: Popcorn` and
+  `model name: x86-64-v3` with a fixed flag list on every machine.
+- The kernel knows the answers: `popcorn-hal/src/topology.rs`
+  (`CacheDomain`, line 290; `vcache_domains`, line 343) and the PCI, NVMe,
+  GPU, NIC and USB drivers' enumeration.
+
+**Why Sovereign OS needs it.** The Workload Decks adapt to the machine
+(CPU model, threads, V-Cache, display, NICs, NVMe). Linux programs learn
+that from `/proc/cpuinfo` and `/sys`; PCI ids, NVMe models and which CCD
+holds the V-Cache cannot be probed from user space at all.
+
+**Proposed change.** Read-only, Linux-compatible nodes from the kernel's
+existing inventory: a real `/proc/cpuinfo` (vendor, family/model/stepping,
+the CPUID brand string, topology fields, cache size, real flags);
+`/sys/devices/system/cpu/cpuN/{topology,cache}`;
+`/sys/bus/pci/devices/*/{vendor,device,class,subsystem_*}`;
+`/sys/class/nvme/nvmeN/{model,serial,firmware_rev}` and
+`/sys/block/nvmeNnM/size`; `/sys/class/drm/card0*`;
+`/sys/class/net/*/{address,operstate,speed,mtu}`;
+`/sys/class/input/eventN/device/name`. All mode `0444`.
+
+**How to accept.** Host tests from a fake CPUID/topology and inventory; a
+QEMU `linux-test` case (`model name` = the CPUID brand string, the
+virtio-net and xHCI functions under `/sys/bus/pci/devices`, the NIC's MAC
+under `/sys/class/net`, the NVMe size when a drive is attached, writes
+refused); zero leaks across 3 runs.
+
+**Sovereign side.** `sovereign_ai::decks::probe_host` reads the brand
+string with CPUID and the thread count from
+`/sys/devices/system/cpu/online`; the compositor adds the display (DRM),
+input names (evdev) and NICs (`/dev/popcorn-net` `NIC_INFO`). PCI ids, the
+NVMe model and the V-Cache CCD stay unknown until this ships.
+
+---
+
+## PUI-20: `execve` refuses programs over 64 MiB and loads them eagerly
+
+**Priority:** P1 (blocks Sovereign Browser on the guest). **Status: open**
+(Zero19-85/Popcorn#21), requested for v3.3.1.
+
+**Observed (v3.2.1 `460a761`; the same lines in v3.3.0 `f40dfd1`).**
+- `read_program` (`popcorn-linux-abi/src/jobs.rs`, line 824) refuses any
+  file over `MAX_PROGRAM = 64 MiB` (line 825) with `ENOMEM` (line 836),
+  and reads the whole file into one kernel-heap `Vec` before parsing it
+  (the heap is 450 MiB).
+- `Mm::load_image` / `load_segments` (`popcorn-linux-abi/src/mm.rs`,
+  lines 784 and 795) populate every page that holds file data at load;
+  only `.bss` is on demand. Every such page counts against `MAX_PAGES =
+  1 << 16` (line 42: 256 MiB populated per address space), and a `fork`
+  copies them all.
+- `mmap` of a file copies at most `MAX_FILE_MAP = 64 MiB`
+  (`syscalls.rs`, line 217); the rest reads as zeros.
+
+**Why Sovereign OS needs it.** Sovereign Browser (Servo + SpiderMonkey,
+static musl) is a 107 MB executable: 66 MB `.text`, 25 MB `.rodata`, 8 MB
+`.eh_frame`. Started from the desktop it fails at once:
+`cannot start /bin/sovereign-browser: Out of memory (os error 12)` on a
+2 GiB guest. On a Linux host the same binary peaks at 79 MB resident for
+a page, because Linux maps it on demand; on Popcorn the whole image would
+also be populated at load and charged to the 256 MiB cap, leaving about
+150 MiB for the engine's heap, SWGL's frame buffers and thread stacks.
+
+**Proposed change.**
+1. Load programs from PopcornFS through the file instead of one heap
+   copy: parse the headers, then populate file-backed pages on the first
+   fault (read-only and executable segments can share the volume's
+   cached pages); keep W^X, the overlap checks and the PCR 9 measurement
+   (hash the file while reading it, before the program runs).
+2. Raise or remove `MAX_PROGRAM` (at least 512 MiB) once loading no
+   longer needs the whole file on the heap.
+3. Count file-backed pages that were never written separately from
+   anonymous memory, or raise `MAX_PAGES` (at least 2 GiB, or a share of
+   RAM), so a large program still has room for its heap.
+
+**How to accept.** Host tests: an executable larger than 64 MiB (sparse
+segments) loads; only touched pages are populated; the measurement equals
+the file's SHA-256. A QEMU `linux-test` case runs a 128 MiB static
+program that touches a page near its end, then forks and execs it again;
+zero leaks across 3 runs.
+
+**Sovereign side.** No workaround, by decision: the kernel is fixed, the
+browser is not cut down to fit. (Measured for the record: opt-level `s` +
+fat LTO + one codegen unit gives 81 MB, still over the cap; only dropping
+panic unwinding or ICU/`Intl` could get under it, which is rejected.) Until
+a Popcorn release with the fix is pinned, the smoke test holds back the
+guest's browser steps (`TODO(PUI-20)` in `xtask/src/qemu.rs`); the host
+renders, the release verification and the test servers still run.
+

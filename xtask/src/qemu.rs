@@ -19,7 +19,9 @@
 //!   [`ECHO_ADDR`]:7, `cargo xtask tls-serve` (TLS 1.3 with the
 //!   TEST-ONLY certificate) at [`tls_serve::ADDR`]:443 and `cargo xtask
 //!   ai-mock` (a scripted OpenAI-compatible model server) at
-//!   [`ai_mock::ADDR`]:[`ai_mock::PORT`];
+//!   [`ai_mock::ADDR`]:[`ai_mock::PORT`] and `cargo xtask web-serve` (the
+//!   browser's test page over plain HTTP) at
+//!   [`web_serve::ADDR`]:[`web_serve::PORT`];
 //! * serial = the kernel console (and user-space stdout/stderr).
 //!
 //! `--smoke` boots to the desktop and drives it with the USB mouse and
@@ -32,6 +34,7 @@
 //! returns to the desktop and powers off from its menu.
 
 mod desktop;
+mod web;
 
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -44,7 +47,7 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, out_dir, tls_serve};
+use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, out_dir, tls_serve, web_serve};
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
 pub const ECHO_ADDR: &str = "10.0.2.100";
@@ -58,12 +61,24 @@ fn netdev() -> Result<String> {
         format!("xtask's path {} cannot go into a QEMU option (comma, space or not UTF-8)", exe.display())
     })?;
     Ok(format!(
-        "user,id=net0,guestfwd=tcp:{ECHO_ADDR}:7-cmd:cat,guestfwd=tcp:{}:443-cmd:{exe} tls-serve,guestfwd=tcp:{}:{}-cmd:{exe} ai-mock",
+        "user,id=net0,guestfwd=tcp:{ECHO_ADDR}:7-cmd:cat,guestfwd=tcp:{}:443-cmd:{exe} tls-serve,guestfwd=tcp:{}:{}-cmd:{exe} ai-mock,guestfwd=tcp:{}:{}-cmd:{exe} web-serve",
         tls_serve::ADDR,
         ai_mock::ADDR,
-        ai_mock::PORT
+        ai_mock::PORT,
+        web_serve::ADDR,
+        web_serve::PORT
     ))
 }
+
+/// TODO(PUI-20): Popcorn refuses to `execve` a program over 64 MiB and
+/// populates every file page at load (Zero19-85/Popcorn#21), so Sovereign
+/// Browser (107 MB) cannot start on the guest. Until a Popcorn release
+/// with the fix is pinned, the smoke test holds back the guest's browser
+/// steps (the desktop window and the headless HTTPS render) and checks
+/// the rest: the host renders of the pinned binary, its install on the
+/// image, and the test pages fetched by the guest through netd from
+/// `web-serve` and `tls-serve`. Set to `true` with the pin bump.
+pub const GUEST_BROWSER: bool = false;
 
 /// What the kernel prints on entry (version-free since v3.1.1).
 pub const BANNER: &str = "Popcorn Framekernel: Ring 0 Online";
@@ -169,7 +184,7 @@ fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
         &["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd"],
     )?;
     let mut c = Command::new(std::env::var_os("QEMU").unwrap_or_else(|| "qemu-system-x86_64".into()));
-    c.args(["-machine", "q35", "-m", opts.memory.as_deref().unwrap_or("1G")])
+    c.args(["-machine", "q35", "-m", opts.memory.as_deref().unwrap_or("2G")])
         .args(["-smp", opts.smp.as_deref().unwrap_or("4"), "-no-reboot", "-serial", "stdio"])
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,unit=0,readonly=on,file={}", code.display()))
@@ -546,6 +561,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-files"),
             line("fstest"),
             line("wiretest"),
+            line("sovereign-browser"),
         ],
     )?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
@@ -599,6 +615,11 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // are the kernel's.
     s.step("sovereign-netd --selftest", &[text("sovereign-netd: selftest ok: lease 10.0.2.15/24")])?;
     net_steps(s)?;
+    if GUEST_BROWSER {
+        browser_steps(s)?;
+    } else {
+        browser_held_back(s)?;
+    }
     // The assistant end to end against a scripted provider: tiers,
     // approvals, snapshot and rollback, the audit chain, key redaction,
     // inspecting this machine's /proc.
@@ -635,6 +656,76 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // Back to the desktop (203), then a clean power-off from its menu (200)
     // through init: sync, then ACPI S5.
     desktop::second_session(s)?;
+    Ok(())
+}
+
+/// Sovereign Browser without a window: Servo fetches the test page over
+/// HTTPS (TLS 1.3 in the browser's process, checked against the TEST-ONLY
+/// CA) through netd and renders it; the frame must be the one the pinned
+/// binary renders on the host, byte for byte.
+fn browser_steps(s: &mut Smoke) -> Result {
+    let dir = web::GUEST_CA_DIR;
+    s.step(
+        &format!("nettest test-ca {dir} {}", tls_serve::ADDR),
+        &[text(&format!("nettest: test CA in {dir}/ca.pem"))],
+    )?;
+    let screen = (1280, 800);
+    let address = web::https_address();
+    let want = web::render(screen, std::slice::from_ref(&address))?;
+    let line = format!(
+        "sovereign-browser --headless --screen {}x{} --ca {dir}/ca.pem --hosts {dir}/hosts --out /tmp/browser.ppm {address}",
+        screen.0, screen.1
+    );
+    let from = s.log.len();
+    println!("xtask: smoke  $ {line}");
+    s.qmp()?.type_text(&format!("{line}\n"))?;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-browser: shown {address} (")),
+            text(&format!(" sha256 {} title {:?}", want.sha256, want.title)),
+        ],
+        Duration::from_secs(120),
+        "the browser's headless HTTPS render",
+    )
+    .map_err(|e| format!("{e} (expected sha256 {}, title {:?})", want.sha256, want.title))?;
+    println!("xtask: smoke  browser: {address} over TLS 1.3 rendered as on the host (sha256 {})", &want.sha256[..16]);
+    Ok(())
+}
+
+/// What runs while the guest's browser steps are held back (PUI-20): the
+/// pinned binary renders the start page and the test page (over plain
+/// HTTP from `web-serve` and over HTTPS from `tls-serve`) on the host, and
+/// the guest fetches the same page from both servers through netd.
+fn browser_held_back(s: &mut Smoke) -> Result {
+    println!("xtask: smoke  TODO(PUI-20): the guest's browser steps are held back (Zero19-85/Popcorn#21)");
+    let screen = (1280, 800);
+    let start = web::render(screen, &["sovereign:start".into()])?;
+    let plain = web::render(screen, &["sovereign:start".into(), web::plain_address()])?;
+    let https = web::render(screen, &[web::https_address()])?;
+    for (what, shot) in [("plain HTTP", &plain), ("HTTPS", &https)] {
+        if shot.title != "Network test - Sovereign Browser" {
+            return Err(format!("host render of the test page over {what}: title {:?}", shot.title));
+        }
+    }
+    println!(
+        "xtask: smoke  browser host renders: start {}, {} {}, {} {}",
+        &start.sha256[..16],
+        web::plain_address(),
+        &plain.sha256[..16],
+        web::https_address(),
+        &https.sha256[..16]
+    );
+    let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
+    let sum = format!("{} bytes, fnv1a {:016x}", page.len(), tls_serve::fnv1a(&page));
+    s.step(
+        &format!("nettest http {} {} {}", web_serve::ADDR, web_serve::PORT, web_serve::TEST_PATH),
+        &[text(&format!(": 200, {sum}"))],
+    )?;
+    s.step(
+        &format!("nettest https {} 443 {} {}", tls_serve::ADDR, sovereign_net::testing::HOST, web_serve::HTTPS_PATH),
+        &[text(&format!("TLS 1.3 verified, 200, {sum}"))],
+    )?;
     Ok(())
 }
 

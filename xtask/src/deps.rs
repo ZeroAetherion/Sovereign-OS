@@ -95,6 +95,8 @@ fn tokens(expr: &str) -> Vec<Tok> {
 struct Parser {
     toks: Vec<Tok>,
     at: usize,
+    /// Licences allowed besides [`ALLOWED`] (the browser bundle's).
+    extra: &'static [&'static str],
 }
 
 impl Parser {
@@ -133,7 +135,7 @@ impl Parser {
                 Ok(ok)
             }
             Tok::Id(id) => {
-                let ok = ALLOWED.contains(&id.as_str());
+                let ok = ALLOWED.contains(&id.as_str()) || self.extra.contains(&id.as_str());
                 if self.peek() == Some(&Tok::With) {
                     // An exception only adds permissions to its licence.
                     self.at += 1;
@@ -153,7 +155,13 @@ impl Parser {
 /// licences (`OR`: any side, `AND`: both, `WITH`: its licence; the legacy
 /// `/` means `OR`).
 pub fn licence_ok(expr: &str) -> Result<bool> {
-    let mut p = Parser { toks: tokens(expr), at: 0 };
+    licence_ok_with(expr, &[])
+}
+
+/// [`licence_ok`] with `extra` licences allowed too (only the pinned
+/// browser bundle has any: `crate::browser::BROWSER_ONLY`).
+pub fn licence_ok_with(expr: &str, extra: &'static [&'static str]) -> Result<bool> {
+    let mut p = Parser { toks: tokens(expr), at: 0, extra };
     let ok = p.or()?;
     if p.at != p.toks.len() {
         return Err(format!("bad licence expression {expr:?}"));

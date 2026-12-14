@@ -30,8 +30,19 @@ use popcorn_fs::{BLOCK_SIZE, BlockDevice, IoError, PopcornFs};
 use crate::user::Binaries;
 use crate::{Result, root};
 
-/// Volume size. PopcornFS needs room for copy-on-write commits.
-pub const SIZE_MIB: u64 = 64;
+/// Smallest volume size. PopcornFS needs room for copy-on-write commits.
+pub const MIN_SIZE_MIB: u64 = 64;
+/// Free space kept on the volume beyond its files (the root is writable:
+/// the assistant's state, the user's files, snapshots).
+pub const FREE_MIB: u64 = 64;
+
+/// The volume size for files of `bytes` in all: the files with an eighth
+/// more for metadata and block rounding, plus [`FREE_MIB`], rounded up to
+/// 16 MiB, at least [`MIN_SIZE_MIB`]. Deterministic for the same files.
+pub fn size_mib(bytes: u64) -> u64 {
+    let need = (bytes + bytes / 8).div_ceil(1 << 20) + FREE_MIB;
+    need.div_ceil(16).saturating_mul(16).max(MIN_SIZE_MIB)
+}
 
 const DIRS: &[&str] = &["/bin", "/sbin", "/etc", "/root", "/tmp", "/var", "/var/log"];
 
@@ -144,8 +155,9 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         .create_new(true)
         .open(img)
         .map_err(|e| format!("{}: {e}", img.display()))?;
-    file.set_len(SIZE_MIB << 20).map_err(|e| e.to_string())?;
-    let mut disk = FileDisk { file, blocks: (SIZE_MIB << 20) / BLOCK_SIZE as u64 };
+    let size_mib = size_mib(files.iter().map(|(_, d)| d.len() as u64).sum());
+    file.set_len(size_mib << 20).map_err(|e| e.to_string())?;
+    let mut disk = FileDisk { file, blocks: (size_mib << 20) / BLOCK_SIZE as u64 };
 
     // Deterministic volume UUID from the contents.
     let mut seed = b"sovereign-os rootfs\0".to_vec();
@@ -191,11 +203,25 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     fs.unmount().map_err(|e| fail("unmount", e))?;
 
     println!(
-        "xtask: rootfs {} ({SIZE_MIB} MiB PopcornFS, {} of {} blocks used, {} files verified)",
+        "xtask: rootfs {} ({size_mib} MiB PopcornFS, {} of {} blocks used, {} files verified)",
         img.display(),
         info.used_blocks,
         info.total_blocks,
         files.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_size() {
+        assert_eq!(size_mib(0), MIN_SIZE_MIB);
+        assert_eq!(size_mib(1 << 20), 80);
+        // The browser's 112 MiB: 126 MiB with metadata + 64 free -> 192.
+        assert_eq!(size_mib(112 << 20), 192);
+        assert_eq!(size_mib(112 << 20) % 16, 0);
+    }
 }

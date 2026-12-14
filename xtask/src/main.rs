@@ -5,6 +5,7 @@
 //! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
 
 mod ai_mock;
+mod browser;
 mod deps;
 mod elf;
 mod esp;
@@ -20,6 +21,7 @@ mod screen;
 mod secrets;
 mod tls_serve;
 mod user;
+mod web_serve;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -50,6 +52,7 @@ commands:
                  /boot/rootfs.img (mounted in RAM, volatile).
                  Default target/sovereign/sovereign-usb.img
   fetch-limine   fetch the pinned Limine binary release into target/limine
+  fetch-browser  fetch the pinned Sovereign Browser release into target/sovereign-browser (SHA-256 checked)
   fonts          fetch the pinned Spleen release into target/spleen and regenerate
                  the fonts baked into sovereign-gfx (src/font/spleen_*.{rs,bin})
   ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
@@ -64,7 +67,7 @@ options:
   --foreign-nvme (qemu) also attach an NVMe drive without PopcornFS (a stand-in
                  for a Windows disk); --smoke checks it is never written
   --no-kvm       (qemu) force TCG
-  --memory SIZE  (qemu) guest RAM (default 1G)
+  --memory SIZE  (qemu) guest RAM (default 2G)
   --smp N        (qemu) guest CPUs (default 4)
   --out PATH     (usb-image) output file
   --force        (usb-image) overwrite an existing file outside target/
@@ -132,11 +135,13 @@ fn main() -> ExitCode {
         "qemu" => qemu::run(&opts, &build(&opts)?),
         "usb-image" => usb_image(&opts),
         "fetch-limine" => limine::fetch().map(|_| ()),
+        "fetch-browser" => browser::fetch_cmd(),
         "fonts" => fonts::generate(),
         "ci" => ci(&opts),
         // Internal: QEMU runs it per guest connection (`guestfwd`).
         "tls-serve" => tls_serve::run(),
         "ai-mock" => ai_mock::run(),
+        "web-serve" => web_serve::run(),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())
@@ -197,7 +202,7 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
-    rootfs::make(&rootfs, &bins, &[])?;
+    rootfs::make(&rootfs, &bins, &browser::rootfs_files(&browser::fetch()?)?)?;
     let usb = image::write(&kernel, &rootfs, &out_dir().join(image::DEFAULT_NAME), false)?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
@@ -211,11 +216,13 @@ fn usb_image(opts: &Opts) -> Result {
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
+    let browser = browser::rootfs_files(&browser::fetch()?)?;
     let extra: Vec<(String, Vec<u8>)> = keys.into_iter().map(|k| (secrets::IMAGE_PATH.to_string(), k)).collect();
-    rootfs::make(&rootfs, &bins, &extra)?;
+    let has_keys = !extra.is_empty();
+    rootfs::make(&rootfs, &bins, &[browser, extra].concat())?;
     let out = opts.out.clone().unwrap_or_else(|| out_dir().join(image::DEFAULT_NAME));
     let written = image::write(&kernel, &rootfs, &out, opts.force);
-    if !extra.is_empty() {
+    if has_keys {
         // The intermediate root volume holds the keys too: do not leave it.
         let _ = std::fs::remove_file(&rootfs);
     }

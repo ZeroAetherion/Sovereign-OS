@@ -35,8 +35,10 @@ sovereign-ai.workspace = true
 # certificate from sovereign-net.
 sovereign-net.workspace = true
 rustls.workspace = true
-# Reads `cargo metadata` for the dependency gate.
+# Reads `cargo metadata` for the dependency gate (and the browser's SBOM).
 serde_json.workspace = true
+# SHA-256 of the pinned Sovereign Browser release.
+sha2.workspace = true
 
 [lints]
 workspace = true

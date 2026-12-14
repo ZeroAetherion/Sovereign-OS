@@ -38,7 +38,7 @@ use sovereign_shell::{App as ShellApp, Shell};
 use sovereign_terminal::Terminal;
 use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
-use super::{Expect, SH_READY, Smoke, text};
+use super::{Expect, SH_READY, Smoke, text, web};
 use crate::screen::write_ppm;
 use crate::{Result, ai_mock, out_dir};
 
@@ -99,6 +99,89 @@ enum App {
     Terminal(Terminal),
     Monitor(Monitor),
     Files(Box<Files<MemFs>>),
+    Browser(Replay),
+}
+
+/// Sovereign Browser in the model. xtask does not link the browser, so
+/// this client sends what the real one sends to open its window (`Hello`,
+/// `CreateWindow`, `Resizable`, `Attach`, commits, `SetTitle`) and shows
+/// the frames the pinned binary rendered on the host for the same
+/// screen ([`web::render`]): the screenshot must match them.
+struct Replay {
+    image: Option<Image>,
+    title: String,
+    out: Vec<Request>,
+    open: bool,
+    dirty: bool,
+    waiting: bool,
+    serial: u32,
+}
+
+impl Replay {
+    fn new(first: &web::Shot) -> Self {
+        let mut r = Self {
+            image: None,
+            title: web::TITLE.into(),
+            out: vec![Request::Hello { version: sovereign_wire::VERSION, name: web::NAME.into() }],
+            open: false,
+            dirty: false,
+            waiting: false,
+            serial: 0,
+        };
+        r.show(first);
+        r
+    }
+
+    /// The window now shows `shot`.
+    fn show(&mut self, shot: &web::Shot) {
+        self.image = Some(shot.image.clone());
+        self.dirty = true;
+        let title = if shot.title.is_empty() { web::TITLE } else { shot.title.as_str() };
+        if title != self.title {
+            self.title = title.to_string();
+            if self.open {
+                self.out.push(Request::SetTitle { id: web::WINDOW, title: self.title.clone() });
+            }
+        }
+    }
+
+    fn take_requests(&mut self) -> Vec<Request> {
+        let mut out = std::mem::take(&mut self.out);
+        if let Some(img) = self.image.as_ref().filter(|_| self.open && self.dirty && !self.waiting) {
+            self.serial = self.serial.wrapping_add(1);
+            let damage = vec![Area::new(0, 0, img.width(), img.height())];
+            out.push(Request::Commit { id: web::WINDOW, serial: self.serial, damage });
+            (self.dirty, self.waiting) = (false, true);
+        }
+        out
+    }
+
+    fn image(&self, id: u32) -> Option<&Image> {
+        (id == web::WINDOW).then_some(self.image.as_ref()).flatten()
+    }
+
+    fn handle(&mut self, ev: Event) -> Result {
+        match ev {
+            Event::Welcome { .. } if !self.open => {
+                let img = self.image.as_ref().ok_or("model browser: no frame")?;
+                let (width, height) = (img.width(), img.height());
+                self.out.extend([
+                    Request::CreateWindow { id: web::WINDOW, title: web::TITLE.into(), width, height },
+                    Request::Resizable { id: web::WINDOW, min_width: web::MIN_SIZE.0, min_height: web::MIN_SIZE.1 },
+                    Request::Attach { id: web::WINDOW, width, height, stride: width },
+                ]);
+                if self.title != web::TITLE {
+                    self.out.push(Request::SetTitle { id: web::WINDOW, title: self.title.clone() });
+                }
+                (self.open, self.dirty) = (true, true);
+            }
+            Event::Done { id: web::WINDOW, .. } => self.waiting = false,
+            Event::Closed { id: web::WINDOW } => self.image = None,
+            Event::Error { message } => return Err(format!("model browser refused: {message}")),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 impl App {
@@ -108,6 +191,7 @@ impl App {
             App::Terminal(a) => a.take_requests(),
             App::Monitor(a) => a.take_requests(),
             App::Files(a) => a.take_requests(),
+            App::Browser(a) => a.take_requests(),
         }
     }
 
@@ -117,6 +201,7 @@ impl App {
             App::Terminal(a) => a.image(id),
             App::Monitor(a) => a.image(id),
             App::Files(a) => a.image(id),
+            App::Browser(a) => a.image(id),
         }
     }
 
@@ -126,6 +211,7 @@ impl App {
             App::Terminal(a) => a.handle(ev),
             App::Monitor(a) => a.handle(ev),
             App::Files(a) => a.handle(ev),
+            App::Browser(a) => a.handle(ev),
         }
     }
 }
@@ -149,6 +235,8 @@ pub struct Model {
     clients: Vec<Client>,
     log: Vec<String>,
     ai_requests: Vec<AiRequest>,
+    /// What the next browser the shell starts shows first.
+    browser_first: Option<web::Shot>,
 }
 
 impl Model {
@@ -160,6 +248,7 @@ impl Model {
             clients: Vec::new(),
             log: Vec::new(),
             ai_requests: Vec::new(),
+            browser_first: None,
         };
         m.connect(App::Shell(Shell::new()));
         // The shell keeps the file manager running from the start; it has
@@ -235,6 +324,21 @@ impl Model {
         self.pump()
     }
 
+    /// The next browser started shows `shot` first.
+    pub fn browser_starts_with(&mut self, shot: web::Shot) {
+        self.browser_first = Some(shot);
+    }
+
+    /// The newest browser window now shows `shot`.
+    pub fn browser_show(&mut self, shot: &web::Shot) -> Result {
+        let b = self.clients.iter_mut().rev().find_map(|c| match &mut c.app {
+            App::Browser(b) if b.image.is_some() => Some(b),
+            _ => None,
+        });
+        b.ok_or("model: no browser window")?.show(shot);
+        self.pump()
+    }
+
     /// Exchange messages until every side is idle.
     fn pump(&mut self) -> Result {
         for _ in 0..1000 {
@@ -293,6 +397,10 @@ impl Model {
                     ShellApp::Monitor => self.connect(App::Monitor(Monitor::new())),
                     // The shell asks the running file manager (app.fs.browse).
                     ShellApp::Files => self.files_mut().browse(None),
+                    ShellApp::Browser => {
+                        let first = self.browser_first.take().ok_or("model: a browser with no reference frame")?;
+                        self.connect(App::Browser(Replay::new(&first)));
+                    }
                     other => return Err(format!("model: the shell started {other:?}")),
                 }
             }
@@ -559,6 +667,10 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
 
     let snapped_size = apps_steps(s, &mut ds)?;
     files_steps(s, &mut ds)?;
+    // TODO(PUI-20): held back until Popcorn can exec the browser.
+    if super::GUEST_BROWSER {
+        browser_steps(s, &mut ds)?;
+    }
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -740,6 +852,79 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     println!("xtask: smoke  terminal closed: session {pid} ended ({signals} signals, no SIGHUP needed)");
     ds.expect_screen(s, "terminal-closed")?;
     Ok(format!("{rows} {cols}"))
+}
+
+/// Sovereign Browser from the Apps menu: its start page, then the test
+/// page typed into the address bar and fetched over plain HTTP through
+/// `sovereign-netd` on the virtio NIC (`web-serve`). Both screens must
+/// show the frames the pinned binary renders on the host; then its close
+/// button ends it.
+fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let screen = ds.d().size();
+    let screen = (screen.0 as u32, screen.1 as u32);
+    let start = web::render(screen, &["sovereign:start".into()])?;
+    let typed = web::plain_address();
+    let test = web::render(screen, &["sovereign:start".into(), typed.clone()])?;
+    println!(
+        "xtask: smoke  browser references from the pinned binary: start {}, {typed} {} ({:?})",
+        &start.sha256[..16],
+        &test.sha256[..16],
+        test.title
+    );
+    ds.m.browser_starts_with(start);
+    let from = s.log.len();
+    from_menu(s, ds, "Browser")?;
+    let w = ds.d().window_titled(web::TITLE).ok_or("the browser did not open in the model")?;
+    if !w.focused {
+        return Err("the browser window does not have the keyboard".into());
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of("launch 'Browser'"),
+            text("sovereign-shell: started /bin/sovereign-browser (pid "),
+            text(&format!(
+                "sovereign-browser: connected: {}x{}, window {}x{}, engine servo",
+                screen.0, screen.1, w.content.w, w.content.h
+            )),
+            line_of(&format!("opened '{}' at {},{}", web::TITLE, w.frame.x, w.frame.y)),
+            text("sovereign-browser: shown sovereign:start ("),
+        ],
+        Duration::from_secs(90),
+        "Sovereign Browser from the Apps menu",
+    )?;
+    // The pointer rests on the title bar (the compositor's), off the page.
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "browser-start")?;
+
+    // Ctrl+L, the address, Enter: Servo fetches it through netd.
+    let from = s.log.len();
+    println!("xtask: smoke  browser: Ctrl+L {typed} Enter");
+    // KEY_L = 38 (Linux input codes).
+    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
+    ds.type_text(s, &format!("{typed}\n"))?;
+    let url = format!("http://{typed}");
+    s.wait_for(
+        from,
+        &[text(&format!("sovereign-browser: load {url}")), text(&format!("sovereign-browser: shown {url} ("))],
+        Duration::from_secs(60),
+        "the test page over the network",
+    )?;
+    ds.m.browser_show(&test)?;
+    ds.expect_screen(s, "browser-test")?;
+
+    let title = if test.title.is_empty() { web::TITLE } else { test.title.as_str() };
+    let close = ds.d().window_titled(title).ok_or("the browser window is gone from the model")?.close;
+    let from = s.log.len();
+    ds.click_on(s, close)?;
+    s.wait_for(
+        from,
+        &[text("sovereign-browser: window closed"), line_of(&format!("closed '{title}'"))],
+        STEP,
+        "close the browser",
+    )?;
+    ds.expect_screen(s, "browser-closed")?;
+    Ok(())
 }
 
 /// What `/find` looks for: in two of the demo home's files.

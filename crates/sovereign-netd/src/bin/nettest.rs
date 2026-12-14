@@ -6,9 +6,12 @@
 //! nettest resolve NAME                   the IPv4 addresses of NAME
 //! nettest connect HOST PORT              open a TCP connection, then close it
 //! nettest echo HOST PORT BYTES           send BYTES to an echo server, compare what comes back
+//! nettest http HOST PORT PATH            plain HTTP GET (body size and checksum)
 //! nettest https HOST PORT NAME PATH      HTTP GET over TLS 1.3, certificate checked for NAME
 //!                                        against the TEST-ONLY CA (sovereign-net testing)
 //! nettest policy                         the kernel's blackhole rules (/dev/popcorn-net)
+//! nettest test-ca DIR ADDR               write the TEST-ONLY CA (DIR/ca.pem) and a hosts file
+//!                                        (DIR/hosts) naming its server at ADDR, for other programs
 //! ```
 //!
 //! Every line it prints starts with `nettest: `; the exit code is 0 on
@@ -24,7 +27,7 @@ use sovereign_net::tls::TlsConfig;
 use sovereign_net::{LinkState, Net, Status};
 use sovereign_sdk::net::NetDevice;
 
-const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | https HOST PORT NAME PATH | policy";
+const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | http HOST PORT PATH | https HOST PORT NAME PATH | policy | test-ca DIR ADDR";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,11 +47,19 @@ fn main() -> ExitCode {
             (Ok(port), Ok(bytes)) => echo(host, port, bytes),
             _ => return usage(),
         },
+        ["http", host, port, path] => match port.parse() {
+            Ok(port) => http(host, port, path),
+            Err(_) => return usage(),
+        },
         ["https", host, port, name, path] => match port.parse() {
             Ok(port) => https(host, port, name, path),
             Err(_) => return usage(),
         },
         ["policy"] => policy(),
+        ["test-ca", dir, addr] => match addr.parse::<std::net::Ipv4Addr>() {
+            Ok(addr) => test_ca(dir, addr),
+            Err(_) => return usage(),
+        },
         _ => return usage(),
     };
     match result {
@@ -198,6 +209,18 @@ fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
+fn test_ca(dir: &str, addr: std::net::Ipv4Addr) -> Result<(), Failure> {
+    let dir = std::path::Path::new(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (ca, hosts) = (dir.join("ca.pem"), dir.join("hosts"));
+    std::fs::write(&ca, sovereign_net::testing::pem(sovereign_net::testing::CA_DER))
+        .map_err(|e| format!("{}: {e}", ca.display()))?;
+    std::fs::write(&hosts, format!("{addr} {}\n", sovereign_net::testing::HOST))
+        .map_err(|e| format!("{}: {e}", hosts.display()))?;
+    say(&format!("test CA in {}, {} at {addr} in {}", ca.display(), sovereign_net::testing::HOST, hosts.display()));
+    Ok(())
+}
+
 fn https(host: &str, port: u16, name: &str, path: &str) -> Result<(), Failure> {
     let tls = TlsConfig::with_roots(&[sovereign_net::testing::CA_DER]).map_err(|e| e.to_string())?;
     let tcp = Net::new().connect(host, port).map_err(|e| format!("connect {host}:{port}: {e}"))?;
@@ -206,13 +229,39 @@ fn https(host: &str, port: u16, name: &str, path: &str) -> Result<(), Failure> {
     if s.conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3) {
         return Err("not TLS 1.3".into());
     }
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n").as_bytes())
+    let body = get(&mut s, name, path)?;
+    say(&format!(
+        "https {name}{path}: TLS 1.3 verified, 200, {} bytes, fnv1a {:016x}, {} ms",
+        body.len(),
+        fnv1a(&body),
+        start.elapsed().as_millis()
+    ));
+    Ok(())
+}
+
+fn http(host: &str, port: u16, path: &str) -> Result<(), Failure> {
+    let mut s = Net::new().connect(host, port).map_err(|e| format!("connect {host}:{port}: {e}"))?;
+    let start = Instant::now();
+    let body = get(&mut s, host, path)?;
+    say(&format!(
+        "http {host}:{port}{path}: 200, {} bytes, fnv1a {:016x}, {} ms",
+        body.len(),
+        fnv1a(&body),
+        start.elapsed().as_millis()
+    ));
+    Ok(())
+}
+
+/// `GET path` on `s` (`Connection: close`): the body of a `200` with a
+/// matching `Content-Length`.
+fn get(s: &mut (impl Read + Write), host: &str, path: &str) -> Result<Vec<u8>, Failure> {
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())
         .map_err(|e| format!("write: {e}"))?;
     let mut resp = Vec::new();
     s.read_to_end(&mut resp).map_err(|e| format!("read: {e}"))?;
     let split = resp.windows(4).position(|w| w == b"\r\n\r\n").ok_or("no end of the HTTP header")?;
     let head = String::from_utf8_lossy(&resp[..split]);
-    let body = &resp[split + 4..];
+    let body = resp[split + 4..].to_vec();
     let status = head.lines().next().unwrap_or_default();
     if !status.starts_with("HTTP/1.1 200") {
         return Err(format!("HTTP status {status:?}").into());
@@ -225,13 +274,7 @@ fn https(host: &str, port: u16, name: &str, path: &str) -> Result<(), Failure> {
     if length != body.len() {
         return Err(format!("Content-Length {length}, body {} bytes", body.len()).into());
     }
-    say(&format!(
-        "https {name}{path}: TLS 1.3 verified, 200, {} bytes, fnv1a {:016x}, {} ms",
-        body.len(),
-        fnv1a(body),
-        start.elapsed().as_millis()
-    ));
-    Ok(())
+    Ok(body)
 }
 
 fn policy() -> Result<(), Failure> {
