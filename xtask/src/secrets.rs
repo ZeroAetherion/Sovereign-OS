@@ -92,10 +92,19 @@ fn key_char(b: u8) -> bool {
 }
 
 /// Whether `text` holds something shaped like a real key: an Anthropic
-/// `sk-ant-` key, a Google `AIza` key or an xAI `xai-` key at full length
+/// `sk-ant-` key, a Google `AIza` key, an xAI `xai-` key, an OpenRouter
+/// `sk-or-v1-` key or a GitHub `gho_`/`ghp_`/`github_pat_` token at full length
 /// (test fixtures are deliberately short).
 pub fn holds_key(text: &[u8]) -> bool {
-    const SHAPES: &[(&[u8], usize)] = &[(b"sk-ant-", 80), (b"AIza", 35), (b"xai-", 70)];
+    const SHAPES: &[(&[u8], usize)] = &[
+        (b"sk-ant-", 80),
+        (b"AIza", 35),
+        (b"xai-", 70),
+        (b"sk-or-v1-", 64),
+        (b"gho_", 36),
+        (b"ghp_", 36),
+        (b"github_pat_", 82),
+    ];
     for (prefix, min) in SHAPES {
         let mut at = 0;
         while let Some(i) = text[at..].windows(prefix.len()).position(|w| w == *prefix) {
@@ -171,6 +180,10 @@ mod tests {
         assert!(holds_key(long("sk-ant-api03-", 90).as_bytes()));
         assert!(holds_key(long("AIza", 35).as_bytes()));
         assert!(holds_key(long("xai-", 80).as_bytes()));
+        assert!(holds_key(long("sk-or-v1-", 64).as_bytes()));
+        assert!(holds_key(long("gho_", 36).as_bytes()));
+        assert!(holds_key(long("github_pat_", 82).as_bytes()));
+        assert!(!holds_key(b"openrouter = sk-or-v1-selftest-0123456789abcdef, gho_selftest0123456789abcdef"));
         // The fixtures the tests use are short; prose mentions prefixes.
         assert!(!holds_key(b"claude = sk-ant-selftest-0123456789abcdef"));
         assert!(!holds_key(b"keys look like sk-ant-..., AIza... or xai-..."));

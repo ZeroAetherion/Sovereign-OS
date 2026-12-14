@@ -22,13 +22,16 @@ use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use sovereign_ai::audit;
 use sovereign_ai::config::{self, Config};
+use sovereign_ai::decks::Profile;
 use sovereign_ai::engine::{self, Engine, Outcome};
 use sovereign_ai::ipc::{self, Event, Request};
 use sovereign_ai::provider::ProviderId;
 use sovereign_ai::secret::{Redactor, Secret};
+use sovereign_ai::signin::{self, SignIn};
 use sovereign_ai::tools::Tools;
 use sovereign_ai::transport::NetTransport;
 use sovereign_sdk::caps::{self, Kind};
@@ -153,6 +156,8 @@ fn serve() -> io::Result<()> {
     say!("serving @{} (providers ready: {})", ipc::SOCKET, usable_names(&config));
     let mut poller = Poller::new().map_err(io::Error::other)?;
     poller.add(&listener, 0).map_err(io::Error::other)?;
+    let mut signin = SignIn::new();
+    let clock = Instant::now();
     loop {
         poller.wait(None).map_err(io::Error::other)?;
         let Some(client) = listener.accept().map_err(io::Error::other)? else { continue };
@@ -162,14 +167,10 @@ fn serve() -> io::Result<()> {
             say!("refused a client that is not the compositor");
             continue;
         }
-        if let Err(e) = session(&client, &mut engine, &mut config) {
+        if let Err(e) = session(&client, &mut engine, &mut config, &mut signin, clock) {
             say!("client gone: {e}");
         }
     }
-}
-
-fn usable(config: &Config) -> u8 {
-    ProviderId::ALL.iter().filter(|p| config.usable(**p)).fold(0, |m, p| m | 1 << p.code())
 }
 
 fn usable_names(config: &Config) -> String {
@@ -193,11 +194,6 @@ fn read_request(mut s: &Stream) -> io::Result<Option<Request>> {
     Request::decode(op, &payload).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn ready(config: &Config) -> Event {
-    let s = config.get(config.current);
-    Event::Ready { provider: config.current, model: s.model.clone(), usable: usable(config) }
-}
-
 fn outcome(s: &Stream, o: Outcome) -> io::Result<()> {
     send(
         s,
@@ -211,9 +207,19 @@ fn outcome(s: &Stream, o: Outcome) -> io::Result<()> {
     )
 }
 
-fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<()> {
+fn session(
+    s: &Stream,
+    engine: &mut Engine,
+    config: &mut Config,
+    signin: &mut SignIn,
+    clock: Instant,
+) -> io::Result<()> {
+    let now = || clock.elapsed().as_secs();
     match read_request(s)? {
-        Some(Request::Hello { version }) if version == ipc::VERSION => send(s, &ready(config))?,
+        Some(Request::Hello { version }) if version == ipc::VERSION => {
+            send(s, &signin::ready(config))?;
+            send(s, &signin::accounts(config))?;
+        }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected Hello")),
     }
     let send_err = RefCell::new(None);
@@ -229,10 +235,29 @@ fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<(
             *failed = Some(err);
         }
     };
-    while let Some(req) = read_request(s)? {
+    let mut poller = Poller::new().map_err(io::Error::other)?;
+    poller.add(s, 0).map_err(io::Error::other)?;
+    loop {
+        // A device sign-in polls GitHub between requests.
+        if let Some(wait) = signin.wait(now()) {
+            if wait == 0 {
+                for e in signin.poll(engine, config, now()) {
+                    send(s, &e)?;
+                }
+                continue;
+            }
+            if poller.wait(Some(Duration::from_secs(wait))).map_err(io::Error::other)?.is_empty() {
+                continue;
+            }
+        }
+        let Some(req) = read_request(s)? else { break };
         match req {
             Request::Hello { .. } => return Err(io::Error::new(io::ErrorKind::InvalidData, "second Hello")),
             Request::Ask(q) => {
+                if let Err(e) = signin.refresh(engine, config, now()) {
+                    send(s, &Event::Failed(e))?;
+                    continue;
+                }
                 if !config.usable(config.current) {
                     send(
                         s,
@@ -264,12 +289,14 @@ fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<(
                     engine.set_provider(config.get(provider).build());
                 }
                 send(s, &Event::Status(format!("key set for {provider}")))?;
-                send(s, &ready(config))?;
+                send(s, &signin::ready(config))?;
+                send(s, &signin::accounts(config))?;
             }
             Request::UseProvider(p) => {
                 config.current = p;
                 engine.set_provider(config.get(p).build());
-                send(s, &ready(config))?;
+                send(s, &signin::ready(config))?;
+                send(s, &signin::accounts(config))?;
             }
             Request::Rollback(id) => {
                 let e = match engine.rollback(&id) {
@@ -287,10 +314,37 @@ fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<(
                     config.current = ProviderId::Local;
                     engine.set_provider(config.get(ProviderId::Local).build());
                     engine.audit("provider", &format!("local model server {url}, model {model}"));
-                    send(s, &ready(config))?;
+                    send(s, &signin::ready(config))?;
+                    send(s, &signin::accounts(config))?;
                 }
                 Err(e) => send(s, &Event::Failed(e))?,
             },
+            Request::Profile(text) => {
+                let p = Profile::parse(&text);
+                say!(
+                    "hardware profile from the desktop: {} threads, {} MiB, {}",
+                    p.threads,
+                    p.mem_mib,
+                    p.display_line()
+                );
+                engine.set_profile(p);
+            }
+            Request::Login(which) => {
+                for e in signin.start(which, engine, config, now()) {
+                    send(s, &e)?;
+                }
+            }
+            Request::Code(text) => {
+                for e in signin.code(&text, engine, config, now()) {
+                    send(s, &e)?;
+                }
+            }
+            Request::Accounts => send(s, &signin::accounts(config))?,
+            Request::CancelLogin => {
+                for e in signin.cancel(engine) {
+                    send(s, &e)?;
+                }
+            }
         }
         if let Some(e) = send_err.borrow_mut().take() {
             return Err(e);

@@ -178,6 +178,29 @@ impl Engine {
         self.redactor.add(s);
     }
 
+    /// Send a sign-in request (`oauth`) through the transport: its status
+    /// and body (at most [`crate::oauth::MAX_BODY`] bytes). Errors are
+    /// redacted.
+    pub fn exchange(&mut self, req: &http::Request) -> Result<(u16, Vec<u8>), String> {
+        let who = req.url.host.clone();
+        let stream = self.transport.open(req).map_err(|e| self.redactor.redact(&format!("{who}: {e}")))?;
+        let mut resp = http::Response::read(stream).map_err(|e| self.redactor.redact(&format!("{who}: {e}")))?;
+        let body =
+            resp.body.read_limited(crate::oauth::MAX_BODY).map_err(|e| self.redactor.redact(&format!("{who}: {e}")))?;
+        Ok((resp.status, body))
+    }
+
+    /// The hardware profile the compositor probed (for the `hardware`
+    /// tool).
+    pub fn set_profile(&mut self, p: crate::decks::Profile) {
+        self.tools.profile = Some(p);
+    }
+
+    /// Clean `text` of every known secret.
+    pub fn redact(&self, text: &str) -> String {
+        self.redactor.redact(text)
+    }
+
     /// The audit log's path.
     pub fn audit_path(&self) -> &Path {
         self.audit.path()

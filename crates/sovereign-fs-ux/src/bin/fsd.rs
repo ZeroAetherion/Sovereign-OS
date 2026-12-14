@@ -4,7 +4,8 @@
 //! `/boot`, the assistant's keys or state, or secrets-named files), then
 //! serves `app.fs.search` and `app.fs.status` (`PUBLIC`) on
 //! `/dev/popcorn-bus` and rescans every [`RESCAN`] (incremental: only new
-//! or changed files are read). It keeps only what it needs of the kernel's
+//! or changed files are read; quiet: a rescan logs a line only when the
+//! number of unreadable entries changed). It keeps only what it needs of the kernel's
 //! capabilities: the volume READ-only and the `app` namespace.
 //!
 //! `sovereign-fsd --query WORDS [ROOT]` scans once and prints the hits
@@ -119,6 +120,7 @@ fn serve() -> Result<(), String> {
     let t = Instant::now();
     let s = ix.scan();
     say!("{}", stats_line(&s, ix.len(), t.elapsed()));
+    let first_errors = s.errors;
 
     let mut bus = Bus::open().map_err(|e| format!("{}: {e}", sovereign_sdk::bus::PATH))?;
     for name in [SEARCH, STATUS] {
@@ -129,6 +131,7 @@ fn serve() -> Result<(), String> {
     let mut poller = Poller::new().map_err(|e| format!("epoll: {e}"))?;
     poller.add(&bus, 0).map_err(|e| format!("epoll: {e}"))?;
     let mut next = Instant::now() + RESCAN;
+    let mut last_errors = first_errors;
     loop {
         let left = next.saturating_duration_since(Instant::now());
         poller.wait(Some(left)).map_err(|e| format!("epoll: {e}"))?;
@@ -169,8 +172,11 @@ fn serve() -> Result<(), String> {
         if Instant::now() >= next {
             let t = Instant::now();
             let s = ix.scan();
-            if s.hashed > 0 || s.errors > 0 {
-                say!("{}", stats_line(&s, ix.len(), t.elapsed()));
+            // Quiet: changed files are re-indexed silently; only a change
+            // in the number of unreadable entries is worth a console line.
+            if s.errors != last_errors {
+                say!("rescan: {}", stats_line(&s, ix.len(), t.elapsed()));
+                last_errors = s.errors;
             }
             next = Instant::now() + RESCAN;
         }

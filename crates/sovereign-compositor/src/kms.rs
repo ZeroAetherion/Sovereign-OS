@@ -23,6 +23,7 @@ pub struct KmsDumb {
     fb: Framebuffer,
     buffer: DumbBuffer,
     driver: String,
+    name: String,
 }
 
 impl KmsDumb {
@@ -45,12 +46,18 @@ impl KmsDumb {
             "{name} ({desc}), {w}x{h}@{} on connector {} crtc {}",
             output.mode.refresh, output.connector, output.crtc
         );
-        Ok(Self { card, output, fb, buffer, driver })
+        Ok(Self { card, output, fb, buffer, driver, name })
     }
 
     /// The output in use.
     pub const fn output(&self) -> &Output {
         &self.output
+    }
+
+    /// The display as the Workload Decks see it.
+    pub fn display(&self) -> sovereign_ai::decks::Display {
+        let m = &self.output.mode;
+        sovereign_ai::decks::Display { driver: self.name.clone(), width: m.width, height: m.height, refresh: m.refresh }
     }
 }
 

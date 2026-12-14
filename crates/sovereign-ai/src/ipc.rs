@@ -7,13 +7,14 @@
 //! (at most [`MAX_TEXT`] bytes). Decoding is strict: a payload must be
 //! used exactly.
 
+use crate::config::Account;
 use crate::provider::ProviderId;
 use crate::tools::Tier;
 
 /// The daemon's socket (abstract).
 pub const SOCKET: &str = "sovereign/ai-1";
 /// Protocol version.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 /// Largest payload.
 pub const MAX_PAYLOAD: usize = 512 << 10;
 /// Largest string.
@@ -60,6 +61,56 @@ pub enum Request {
     },
     /// `/find WORDS`: search the file index (no model involved).
     Find(String),
+    /// The machine's hardware profile (`decks::Profile::to_text`), probed
+    /// by the compositor (the daemon keeps no device capability).
+    Profile(String),
+    /// Start a sign-in.
+    Login(Login),
+    /// What the person typed back for the sign-in in progress (a code, or
+    /// the address the browser landed on): handled as a secret.
+    Code(String),
+    /// Send `Accounts`.
+    Accounts,
+    /// Abandon the sign-in in progress.
+    CancelLogin,
+}
+
+/// Something to sign in to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// OpenRouter (PKCE: buys an API key).
+    OpenRouter,
+    /// Google, for Gemini (OAuth 2.0 with PKCE).
+    Gemini,
+    /// GitHub (device flow), for filing issues later.
+    GitHub,
+}
+
+impl Login {
+    /// Every one.
+    pub const ALL: [Self; 3] = [Self::OpenRouter, Self::Gemini, Self::GitHub];
+
+    /// Its name in `/login NAME`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::Gemini => "gemini",
+            Self::GitHub => "github",
+        }
+    }
+
+    /// By name.
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == s)
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::OpenRouter => 1,
+            Self::Gemini => 2,
+            Self::GitHub => 3,
+        }
+    }
 }
 
 /// Daemon to compositor.
@@ -102,7 +153,24 @@ pub enum Event {
     Failed(String),
     /// A status line (rollback done, key set, ...).
     Status(String),
+    /// How every provider and account is connected (at most
+    /// [`MAX_ACCOUNTS`]).
+    Accounts(Vec<Account>),
+    /// A sign-in waits for the person: open `url` (in Sovereign Browser,
+    /// or on another device until it runs), enter `code` there if there is
+    /// one, then follow `note`.
+    SignIn {
+        /// Where.
+        url: String,
+        /// A code to type there (device flow), or empty.
+        code: String,
+        /// What to do next.
+        note: String,
+    },
 }
+
+/// Most accounts in `Accounts`.
+pub const MAX_ACCOUNTS: usize = 16;
 
 /// A protocol error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +303,11 @@ impl Request {
             Self::Reset => W::new(7),
             Self::SetLocal { url, model } => W::new(8).s(url).s(model),
             Self::Find(q) => W::new(9).s(q),
+            Self::Profile(t) => W::new(10).s(t),
+            Self::Login(l) => W::new(11).u8(l.code()),
+            Self::Code(t) => W::new(12).s(t),
+            Self::Accounts => W::new(13),
+            Self::CancelLogin => W::new(14),
         }
         .done()
     }
@@ -252,6 +325,14 @@ impl Request {
             7 => Self::Reset,
             8 => Self::SetLocal { url: r.s()?, model: r.s()? },
             9 => Self::Find(r.s()?),
+            10 => Self::Profile(r.s()?),
+            11 => {
+                let c = r.u8()?;
+                Self::Login(Login::ALL.into_iter().find(|l| l.code() == c).ok_or(Error("unknown sign-in"))?)
+            }
+            12 => Self::Code(r.s()?),
+            13 => Self::Accounts,
+            14 => Self::CancelLogin,
             _ => return Err(Error("unknown request")),
         };
         r.end()?;
@@ -272,6 +353,11 @@ impl Event {
             Self::Answer(t) => W::new(5).s(t),
             Self::Failed(t) => W::new(6).s(t),
             Self::Status(t) => W::new(7).s(t),
+            Self::Accounts(a) => {
+                let a = &a[..a.len().min(MAX_ACCOUNTS)];
+                a.iter().fold(W::new(8).u8(a.len() as u8), |w, x| w.s(&x.name).s(&x.state))
+            }
+            Self::SignIn { url, code, note } => W::new(9).s(url).s(code).s(note),
         }
         .done()
     }
@@ -287,6 +373,18 @@ impl Event {
             5 => Self::Answer(r.s()?),
             6 => Self::Failed(r.s()?),
             7 => Self::Status(r.s()?),
+            8 => {
+                let n = r.u8()? as usize;
+                if n > MAX_ACCOUNTS {
+                    return Err(Error("too many accounts"));
+                }
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(Account { name: r.s()?, state: r.s()? });
+                }
+                Self::Accounts(v)
+            }
+            9 => Self::SignIn { url: r.s()?, code: r.s()?, note: r.s()? },
             _ => return Err(Error("unknown event")),
         };
         r.end()?;
@@ -310,6 +408,11 @@ mod tests {
             Request::Reset,
             Request::SetLocal { url: "http://192.168.1.20:11434/v1".into(), model: "llama3.1".into() },
             Request::Find("marmalade coffee".into()),
+            Request::Profile("cpu: x\nthreads: 4".into()),
+            Request::Login(Login::GitHub),
+            Request::Code("4/0Ab".into()),
+            Request::Accounts,
+            Request::CancelLogin,
         ] {
             let f = r.encode();
             let (op, p, n) = split(&f).expect("ok").expect("whole");
@@ -330,6 +433,8 @@ mod tests {
             Event::Answer("done".into()),
             Event::Failed("no key".into()),
             Event::Status("ok".into()),
+            Event::Accounts(vec![Account { name: "claude".into(), state: "API key (RAM)".into() }]),
+            Event::SignIn { url: "https://github.com/login/device".into(), code: "WDJB-MJHT".into(), note: "n".into() },
         ] {
             let f = e.encode();
             let (op, p, _) = split(&f).expect("ok").expect("whole");
@@ -347,6 +452,8 @@ mod tests {
         assert!(Request::decode(5, &[9]).is_err(), "provider");
         assert!(Request::decode(99, &[]).is_err(), "op");
         assert!(Event::decode(3, &[4, 0, 0, 0, 0]).is_err(), "tier");
+        assert!(Request::decode(11, &[4]).is_err(), "sign-in");
+        assert!(Event::decode(8, &[17]).is_err(), "accounts");
         let mut big = vec![2u8];
         big.extend_from_slice(&((MAX_PAYLOAD + 1) as u32).to_le_bytes());
         assert!(split(&big).is_err(), "frame too long");

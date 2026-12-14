@@ -35,8 +35,12 @@ pub mod keys {
     pub const RIGHTCTRL: u16 = 97;
     /// Right Alt (AltGr).
     pub const RIGHTALT: u16 = 100;
+    /// Up arrow.
+    pub const UP: u16 = 103;
     /// Left arrow.
     pub const LEFT: u16 = 105;
+    /// Down arrow.
+    pub const DOWN: u16 = 108;
     /// Right arrow.
     pub const RIGHT: u16 = 106;
     /// Left Super.

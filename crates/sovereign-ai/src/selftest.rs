@@ -10,6 +10,9 @@
 //! back, a denied write, an HTTP error, the audit chain (verified,
 //! then a tampered copy refused) and the secret: only in the `x-api-key`
 //! header, never in a body, the answer, events, history or the audit log.
+//! Then the sign-ins through the same transport: OpenRouter's PKCE flow
+//! (the verifier matches the challenge) and GitHub's device flow (pending,
+//! slow down, token); the key and token are redacted like API keys.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,9 +21,13 @@ use serde_json::{Value, json};
 use sovereign_fs_ux::policy::Policy;
 
 use crate::audit;
+use crate::config::Config;
 use crate::engine::{Engine, Event, Outcome};
+use crate::ipc::{Event as IpcEvent, Login};
+use crate::oauth;
 use crate::provider::{ProviderId, Settings};
 use crate::secret::{Redactor, Secret};
+use crate::signin::SignIn;
 use crate::tools::{Search, Tier, Tools};
 use crate::transport::MockTransport;
 
@@ -329,16 +336,82 @@ fn run_in(root: &Path) -> Result<String, String> {
     if how != "kernel" && sovereign_sdk::caps::supported() {
         return Err(format!("tier 3 fell back to copying files on Popcorn: {snap}"));
     }
+    let signed = sign_ins(&mut engine, &mock)?;
+    let entries = audit::verify(&audit_path)?;
     let rolled = entries.iter().find(|e| e.kind == "rollback").map(|e| e.detail.as_str()).unwrap_or_default();
     check(
         rolled.contains(&format!("({}", if how == "kernel" { "kernel snapshot" } else { "copy of" })),
         "rollback used the same snapshot",
     )?;
     Ok(format!(
-        "{} requests, tier 1 (/proc), tier 2 approved, tier 3 {how} snapshot+rollback, denial, HTTP error, search with checked citations, {} audit entries chained, key redacted",
+        "{} requests, tier 1 (/proc), tier 2 approved, tier 3 {how} snapshot+rollback, denial, HTTP error, search with checked citations, {signed}, {} audit entries chained, keys redacted",
         sent.len(),
         entries.len()
     ))
+}
+
+/// The OpenRouter key and GitHub token the mock endpoints hand out (fake).
+const OR_KEY: &str = "sk-or-v1-selftest-0123456789abcdef";
+const GH_TOKEN: &str = "gho_selftest0123456789abcdef";
+
+fn json_response(body: &str) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        .into_bytes()
+}
+
+fn sign_ins(engine: &mut Engine, mock: &MockTransport) -> Result<String, String> {
+    let mut config = Config::parse("github_client_id = Iv1.selftest")?;
+    let mut s = SignIn::new();
+    let url = match s.start(Login::OpenRouter, engine, &config, 0).first() {
+        Some(IpcEvent::SignIn { url, .. }) => url.clone(),
+        other => return Err(format!("OpenRouter sign-in did not start: {other:?}")),
+    };
+    let challenge = oauth::query_param(&url, "code_challenge").ok_or("no code challenge")?;
+    mock.push(json_response(&format!("{{\"key\":\"{OR_KEY}\"}}")));
+    let ev = s.code("selftest-code", engine, &mut config, 1);
+    check(
+        matches!(ev.first(), Some(IpcEvent::Status(m)) if m.starts_with("Signed in to OpenRouter")),
+        "OpenRouter signed in",
+    )?;
+    check(config.usable(ProviderId::OpenRouter), "OpenRouter usable")?;
+    let sent = mock.sent_text();
+    let (head, body) = parse_request(sent.last().ok_or("nothing sent")?)?;
+    check(head.starts_with("POST /api/v1/auth/keys HTTP/1.1\r\nHost: openrouter.ai"), "OpenRouter key endpoint")?;
+    let verifier = body["code_verifier"].as_str().unwrap_or("");
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(verifier.as_bytes());
+    check(oauth::base64url(&digest) == challenge && body["code"] == "selftest-code", "PKCE S256 verifier")?;
+
+    mock.push(json_response(
+        r#"{"device_code":"selftest-device-code","user_code":"SELF-TEST","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+    ));
+    let ev = s.start(Login::GitHub, engine, &config, 10);
+    check(
+        matches!(ev.first(), Some(IpcEvent::SignIn { code, .. }) if code == "SELF-TEST"),
+        "GitHub device code shown",
+    )?;
+    mock.push(json_response(r#"{"error":"authorization_pending"}"#));
+    mock.push(json_response(r#"{"error":"slow_down","interval":10}"#));
+    mock.push(json_response(&format!("{{\"access_token\":\"{GH_TOKEN}\",\"scope\":\"public_repo\"}}")));
+    let mut now = 10;
+    let mut polls = 0;
+    while let Some(wait) = s.wait(now) {
+        now += wait;
+        s.poll(engine, &mut config, now);
+        polls += 1;
+        check(polls <= 3, "the device flow ends")?;
+    }
+    check(
+        polls == 3 && now == 10 + 5 + 5 + 10,
+        &format!("GitHub polled at the asked intervals ({polls} polls, t={now})"),
+    )?;
+    check(config.github.as_ref().is_some_and(|t| t.expose() == GH_TOKEN), "GitHub token stored")?;
+    for secret in [OR_KEY, GH_TOKEN, verifier, "selftest-device-code", "selftest-code"] {
+        check(engine.redact(&format!("x {secret} y")) == "x [redacted] y", "sign-in secrets redacted")?;
+    }
+    let audit = fs::read_to_string(engine.audit_path()).map_err(|e| e.to_string())?;
+    check(audit.contains("signed in to openrouter") && audit.contains("signed in to github"), "sign-ins audited")?;
+    check(![OR_KEY, GH_TOKEN, "selftest-device-code"].iter().any(|k| audit.contains(k)), "no token in the audit log")?;
+    Ok("OpenRouter PKCE + GitHub device flow".into())
 }
 
 #[cfg(test)]

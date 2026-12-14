@@ -1,5 +1,6 @@
 //! OpenAI-compatible chat completions (`POST {base}/chat/completions`,
-//! streamed): xAI, and a model server on the LAN (Ollama, llama.cpp).
+//! streamed): xAI, OpenRouter, and a model server on the LAN (Ollama,
+//! llama.cpp).
 
 use serde_json::{Value, json};
 
@@ -13,6 +14,11 @@ use crate::{http, sse};
 pub const XAI_BASE: &str = "https://api.x.ai/v1";
 /// xAI's default model (change it with `xai_model` in the keys file).
 pub const XAI_DEFAULT_MODEL: &str = "grok-4.7";
+/// OpenRouter's API base.
+pub const OPENROUTER_BASE: &str = "https://openrouter.ai/api/v1";
+/// OpenRouter's default model: its router, which picks a model per request
+/// (change it with `openrouter_model` in the keys file).
+pub const OPENROUTER_DEFAULT_MODEL: &str = "openrouter/auto";
 
 /// An OpenAI-compatible provider.
 #[derive(Debug)]
@@ -235,10 +241,19 @@ mod tests {
             key: None,
             model: "llama3".into(),
             base: http::Url::parse("http://192.168.1.20:11434/v1/").expect("url"),
+            bearer: false,
+            project: None,
         };
         let r = OpenAi::new(local).request("s", &[Message::user("x")], &[]);
         assert_eq!(r.url.to_string(), "http://192.168.1.20:11434/v1/chat/completions");
         assert!(r.headers.is_empty(), "no key, no Authorization");
+
+        let mut or = Settings::default_for(ProviderId::OpenRouter);
+        or.key = Some(crate::secret::Secret::new("sk-or-v1-test"));
+        let r = OpenAi::new(or).request("s", &[Message::user("x")], &[]);
+        assert_eq!(r.url.to_string(), "https://openrouter.ai/api/v1/chat/completions");
+        assert!(r.headers.contains(&("Authorization".into(), "Bearer sk-or-v1-test".into())));
+        assert_eq!(serde_json::from_str::<Value>(&r.body).expect("json")["model"], "openrouter/auto");
 
         let mut d: Box<dyn Decoder> = Box::new(OpenAiDecoder::default());
         for data in [

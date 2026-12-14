@@ -30,6 +30,7 @@ use std::collections::VecDeque;
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sovereign_ai::decks;
 use sovereign_ai::ipc;
 use sovereign_compositor::backend::{DisplayBackend, draw_frame};
 use sovereign_compositor::desktop::Desktop;
@@ -39,6 +40,7 @@ use sovereign_compositor::server::Server;
 use sovereign_compositor::{Telemetry, clock_text};
 use sovereign_sdk::drm;
 use sovereign_sdk::evdev::{self, Device};
+use sovereign_sdk::net::{self, NetDevice};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::session::{EXIT_CONSOLE, Handoff};
 use sovereign_sdk::shm::{Incoming, SharedImage};
@@ -196,7 +198,7 @@ struct AiLink {
 
 impl AiLink {
     /// Connect to the assistant `pid` (and to nothing else at its socket).
-    fn connect(pid: u32, poller: &Poller) -> Result<Self, AiConnect> {
+    fn connect(pid: u32, poller: &Poller, profile: &str) -> Result<Self, AiConnect> {
         let stream = Stream::connect(ipc::SOCKET).map_err(|e| {
             use std::io::ErrorKind::{ConnectionRefused, NotFound};
             if matches!(e.kind(), ConnectionRefused | NotFound) {
@@ -211,7 +213,8 @@ impl AiLink {
         let fail = |e: String| AiConnect::Failed(e);
         stream.set_nonblocking(true).map_err(|e| fail(e.to_string()))?;
         poller.add(&stream, AI_LINK).map_err(|e| fail(format!("epoll: {e}")))?;
-        let outbox = ipc::Request::Hello { version: ipc::VERSION }.encode();
+        let mut outbox = ipc::Request::Hello { version: ipc::VERSION }.encode();
+        outbox.extend(ipc::Request::Profile(profile.into()).encode());
         let mut link = Self { stream, inbox: Vec::new(), outbox, watching_out: false };
         link.flush(poller).map_err(fail)?;
         Ok(link)
@@ -292,6 +295,30 @@ fn main() -> ExitCode {
 
 fn unix_now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// The machine for the Workload Decks: what any process can read, plus
+/// what the compositor holds (the display, the input devices, the NICs).
+fn probe(backend: &KmsDumb, inputs: Vec<String>) -> decks::Profile {
+    let mut p = decks::probe_host();
+    p.display = Some(backend.display());
+    p.inputs = inputs.into_iter().filter(|n| !n.is_empty()).take(8).collect();
+    match NetDevice::open().and_then(|d| d.nics()) {
+        Ok(nics) => {
+            p.nics = nics
+                .iter()
+                .take(8)
+                .map(|n| decks::Nic {
+                    driver: n.driver.clone(),
+                    mac: net::mac_string(&n.mac),
+                    up: n.link_up,
+                    mbps: n.speed_mbps,
+                })
+                .collect()
+        }
+        Err(e) => log!("network interfaces: {e}"),
+    }
+    p
 }
 
 /// Every keyboard and mouse under `/dev/input`, grabbed.
@@ -398,6 +425,12 @@ fn run() -> Result<Handoff, Fatal> {
     let ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (w, h) = backend.size();
     let mut desktop = Desktop::new(w, h);
+    let names: Vec<String> = inputs.iter().flatten().map(|s| s.dev.name().unwrap_or_default()).collect();
+    let probed = probe(&backend, names);
+    let profile = probed.to_text();
+    // One line, for the smoke test's reference model.
+    log!("workspace profile: {}", profile.replace('\n', " | "));
+    desktop.set_profile(probed);
     desktop.set_clock(&clock_text(unix_now().as_secs()));
     let mut telemetry = Telemetry::default();
     let mut sample = |desktop: &mut Desktop| {
@@ -549,7 +582,7 @@ fn run() -> Result<Handoff, Fatal> {
             && let Some(pid) = ai.pid()
         {
             ai_retry_at = now + AI_RETRY_MS;
-            match AiLink::connect(pid, &poller) {
+            match AiLink::connect(pid, &poller, &profile) {
                 Ok(link) => {
                     log!("connected to {AI} (pid {pid})");
                     ai_link = Some(link);

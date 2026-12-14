@@ -63,7 +63,8 @@ impl fmt::Display for Url {
     }
 }
 
-/// A POST with a JSON body.
+/// A POST, by default with a JSON body and asking for an event stream
+/// (a `Content-Type` or `Accept` in `headers` replaces the default).
 #[derive(Debug, Clone)]
 pub struct Request {
     /// Where.
@@ -77,13 +78,20 @@ pub struct Request {
 impl Request {
     /// The bytes on the wire.
     pub fn encode(&self) -> Vec<u8> {
+        let has = |n: &str| self.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
         let mut head = format!(
-            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: sovereign-ai/{}\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: sovereign-ai/{}\r\nContent-Length: {}\r\nConnection: close\r\n",
             self.url.path,
             self.url.host,
             env!("CARGO_PKG_VERSION"),
             self.body.len()
         );
+        if !has("content-type") {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        if !has("accept") {
+            head.push_str("Accept: text/event-stream\r\n");
+        }
         for (k, v) in &self.headers {
             head.push_str(k);
             head.push_str(": ");
@@ -280,6 +288,13 @@ mod tests {
         let text = String::from_utf8(req.encode()).expect("utf8");
         assert!(text.starts_with("POST /v1/chat/completions HTTP/1.1\r\nHost: api.x.ai\r\n"));
         assert!(text.contains("Content-Length: 2\r\n") && text.ends_with("Authorization: Bearer k\r\n\r\n{}"));
+        assert!(text.contains("Content-Type: application/json\r\nAccept: text/event-stream\r\n"));
+        let form = Request {
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            ..req.clone()
+        };
+        let text = String::from_utf8(form.encode()).expect("utf8");
+        assert!(!text.contains("application/json") && text.contains("Accept: text/event-stream"));
 
         let mut r = response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhelloEXTRA");
         assert_eq!((r.status, r.header("x-a")), (200, Some("b")));

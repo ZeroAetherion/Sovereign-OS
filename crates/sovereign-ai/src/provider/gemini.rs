@@ -15,7 +15,7 @@ use crate::{http, sse};
 /// API base.
 pub const BASE: &str = "https://generativelanguage.googleapis.com";
 /// Default model (change it with `gemini_model` in the keys file).
-pub const DEFAULT_MODEL: &str = "gemini-3.1-pro-preview";
+pub const DEFAULT_MODEL: &str = "gemini-4-carbon";
 
 /// The Gemini provider.
 #[derive(Debug)]
@@ -88,8 +88,15 @@ impl Provider for Gemini {
             "tools": [{"functionDeclarations": decls}],
         });
         let mut headers = Vec::new();
-        if let Some(k) = &self.s.key {
-            headers.push(("x-goog-api-key".to_string(), k.expose().to_string()));
+        match &self.s.key {
+            Some(k) if self.s.bearer => {
+                headers.push(("Authorization".to_string(), format!("Bearer {}", k.expose())));
+                if let Some(p) = &self.s.project {
+                    headers.push(("x-goog-user-project".to_string(), p.clone()));
+                }
+            }
+            Some(k) => headers.push(("x-goog-api-key".to_string(), k.expose().to_string())),
+            None => {}
         }
         let path = format!("/v1beta/models/{}:streamGenerateContent?alt=sse", self.s.model);
         http::Request { url: self.s.base.with_path(&path), headers, body: body.to_string() }
@@ -205,9 +212,16 @@ mod tests {
             description: "d",
             schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         }];
-        let r = Gemini::new(s).request("sys", &[Message::user("hi")], &tools);
+        let r = Gemini::new(s.clone()).request("sys", &[Message::user("hi")], &tools);
         assert_eq!(r.url.path, "/v1beta/models/gemini-test:streamGenerateContent?alt=sse");
         assert!(r.headers.contains(&("x-goog-api-key".into(), "AIza-test-key-123456".into())));
+        let oauth = Settings { bearer: true, project: Some("my-proj".into()), key: Some(Secret::new("ya29.tok")), ..s };
+        let o = Gemini::new(oauth).request("sys", &[Message::user("hi")], &tools);
+        assert_eq!(
+            o.headers,
+            [("Authorization".into(), "Bearer ya29.tok".into()), ("x-goog-user-project".into(), "my-proj".into())],
+            "an OAuth token is a bearer token, never an API key header"
+        );
         let body: Value = serde_json::from_str(&r.body).expect("json");
         assert!(body["tools"][0]["functionDeclarations"][0]["parameters"].get("additionalProperties").is_none());
         assert_eq!(body["contents"][0]["parts"][0]["text"], "hi");

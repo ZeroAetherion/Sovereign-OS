@@ -138,6 +138,9 @@ pub struct Tools {
     pub keys_dir: PathBuf,
     /// netd's socket, for `network_status`.
     pub net_socket: String,
+    /// The hardware profile the compositor probed (it holds the display,
+    /// input and network devices; this process keeps no device capability).
+    pub profile: Option<crate::decks::Profile>,
 }
 
 fn obj(props: Value, required: &[&str]) -> Value {
@@ -155,7 +158,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "hardware",
-            description: "Tier 1 (read-only). PCI devices, block devices, input devices and displays this machine reports.",
+            description: "Tier 1 (read-only). CPU brand and threads, memory, the display (driver and mode), network interfaces (driver, link, speed), keyboards and mice, NVMe drives, the root volume and the kernel.",
             schema: obj(json!({}), &[]),
         },
         ToolSpec {
@@ -267,6 +270,7 @@ impl Tools {
             state_dir: state_dir.to_path_buf(),
             keys_dir: keys_dir.to_path_buf(),
             net_socket: sovereign_net::proto::SOCKET.into(),
+            profile: None,
         }
     }
 
@@ -469,7 +473,7 @@ impl Tools {
         let out = match tool {
             "search_files" => self.search_text(path.unwrap_or(""))?,
             "system_info" => system_info(),
-            "hardware" => hardware(),
+            "hardware" => hardware(self.profile.as_ref()),
             "list_processes" => list_processes(),
             "network_status" => match sovereign_net::Net::at(&self.net_socket).status() {
                 Ok(s) => format!("{s:?}"),
@@ -529,45 +533,16 @@ fn system_info() -> String {
     )
 }
 
-fn hardware() -> String {
-    let mut out = Vec::new();
-    let list = |dir: &str| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> =
-            fs::read_dir(dir).map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect()).unwrap_or_default();
-        v.sort();
-        v
-    };
-    for dev in list("/sys/bus/pci/devices").into_iter().take(64) {
-        let f = |n: &str| read_text(&dev.join(n).to_string_lossy(), 64).unwrap_or_default().trim().to_string();
-        out.push(format!(
-            "pci {}: vendor {} device {} class {}",
-            dev.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            f("vendor"),
-            f("device"),
-            f("class")
-        ));
+fn hardware(profile: Option<&crate::decks::Profile>) -> String {
+    // Popcorn's /sys has no PCI, block or DRM inventory: the profile is
+    // what can be probed (see `decks`).
+    match profile {
+        Some(p) => format!("{}\n(probed by the desktop at start)", p.to_text()),
+        None => format!(
+            "{}\n(no desktop session: display, network interfaces and input devices unknown)",
+            crate::decks::probe_host().to_text()
+        ),
     }
-    for b in list("/sys/block").into_iter().take(32) {
-        let size = read_text(&b.join("size").to_string_lossy(), 64)
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map_or("?".into(), |s| format!("{} MiB", (s * 512) >> 20));
-        out.push(format!(
-            "block {}: {size}",
-            b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-        ));
-    }
-    if let Some(input) = read_text("/proc/bus/input/devices", 1 << 16) {
-        for name in input.lines().filter_map(|l| l.strip_prefix("N: Name=")).take(32) {
-            out.push(format!("input: {}", name.trim_matches('"')));
-        }
-    }
-    for d in list("/sys/class/drm").into_iter().take(16) {
-        out.push(format!("display: {}", d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    }
-    for d in list("/dev").into_iter().filter(|p| p.to_string_lossy().starts_with("/dev/nvme")).take(16) {
-        out.push(format!("nvme: {}", d.display()));
-    }
-    if out.is_empty() { "No hardware details are exposed by this kernel.".into() } else { out.join("\n") }
 }
 
 fn list_processes() -> String {

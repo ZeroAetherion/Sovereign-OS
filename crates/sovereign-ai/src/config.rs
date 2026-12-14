@@ -9,13 +9,22 @@
 //! claude = sk-ant-...          # API keys
 //! gemini = AIza...
 //! xai = xai-...
+//! openrouter = sk-or-...       # or sign in: /login openrouter
 //! local_url = http://192.168.1.20:11434/v1
 //! local_key = ...              # optional
 //! local_model = llama3.1
 //! claude_model = claude-opus-5-5
 //! gemini_model = ...
 //! xai_model = ...
+//! openrouter_model = openrouter/auto
+//! google_client_id = ...       # a Google desktop OAuth client: /login gemini
+//! google_client_secret = ...
+//! google_project = ...         # billed for OAuth calls (x-goog-user-project)
+//! github_client_id = ...       # a GitHub OAuth app with the device flow on
+//! github = gho_...             # or sign in: /login github
 //! ```
+//!
+//! Every key, token and client secret is a [`Secret`].
 //!
 //! Errors name the line and the setting, never a value.
 
@@ -35,6 +44,28 @@ pub struct Config {
     pub providers: Vec<Settings>,
     /// The provider that answers.
     pub current: ProviderId,
+    /// Google OAuth client (for `/login gemini`).
+    pub google_client_id: Option<String>,
+    /// Its secret.
+    pub google_client_secret: Option<Secret>,
+    /// The project billed for Gemini OAuth calls.
+    pub google_project: Option<String>,
+    /// Google's refresh token after `/login gemini`.
+    pub google_refresh: Option<Secret>,
+    /// GitHub OAuth app (for `/login github`).
+    pub github_client_id: Option<String>,
+    /// GitHub token (the device flow's, or from the keys file).
+    pub github: Option<Secret>,
+}
+
+/// How a provider or account is connected, for the workspace's Accounts
+/// view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// `claude`, ..., `github`.
+    pub name: String,
+    /// One line: how it is connected (never a value).
+    pub state: String,
 }
 
 impl Default for Config {
@@ -42,6 +73,12 @@ impl Default for Config {
         Self {
             providers: ProviderId::ALL.iter().map(|p| Settings::default_for(*p)).collect(),
             current: ProviderId::Claude,
+            google_client_id: None,
+            google_client_secret: None,
+            google_project: None,
+            google_refresh: None,
+            github_client_id: None,
+            github: None,
         }
     }
 }
@@ -89,7 +126,50 @@ impl Config {
 
     /// Set a key (typed into the Quick Box).
     pub fn set_key(&mut self, id: ProviderId, key: Secret) {
-        self.get_mut(id).key = Some(key);
+        let s = self.get_mut(id);
+        s.key = Some(key);
+        s.bearer = false;
+    }
+
+    /// Use an OAuth access token for `id` (Gemini after `/login gemini`).
+    pub fn set_token(&mut self, id: ProviderId, access: Secret) {
+        let project = self.google_project.clone();
+        let s = self.get_mut(id);
+        s.key = Some(access);
+        s.bearer = true;
+        s.project = if id == ProviderId::Gemini { project } else { None };
+    }
+
+    /// How each provider and GitHub is connected.
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut out: Vec<Account> = ProviderId::ALL
+            .iter()
+            .map(|&id| {
+                let s = self.get(id);
+                let state = match id {
+                    ProviderId::Local if self.usable(id) => format!("{} at {}", s.model, s.base),
+                    ProviderId::Local => "no server: /local URL MODEL".into(),
+                    _ if !self.usable(id) => match id {
+                        ProviderId::OpenRouter => "not connected: /login openrouter or /key".into(),
+                        ProviderId::Gemini if self.google_client_id.is_some() => {
+                            "not connected: /login gemini or /key".into()
+                        }
+                        _ => format!("not connected: /connect {id} or /key"),
+                    },
+                    _ if s.bearer => format!("signed in (OAuth, RAM), {}", s.model),
+                    _ => format!("API key (RAM), {}", s.model),
+                };
+                let state = if id == self.current { format!("{state}  [in use]") } else { state };
+                Account { name: id.name().into(), state }
+            })
+            .collect();
+        let github = match (&self.github, &self.github_client_id) {
+            (Some(_), _) => "signed in (token in RAM)",
+            (None, Some(_)) => "not connected: /login github",
+            (None, None) => "not connected: set github_client_id",
+        };
+        out.push(Account { name: "github".into(), state: github.into() });
+        out
     }
 
     /// Use the model server at `url` (checked like `local_url`) with
@@ -106,7 +186,9 @@ impl Config {
 
     /// Every configured secret.
     pub fn secrets(&self) -> Vec<Secret> {
-        self.providers.iter().filter_map(|s| s.key.clone()).collect()
+        let mut v: Vec<Secret> = self.providers.iter().filter_map(|s| s.key.clone()).collect();
+        v.extend([&self.google_client_secret, &self.google_refresh, &self.github].into_iter().flatten().cloned());
+        v
     }
 
     /// Parse a keys file.
@@ -127,7 +209,7 @@ impl Config {
                 "provider" => {
                     c.current = ProviderId::from_name(v).ok_or_else(|| format!("line {at}: unknown provider"))?
                 }
-                "claude" | "gemini" | "xai" | "local_key" => {
+                "claude" | "gemini" | "xai" | "openrouter" | "local_key" => {
                     let id = ProviderId::from_name(k.trim_end_matches("_key")).unwrap_or(ProviderId::Local);
                     c.set_key(id, Secret::new(v));
                 }
@@ -136,7 +218,20 @@ impl Config {
                     check_local_url(&url).map_err(|e| format!("line {at}: {e}"))?;
                     c.get_mut(ProviderId::Local).base = url;
                 }
-                "claude_model" | "gemini_model" | "xai_model" | "local_model" => {
+                "google_client_id" | "github_client_id" | "google_project" => {
+                    if v.len() > 256 || !v.bytes().all(|b| b.is_ascii_graphic()) {
+                        return Err(format!("line {at}: `{k}` is not an identifier"));
+                    }
+                    let slot = match k {
+                        "google_client_id" => &mut c.google_client_id,
+                        "github_client_id" => &mut c.github_client_id,
+                        _ => &mut c.google_project,
+                    };
+                    *slot = Some(v.to_string());
+                }
+                "google_client_secret" => c.google_client_secret = Some(Secret::new(v)),
+                "github" => c.github = Some(Secret::new(v)),
+                "claude_model" | "gemini_model" | "xai_model" | "openrouter_model" | "local_model" => {
                     check_model(v).map_err(|_| format!("line {at}: `{k}` is not a model name"))?;
                     let id = ProviderId::from_name(k.trim_end_matches("_model")).unwrap_or(ProviderId::Local);
                     c.get_mut(id).model = v.to_string();
@@ -164,6 +259,36 @@ mod tests {
         assert!(!c.usable(ProviderId::Xai));
         assert_eq!(c.get(ProviderId::Claude).model, "claude-opus-5-5");
         assert_eq!(c.secrets().len(), 2);
+        let a = c.accounts();
+        assert_eq!(a.len(), 6);
+        assert_eq!(a[1], Account { name: "gemini".into(), state: "API key (RAM), gemini-4-carbon  [in use]".into() });
+        assert_eq!(a[2].state, "not connected: /connect xai or /key");
+        assert_eq!(a[4].state, "not connected: /login openrouter or /key");
+        assert_eq!(a[5].state, "not connected: set github_client_id");
+
+        let c = Config::parse(
+            "openrouter = sk-or-v1-CCCCCCCC
+openrouter_model = anthropic/claude-opus-5.5
+google_client_id = 1.apps.googleusercontent.com
+google_client_secret = GOCSPX-DDDDDDDD
+google_project = p1
+github_client_id = Iv1.EEEE
+github = gho_FFFFFFFF
+",
+        )
+        .expect("oauth settings");
+        assert!(c.usable(ProviderId::OpenRouter));
+        assert_eq!(c.get(ProviderId::OpenRouter).model, "anthropic/claude-opus-5.5");
+        assert_eq!(c.secrets().len(), 3, "key, client secret, GitHub token");
+        assert_eq!(c.accounts()[5].state, "signed in (token in RAM)");
+        let mut c = c;
+        c.set_token(ProviderId::Gemini, Secret::new("ya29.x"));
+        let g = c.get(ProviderId::Gemini);
+        assert!(g.bearer && g.project.as_deref() == Some("p1") && c.usable(ProviderId::Gemini));
+        assert!(c.accounts()[1].state.starts_with("signed in (OAuth, RAM)"));
+        c.set_key(ProviderId::Gemini, Secret::new("AIzaZZ"));
+        assert!(!c.get(ProviderId::Gemini).bearer, "a typed key replaces the token");
+        assert!(Config::parse("github_client_id = two words").is_err());
 
         for (text, want) in [
             ("claude sk-ant-X", "line 1: expected"),

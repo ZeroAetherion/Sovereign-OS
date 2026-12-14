@@ -13,14 +13,17 @@
 
 pub mod audit;
 pub mod config;
+pub mod decks;
 pub mod diff;
 pub mod engine;
 pub mod history;
 pub mod http;
 pub mod ipc;
+pub mod oauth;
 pub mod provider;
 pub mod secret;
 pub mod selftest;
+pub mod signin;
 pub mod snapshot;
 pub mod sse;
 pub mod tools;

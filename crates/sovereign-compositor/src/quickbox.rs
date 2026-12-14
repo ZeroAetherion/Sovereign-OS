@@ -24,7 +24,10 @@
 //! box whenever anything within [`Layout::source`] changes (see
 //! `Desktop::take_damage`).
 
-use sovereign_ai::ipc::{Event, Request};
+use sovereign_ai::config::Account;
+use sovereign_ai::decks::{self, DeckId, Profile};
+use sovereign_ai::ipc::{Event, Login, Request};
+use sovereign_ai::oauth;
 use sovereign_ai::provider::ProviderId;
 use sovereign_gfx::{Canvas, Color, Rect};
 
@@ -46,7 +49,17 @@ pub const BUSY_STATUS: &str = "Sovereign AI is working...";
 /// The status line while an action waits.
 pub const APPROVAL_STATUS: &str = "Enter approves this action, Esc denies it.";
 /// The commands, for `/help` and unknown commands.
-pub const HELP: &str = "/find WORDS  /key PROVIDER KEY  /use PROVIDER  /local URL MODEL  /new  /rollback SNAPSHOT";
+pub const HELP: &str = "/find W  /key P K  /connect P  /login P  /code C  /use P  /local URL M  /new  /rollback ID";
+/// The status line on a deck tab.
+pub const DECK_STATUS: &str = "Up/Down choose, Enter asks Sovereign AI (nothing changes without your approval).";
+/// The status line on the Accounts tab.
+pub const ACCOUNTS_STATUS: &str = "Keys and tokens stay in RAM for this boot and go only to their provider.";
+/// The commands the Accounts tab lists.
+pub const ACCOUNT_HELP: [&str; 3] = [
+    "/connect claude|xai|gemini|openrouter   where to make a key, then /key PROVIDER KEY",
+    "/login openrouter|gemini|github   sign in; /code CODE finishes it, /login cancel stops it",
+    "/use PROVIDER   answer with another provider;  /local URL MODEL   a model server on the LAN",
+];
 /// Grey text in an empty field.
 pub const PLACEHOLDER: &str = "Ask Sovereign AI...";
 /// The heading.
@@ -55,6 +68,49 @@ pub const HEADING: &str = "Sovereign AI";
 pub const HINT: &str = "Enter ask  Esc close";
 /// The key hints while an action waits.
 pub const APPROVE_HINT: &str = "Enter approve  Esc deny";
+
+/// A tab of the workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    /// The conversation.
+    #[default]
+    Chat,
+    /// A Workload Deck.
+    Deck(DeckId),
+    /// Providers and accounts.
+    Accounts,
+}
+
+impl Tab {
+    /// Every tab, in order.
+    pub const ALL: [Self; 6] = [
+        Self::Chat,
+        Self::Deck(DeckId::Gaming),
+        Self::Deck(DeckId::DevOps),
+        Self::Deck(DeckId::Studio),
+        Self::Deck(DeckId::Health),
+        Self::Accounts,
+    ];
+
+    /// Its label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Deck(d) => d.short(),
+            Self::Accounts => "Accounts",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    /// The next tab (or the previous one).
+    pub fn next(self, back: bool) -> Self {
+        let n = Self::ALL.len();
+        Self::ALL[(self.index() + if back { n - 1 } else { 1 }) % n]
+    }
+}
 
 /// What opened (or closed) the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,8 +213,12 @@ impl QuickBox {
     }
 }
 
-/// `text` as the field shows it: a key after `/key PROVIDER ` as `*`.
+/// `text` as the field shows it: a key after `/key PROVIDER ` and a
+/// sign-in code after `/code ` as `*`.
 pub fn shown(text: &str) -> String {
+    if let Some(code) = text.strip_prefix("/code ") {
+        return format!("/code {}", "*".repeat(code.chars().count()));
+    }
     let Some(rest) = text.strip_prefix("/key ") else { return text.to_string() };
     match rest.split_once(' ') {
         Some((provider, key)) => format!("/key {provider} {}", "*".repeat(key.chars().count())),
@@ -177,6 +237,9 @@ pub enum Item {
     Tool(String),
     /// A failure.
     Error(String),
+    /// Something from the workspace (a sign-in to finish, where to make a
+    /// key).
+    Notice(String),
 }
 
 /// An action waiting for Approve / Deny.
@@ -208,6 +271,44 @@ pub struct Assistant {
     status: Option<String>,
     requests: Vec<Request>,
     log: Vec<String>,
+    tab: Tab,
+    selected: [usize; 4],
+    profile: Option<Profile>,
+    accounts: Vec<Account>,
+}
+
+/// `text` while it streams: a citation marker `[[file:PATH@HASH]]` (checked
+/// and rewritten when the answer is complete) shows as `[PATH]`, and a
+/// marker not complete yet is left out.
+pub fn hide_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("[[") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match tail.find("]]") {
+            Some(end) => {
+                let inner = &tail[2..end];
+                match inner.strip_prefix("file:") {
+                    Some(m) => {
+                        let path = m.rsplit_once('@').map_or(m, |(p, _)| p);
+                        out.push('[');
+                        out.push_str(path);
+                        out.push(']');
+                    }
+                    None => out.push_str(&tail[..end + 2]),
+                }
+                rest = &tail[end + 2..];
+            }
+            None if tail.starts_with("[[file:") || "[[file:".starts_with(tail) => return out,
+            None => {
+                out.push_str(tail);
+                return out;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A tool's line: `summary (tier N)`, or for a decided action
@@ -329,6 +430,11 @@ impl Assistant {
         if let Some(s) = &self.status {
             return s.clone();
         }
+        match self.tab {
+            Tab::Deck(_) => return DECK_STATUS.into(),
+            Tab::Accounts => return ACCOUNTS_STATUS.into(),
+            Tab::Chat => {}
+        }
         if !self.usable {
             let p = &self.provider_name;
             return format!("No API key for {p}: type /key {p} YOUR-KEY (kept in RAM for this boot).");
@@ -369,6 +475,8 @@ impl Assistant {
             Event::Approval { id, tier, tool: _, summary, diff } => {
                 self.answering = false;
                 self.busy = false;
+                // The diff is shown with the conversation.
+                self.tab = Tab::Chat;
                 self.log.push(format!("quick box: approval #{id} ({tier}) waits"));
                 self.approval = Some(Approval { id, tier: tier.number(), summary, diff });
             }
@@ -398,6 +506,13 @@ impl Assistant {
                 self.busy = false;
                 self.status = Some(t);
             }
+            Event::Accounts(a) => self.accounts = a,
+            Event::SignIn { url, code, note } => {
+                self.busy = false;
+                let code = if code.is_empty() { String::new() } else { format!("\nCode: {code}") };
+                self.items.push(Item::Notice(format!("Sign in at {url}{code}\n{note}")));
+                self.log.push("quick box: a sign-in waits".into());
+            }
         }
         if self.items.len() > 64 {
             self.items.drain(..self.items.len() - 64);
@@ -418,6 +533,7 @@ impl Assistant {
         }
         self.status = None;
         let Some(cmd) = line.strip_prefix('/') else {
+            self.tab = Tab::Chat;
             self.items.push(Item::Question(line.to_string()));
             self.busy = true;
             self.requests.push(Request::Ask(line.to_string()));
@@ -435,6 +551,30 @@ impl Assistant {
             self.log.push(format!("quick box: /find of {} words", words.len() - 1));
             return;
         }
+        if name == "connect" && words.len() == 2 {
+            // Browser-assisted key setup: where the provider makes keys.
+            let Some(p) = ProviderId::from_name(words[1]).filter(|p| oauth::key_console(*p).is_some()) else {
+                self.status = Some(HELP.into());
+                return;
+            };
+            let url = oauth::key_console(p).unwrap_or_default();
+            let login = match p {
+                ProviderId::OpenRouter => "\nOr sign in instead: /login openrouter",
+                ProviderId::Gemini => "\nOr sign in with Google: /login gemini (needs google_client_id)",
+                _ => "",
+            };
+            self.tab = Tab::Chat;
+            self.items.push(Item::Notice(format!(
+                "Make a {p} API key at {url} (Sovereign Browser will open it; until then use another device), then type /key {p} YOUR-KEY: it stays in RAM for this boot.{login}"
+            )));
+            self.log.push(format!("quick box: /connect {p}"));
+            return;
+        }
+        if name == "accounts" && words.len() == 1 {
+            self.tab = Tab::Accounts;
+            self.requests.push(Request::Accounts);
+            return;
+        }
         let provider = |w: Option<&&str>| w.and_then(|p| ProviderId::from_name(p));
         let req = match (name, words.len()) {
             ("key", 3) => provider(words.get(1)).map(|p| Request::SetKey { provider: p, key: words[2].to_string() }),
@@ -445,8 +585,14 @@ impl Assistant {
                 Some(Request::Reset)
             }
             ("rollback", 2) => Some(Request::Rollback(words[1].to_string())),
+            ("login", 2) if words[1] == "cancel" => Some(Request::CancelLogin),
+            ("login", 2) => Login::from_name(words[1]).map(Request::Login),
+            ("code", n) if n >= 2 => Some(Request::Code(words[1..].join(" "))),
             _ => None,
         };
+        if matches!(req, Some(Request::Login(_) | Request::Code(_))) {
+            self.tab = Tab::Chat;
+        }
         match req {
             Some(r) => {
                 self.busy = true;
@@ -466,15 +612,162 @@ impl Assistant {
         }
     }
 
-    /// The conversation as lines `cells` characters wide (the newest
-    /// [`MAX_ROWS`]; an approval is always shown whole).
-    pub fn lines(&self, cells: usize) -> Vec<Line> {
+    /// The tab shown.
+    pub const fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// Show `tab`.
+    pub fn set_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.status = None;
+            self.log.push(format!("quick box: tab {}", tab.label()));
+            if tab == Tab::Accounts && self.online {
+                self.requests.push(Request::Accounts);
+            }
+        }
+    }
+
+    /// The hardware profile the decks are tailored to.
+    pub fn set_profile(&mut self, p: Profile) {
+        self.profile = Some(p);
+    }
+
+    /// The profile, if probed.
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
+    }
+
+    /// How providers and accounts are connected (as last reported).
+    pub fn accounts(&self) -> &[Account] {
+        &self.accounts
+    }
+
+    /// The cards of a deck tab.
+    pub fn cards(&self) -> Vec<decks::Action> {
+        match self.tab {
+            Tab::Deck(d) => decks::actions(d, self.profile.as_ref().unwrap_or(&Profile::default())),
+            _ => Vec::new(),
+        }
+    }
+
+    fn deck_slot(&self) -> Option<usize> {
+        match self.tab {
+            Tab::Deck(d) => DeckId::ALL.iter().position(|x| *x == d),
+            _ => None,
+        }
+    }
+
+    /// The selected card of the deck shown.
+    pub fn selected(&self) -> Option<usize> {
+        let n = self.cards().len();
+        self.deck_slot().map(|i| self.selected[i].min(n.saturating_sub(1)))
+    }
+
+    /// Move the selection by `delta` cards. Whether it moved.
+    pub fn select(&mut self, delta: i32) -> bool {
+        let n = self.cards().len() as i32;
+        let (Some(slot), Some(cur)) = (self.deck_slot(), self.selected()) else { return false };
+        let to = (cur as i32 + delta).clamp(0, (n - 1).max(0)) as usize;
+        self.selected[slot] = to;
+        to != cur
+    }
+
+    /// Ask about card `i` of the deck shown (the selected one when
+    /// `None`): the conversation shows its title, the assistant gets its
+    /// prompt (and its tools still go through the tiers).
+    pub fn run_card(&mut self, i: Option<usize>) {
+        let Tab::Deck(d) = self.tab else { return };
+        let cards = self.cards();
+        let Some(i) = i.or(self.selected()).filter(|i| *i < cards.len()) else { return };
+        if let Some(slot) = self.deck_slot() {
+            self.selected[slot] = i;
+        }
+        if !self.online || self.busy || self.approval.is_some() {
+            return;
+        }
+        let card = &cards[i];
+        self.status = None;
+        self.tab = Tab::Chat;
+        self.items.push(Item::Question(format!("{}: {}", d.short(), card.title)));
+        self.busy = true;
+        self.requests.push(Request::Ask(card.prompt.clone()));
+        self.log.push(format!("quick box: deck {} card {}", d.short(), i + 1));
+    }
+
+    /// The card drawn on line `row` of [`Assistant::lines`], if any.
+    pub fn card_at(&self, row: usize) -> Option<usize> {
+        match self.tab {
+            Tab::Deck(_) if row >= 2 => Some((row - 2) / 2).filter(|i| *i < self.cards().len()),
+            _ => None,
+        }
+    }
+
+    fn deck_lines(&self, d: DeckId, cells: usize) -> Vec<Line> {
+        let cut = |t: String| t.chars().take(cells.max(8)).collect::<String>();
+        let mut out = vec![
+            Line { text: cut(format!("{}: {}", d.name(), d.tagline())), color: theme::ACCENT },
+            Line {
+                text: cut(self.profile.as_ref().map_or("Hardware not probed.".into(), Profile::summary)),
+                color: theme::TEXT_DIM,
+            },
+        ];
+        let sel = self.selected();
+        for (i, c) in self.cards().iter().enumerate() {
+            let on = sel == Some(i);
+            out.push(Line {
+                text: cut(format!("{} {}", if on { ">" } else { " " }, c.title)),
+                color: if on { theme::ACCENT } else { theme::TEXT },
+            });
+            out.push(Line { text: cut(format!("    {}", c.detail)), color: theme::TEXT_DIM });
+        }
+        out
+    }
+
+    fn account_lines(&self, cells: usize) -> Vec<Line> {
+        let cut = |t: String| t.chars().take(cells.max(8)).collect::<String>();
         let mut out = Vec::new();
-        for item in &self.items {
+        if self.accounts.is_empty() {
+            out.push(Line { text: "Waiting for Sovereign AI...".into(), color: theme::TEXT_DIM });
+        }
+        for a in &self.accounts {
+            let off = a.state.starts_with("not connected") || a.state.starts_with("no server");
+            out.push(Line {
+                text: cut(format!("{:<11} {}", a.name, a.state)),
+                color: if off { theme::TEXT_DIM } else { theme::TEXT },
+            });
+        }
+        out.push(Line { text: String::new(), color: theme::TEXT_DIM });
+        for h in ACCOUNT_HELP {
+            out.push(Line { text: cut(h.to_string()), color: theme::TEXT_DIM });
+        }
+        out
+    }
+
+    /// What the tab shown draws, as lines `cells` characters wide (for the
+    /// conversation the newest [`MAX_ROWS`]; an approval is always shown
+    /// whole).
+    pub fn lines(&self, cells: usize) -> Vec<Line> {
+        match self.tab {
+            Tab::Chat => self.chat_lines(cells),
+            Tab::Deck(d) => self.deck_lines(d, cells),
+            Tab::Accounts => self.account_lines(cells),
+        }
+    }
+
+    fn chat_lines(&self, cells: usize) -> Vec<Line> {
+        let mut out = Vec::new();
+        let last = self.items.len().saturating_sub(1);
+        for (n, item) in self.items.iter().enumerate() {
             match item {
                 Item::Question(t) => wrap(t, cells, "> ", "  ", theme::ACCENT, &mut out),
                 Item::Answer(t) if t.is_empty() => {}
+                Item::Answer(t) if self.answering && n == last => {
+                    wrap(&hide_markers(t), cells, "", "", theme::TEXT, &mut out)
+                }
                 Item::Answer(t) => wrap(t, cells, "", "", theme::TEXT, &mut out),
+                Item::Notice(t) => wrap(t, cells, "i ", "  ", theme::WARN, &mut out),
                 Item::Tool(t) => wrap(t, cells, "* ", "  ", theme::TEXT_DIM, &mut out),
                 Item::Error(t) => wrap(t, cells, "! ", "  ", theme::ERROR, &mut out),
             }
@@ -563,21 +856,83 @@ fn tail(text: &str, cells: usize) -> &str {
     &text[at..]
 }
 
+/// Where each tab's label is on the heading row.
+pub fn tab_rects(m: &Metrics, l: &Layout) -> Vec<(Tab, Rect)> {
+    let mut x = l.header.x + m.font.text_width(HEADING) + 2 * m.fw;
+    Tab::ALL
+        .iter()
+        .map(|t| {
+            let w = m.font.text_width(t.label()) + m.fw;
+            let r = Rect::new(x, l.header.y, w, m.fh);
+            x += w + m.fw / 2;
+            (*t, r)
+        })
+        .collect()
+}
+
+/// What a click at (`x`, `y`) inside the box means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Nothing.
+    None,
+    /// A tab.
+    Tab(Tab),
+    /// A deck card (its index).
+    Card(usize),
+}
+
+/// The tab or card at (`x`, `y`).
+pub fn click_at(m: &Metrics, l: &Layout, a: &Assistant, x: i32, y: i32) -> Click {
+    if let Some((t, _)) = tab_rects(m, l).into_iter().find(|(_, r)| r.contains(x, y)) {
+        return Click::Tab(t);
+    }
+    if l.body.contains(x, y) {
+        let lines = a.lines(l.cells(m)).len();
+        let rows = (l.body.h / m.fh.max(1)) as usize;
+        let row = ((y - l.body.y) / m.fh.max(1)) as usize + lines.saturating_sub(rows);
+        if let Some(i) = a.card_at(row) {
+            return Click::Card(i);
+        }
+    }
+    Click::None
+}
+
 /// Draw the box (everything below it is already drawn in `l.source`).
 pub fn paint(c: &mut Canvas<'_>, m: &Metrics, l: &Layout, q: &QuickBox, a: &Assistant) {
     c.frost(l.frame, l.radius, l.source, l.blur, &[theme::GLASS_FROST, theme::GLASS_TINT], theme::GLASS_EDGE);
     let font = m.font;
     c.text(font, l.header.x, l.header.y, HEADING, theme::ACCENT);
+    let tabs = tab_rects(m, l);
+    let mut hc = c.clipped(l.header);
+    for (tab, r) in &tabs {
+        let on = *tab == a.tab();
+        if on {
+            hc.fill_rounded(*r, m.radius, theme::GLASS_FIELD);
+        }
+        hc.text(font, r.x + m.fw / 2, l.header.y, tab.label(), if on { theme::ACCENT } else { theme::TEXT_DIM });
+    }
     let hint = a.hint();
     let hw = font.text_width(hint);
-    let hint_color = if a.approval().is_some() { theme::WARN } else { theme::TEXT_DIM };
-    c.clipped(l.header).text(font, l.header.right() - hw, l.header.y, hint, hint_color);
+    let hint_x = l.header.right() - hw;
+    if tabs.last().is_none_or(|(_, r)| r.right() + m.fw <= hint_x) {
+        let hint_color = if a.approval().is_some() { theme::WARN } else { theme::TEXT_DIM };
+        hc.text(font, hint_x, l.header.y, hint, hint_color);
+    }
 
     if !l.body.is_empty() {
         let lines = a.lines(l.cells(m));
         let rows = (l.body.h / m.fh.max(1)) as usize;
+        let skip = lines.len().saturating_sub(rows);
         let mut bc = c.clipped(l.body);
-        for (i, line) in lines.iter().skip(lines.len().saturating_sub(rows)).enumerate() {
+        if let Some(sel) = a.selected() {
+            // The chosen card's two lines.
+            let row = (2 + 2 * sel) as i32 - skip as i32;
+            if row >= 0 {
+                let r = Rect::new(l.body.x - m.pad / 2, l.body.y + row * m.fh, l.body.w + m.pad, 2 * m.fh);
+                bc.fill_rounded(r, m.radius, theme::GLASS_FIELD);
+            }
+        }
+        for (i, line) in lines.iter().skip(skip).enumerate() {
             bc.text(font, l.body.x, l.body.y + i as i32 * m.fh, &line.text, line.color);
         }
     }
@@ -750,6 +1105,98 @@ mod tests {
         assert_eq!(a.status(), OFFLINE_STATUS);
     }
 
+    fn profile() -> Profile {
+        Profile::parse(
+            "cpu: AMD Ryzen 7 9800X3D 8-Core Processor\nthreads: 16\nmemory: 31890 MiB\ndisplay: simpledrm 2560x1440 60 Hz\nnic: rtl8125 a8:a1:59:00:00:01 up 2500 Mb/s\ninput: USB Keyboard\nroot: PopcornFS in RAM (discarded at power-off)\nkernel: 6.6.0-popcorn",
+        )
+    }
+
+    #[test]
+    fn workspace_tabs_decks_and_accounts() {
+        let mut a = Assistant::new();
+        a.set_profile(profile());
+        a.event(Event::Ready { provider: ProviderId::Local, model: "m".into(), usable: 1 << 4 });
+        assert_eq!(a.tab(), Tab::Chat);
+        assert_eq!(Tab::Chat.next(true), Tab::Accounts);
+        a.set_tab(a.tab().next(false));
+        assert_eq!(a.tab(), Tab::Deck(DeckId::Gaming));
+        assert_eq!(a.status(), DECK_STATUS);
+        let lines = a.lines(90);
+        let t: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(t[0], "Gaming: Display path, CPU and V-Cache, background load, input and network.");
+        assert_eq!(t[1], "AMD Ryzen 7 9800X3D 8-Core Processor, 16 threads, 31.1 GiB, simpledrm 2560x1440 at 60 Hz");
+        assert_eq!((t[2], t[3]), ("> Gaming readiness review", "    Step by step; nothing changes without approval"));
+        assert_eq!(t[8], "  X3D V-Cache readiness");
+        assert_eq!(lines.len(), 14, "a deck fits in MAX_ROWS");
+        assert!(!a.select(-1), "already at the top");
+        assert!(a.select(3));
+        assert_eq!((a.selected(), a.card_at(8), a.card_at(9), a.card_at(1)), (Some(3), Some(3), Some(3), None));
+        a.run_card(None);
+        assert_eq!(a.tab(), Tab::Chat, "the answer shows in the conversation");
+        assert_eq!(a.items().last(), Some(&Item::Question("Gaming: X3D V-Cache readiness".into())));
+        let Some(Request::Ask(prompt)) = a.take_requests().pop() else { panic!("no request") };
+        assert!(prompt.starts_with("My CPU is an AMD Ryzen 7 9800X3D"));
+        assert!(a.busy());
+        a.event(Event::Text("See [[file:/home/user/notes.txt@0123456789abcdef]] and [[file:/home/us".into()));
+        let streamed: Vec<String> = a.lines(90).iter().map(|l| l.text.clone()).collect();
+        assert_eq!(
+            streamed.last().map(String::as_str),
+            Some("See [/home/user/notes.txt] and "),
+            "markers hidden while streaming"
+        );
+        a.event(Event::Answer("See [/home/user/notes.txt, verified].".into()));
+        a.set_tab(Tab::Deck(DeckId::Gaming));
+        assert_eq!(a.selected(), Some(3), "each deck keeps its selection");
+        a.set_tab(Tab::Deck(DeckId::Health));
+        assert_eq!(a.selected(), Some(0));
+
+        a.take_requests();
+        a.set_tab(Tab::Accounts);
+        assert_eq!(a.take_requests(), [Request::Accounts]);
+        a.event(Event::Accounts(vec![
+            Account { name: "claude".into(), state: "not connected: /connect claude or /key".into() },
+            Account { name: "local".into(), state: "m at http://10.0.2.102:8080/v1  [in use]".into() },
+        ]));
+        let lines = a.account_lines(90);
+        assert_eq!(lines[0].text, "claude      not connected: /connect claude or /key");
+        assert_eq!((lines[0].color, lines[1].color), (theme::TEXT_DIM, theme::TEXT));
+        assert_eq!(a.status(), ACCOUNTS_STATUS);
+
+        a.submit("/connect claude");
+        assert_eq!(a.tab(), Tab::Chat);
+        assert!(
+            matches!(a.items().last(), Some(Item::Notice(n)) if n.starts_with("Make a claude API key at https://platform.claude.com/settings/keys"))
+        );
+        assert!(a.take_requests().is_empty(), "/connect needs no request");
+        a.submit("/connect local");
+        assert_eq!(a.status(), HELP);
+        a.submit("/login github");
+        assert_eq!(a.take_requests(), [Request::Login(Login::GitHub)]);
+        a.event(Event::SignIn {
+            url: "https://github.com/login/device".into(),
+            code: "WDJB-MJHT".into(),
+            note: "n".into(),
+        });
+        assert!(!a.busy());
+        assert!(
+            matches!(a.items().last(), Some(Item::Notice(n)) if n == "Sign in at https://github.com/login/device\nCode: WDJB-MJHT\nn")
+        );
+        a.submit("/code 4/0Ab secret");
+        assert_eq!(a.take_requests(), [Request::Code("4/0Ab secret".into())]);
+        a.event(Event::Status("Signed in".into()));
+        a.submit("/login cancel");
+        assert_eq!(a.take_requests(), [Request::CancelLogin]);
+        a.event(Event::Status("ok".into()));
+        a.submit("/login bard");
+        assert_eq!(a.status(), HELP);
+        assert_eq!(shown("/code 4/0Ab"), "/code *****");
+        let log = a.take_log().join("\n");
+        assert!(!log.contains("4/0Ab") && !log.contains("9800X3D"), "{log}");
+        assert_eq!(hide_markers("a [[b]] c [[fi"), "a [[b]] c ");
+        assert_eq!(hide_markers("é[[x"), "é[[x");
+        assert_eq!(hide_markers("[[file:/a@1]][[file:/b]]"), "[/a][/b]");
+    }
+
     #[test]
     fn layout_fits_above_the_bar() {
         for (w, h) in [(640, 480), (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160)] {
@@ -765,6 +1212,11 @@ mod tests {
                 }
                 assert!(l.body.is_empty() || l.body.intersect(&l.frame) == l.body);
                 assert!(l.source.bottom() <= bar_y && l.source.intersect(&l.frame) == l.frame);
+                let tabs = tab_rects(&m, &l);
+                assert_eq!(tabs.len(), Tab::ALL.len());
+                if w >= 1280 {
+                    assert!(tabs.iter().all(|(_, r)| r.right() <= l.header.right()), "{w}x{h}: tabs fit");
+                }
             }
             assert!(Layout::new(&m, w as i32, bar_y, 0).body.is_empty());
         }

@@ -48,7 +48,7 @@ use sovereign_sdk::session::Handoff;
 use sovereign_wire::{Event, KeyState, PointerButton, mods};
 
 use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
-use crate::quickbox::{self, Action, Assistant, Hotkey, QuickBox};
+use crate::quickbox::{self, Action, Assistant, Click, Hotkey, QuickBox, Tab};
 use crate::theme::{self, Metrics};
 use sovereign_ai::ipc;
 
@@ -394,6 +394,12 @@ impl Desktop {
     /// [`Desktop::set_ai_online`] says one is connected).
     pub fn take_ai_requests(&mut self) -> Vec<ipc::Request> {
         self.ai.take_requests()
+    }
+
+    /// The hardware profile the Workload Decks are tailored to (probed
+    /// once at start; sent to the AI service on every connection).
+    pub fn set_profile(&mut self, p: sovereign_ai::decks::Profile) {
+        self.ai_changed(|a| a.set_profile(p));
     }
 
     /// Whether a Sovereign AI service is connected.
@@ -1062,6 +1068,31 @@ impl Desktop {
             self.ai_changed(|a| a.decide(approve));
             return;
         }
+        let pressed = state == KeyState::Pressed;
+        let deck = matches!(self.ai.tab(), Tab::Deck(_));
+        let empty = self.quick.as_ref().is_some_and(|q| q.text().trim().is_empty());
+        match p.code {
+            // Tab / Shift+Tab: the workspace's tabs.
+            keys::TAB if pressed && !p.mods.alt && !p.mods.ctrl && !p.mods.meta => {
+                self.swallowed = Some(p.code);
+                let back = p.mods.shift;
+                self.ai_changed(|a| a.set_tab(a.tab().next(back)));
+                return;
+            }
+            keys::UP | keys::DOWN if deck => {
+                let delta = if p.code == keys::UP { -1 } else { 1 };
+                self.ai_changed(|a| {
+                    a.select(delta);
+                });
+                return;
+            }
+            keys::ENTER | keys::KPENTER if pressed && deck && empty => {
+                self.swallowed = Some(p.code);
+                self.ai_changed(|a| a.run_card(None));
+                return;
+            }
+            _ => {}
+        }
         let Some(q) = self.quick.as_mut() else { return };
         match q.key(&p, state == KeyState::Repeated) {
             Action::None => {}
@@ -1296,9 +1327,17 @@ impl Desktop {
     fn click(&mut self) {
         let (x, y) = self.pointer();
         if self.quick.is_some() {
-            // A click outside closes the box; one inside does nothing more.
-            if !self.quick_layout().frame.contains(x, y) {
+            // A click outside closes the box; inside, tabs and deck cards
+            // answer it.
+            let l = self.quick_layout();
+            if !l.frame.contains(x, y) {
                 self.close_quick();
+                return;
+            }
+            match quickbox::click_at(&self.m, &l, &self.ai, x, y) {
+                Click::Tab(t) => self.ai_changed(|a| a.set_tab(t)),
+                Click::Card(i) => self.ai_changed(|a| a.run_card(Some(i))),
+                Click::None => {}
             }
             return;
         }
@@ -2037,6 +2076,54 @@ mod tests {
         chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
         assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Configure { .. })));
         assert_eq!(d.window(w).expect("open").snapped, Some(Half::Left));
+    }
+
+    #[test]
+    fn workspace_keys_and_clicks() {
+        let mut d = Desktop::new(1280, 800);
+        d.set_profile(sovereign_ai::decks::Profile::parse(
+            "cpu: QEMU CPU\nthreads: 4\nmemory: 2048 MiB\ndisplay: simpledrm 1280x800 60 Hz",
+        ));
+        d.ai_event(ai::Event::Ready { provider: ProviderId::Local, model: "m".into(), usable: 1 << 4 });
+        chord(&mut d, &[keys::LEFTCTRL, keys::SPACE]);
+        d.take_log();
+        chord(&mut d, &[keys::TAB]);
+        assert_eq!(d.assistant().tab(), Tab::Deck(sovereign_ai::decks::DeckId::Gaming));
+        chord(&mut d, &[keys::LEFTSHIFT, keys::TAB]);
+        chord(&mut d, &[keys::LEFTSHIFT, keys::TAB]);
+        assert_eq!(d.assistant().tab(), Tab::Accounts, "Shift+Tab goes back");
+        assert_eq!(d.take_ai_requests(), [ai::Request::Accounts]);
+        // A click on a tab shows it; a click on a card asks about it.
+        let l = d.quick_layout();
+        let (_, devops) = quickbox::tab_rects(d.metrics(), &l)[2];
+        click(&mut d, devops);
+        assert_eq!(d.assistant().tab(), Tab::Deck(sovereign_ai::decks::DeckId::DevOps));
+        chord(&mut d, &[keys::DOWN]);
+        chord(&mut d, &[keys::DOWN]);
+        assert_eq!(d.assistant().selected(), Some(2));
+        let l = d.quick_layout();
+        let m = *d.metrics();
+        click(&mut d, Rect::new(l.body.x, l.body.y + 4 * m.fh, 8, m.fh));
+        assert_eq!(d.assistant().tab(), Tab::Chat);
+        let req = d.take_ai_requests();
+        assert!(
+            matches!(req.as_slice(), [ai::Request::Ask(p)] if p.starts_with("List the running processes")),
+            "{req:?}"
+        );
+        d.ai_event(ai::Event::Answer("ok".into()));
+        // Enter on an empty field in a deck asks about the selected card.
+        chord(&mut d, &[keys::TAB]);
+        chord(&mut d, &[keys::ENTER]);
+        assert!(
+            matches!(d.take_ai_requests().as_slice(), [ai::Request::Ask(p)] if p.starts_with("Review this machine for gaming"))
+        );
+        let log = d.take_log();
+        assert!(
+            log.iter().any(|l| l == "quick box: deck DevOps card 2")
+                && log.iter().any(|l| l == "quick box: deck Gaming card 1"),
+            "{log:?}"
+        );
+        assert!(d.quick_open(), "Tab never closes the box");
     }
 
     #[test]

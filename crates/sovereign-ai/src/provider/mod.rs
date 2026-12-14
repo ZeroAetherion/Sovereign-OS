@@ -34,11 +34,14 @@ pub enum ProviderId {
     Xai,
     /// An OpenAI-compatible server on the LAN.
     Local,
+    /// OpenRouter (OpenAI-compatible; a key, or one bought with its PKCE
+    /// sign-in).
+    OpenRouter,
 }
 
 impl ProviderId {
     /// Every provider.
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Gemini, Self::Xai, Self::Local];
+    pub const ALL: [Self; 5] = [Self::Claude, Self::Gemini, Self::Xai, Self::Local, Self::OpenRouter];
 
     /// Its name in configuration and logs.
     pub fn name(self) -> &'static str {
@@ -47,6 +50,7 @@ impl ProviderId {
             Self::Gemini => "gemini",
             Self::Xai => "xai",
             Self::Local => "local",
+            Self::OpenRouter => "openrouter",
         }
     }
 
@@ -62,6 +66,7 @@ impl ProviderId {
             Self::Gemini => 2,
             Self::Xai => 3,
             Self::Local => 4,
+            Self::OpenRouter => 5,
         }
     }
 
@@ -291,6 +296,11 @@ pub struct Settings {
     pub model: String,
     /// Base URL.
     pub base: http::Url,
+    /// `key` is an OAuth access token (sent as `Authorization: Bearer`).
+    pub bearer: bool,
+    /// The Google Cloud project billed for OAuth calls
+    /// (`x-goog-user-project`), if set.
+    pub project: Option<String>,
 }
 
 impl Settings {
@@ -301,10 +311,11 @@ impl Settings {
             ProviderId::Gemini => (gemini::DEFAULT_MODEL, gemini::BASE),
             ProviderId::Xai => (openai::XAI_DEFAULT_MODEL, openai::XAI_BASE),
             ProviderId::Local => ("", "http://127.0.0.1:11434/v1"),
+            ProviderId::OpenRouter => (openai::OPENROUTER_DEFAULT_MODEL, openai::OPENROUTER_BASE),
         };
         #[allow(clippy::expect_used)]
         let base = http::Url::parse(base).expect("built-in URL");
-        Self { id, key: None, model: model.into(), base }
+        Self { id, key: None, model: model.into(), base, bearer: false, project: None }
     }
 
     /// The provider these settings describe.
@@ -312,7 +323,7 @@ impl Settings {
         match self.id {
             ProviderId::Claude => Box::new(claude::Claude::new(self.clone())),
             ProviderId::Gemini => Box::new(gemini::Gemini::new(self.clone())),
-            ProviderId::Xai | ProviderId::Local => Box::new(openai::OpenAi::new(self.clone())),
+            ProviderId::Xai | ProviderId::Local | ProviderId::OpenRouter => Box::new(openai::OpenAi::new(self.clone())),
         }
     }
 }

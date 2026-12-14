@@ -46,6 +46,15 @@ use crate::{Result, ai_mock, out_dir};
 pub const READY: &str = "sovereign-compositor: ready ";
 const STEP: Duration = Duration::from_secs(20);
 
+/// The compositor's hardware-profile line (the Workload Decks' input).
+pub const PROFILE: &str = "sovereign-compositor: workspace profile: ";
+
+/// The profile the compositor probed, from its log line.
+pub fn parse_profile(log: &str) -> Option<sovereign_ai::decks::Profile> {
+    let rest = log.lines().find_map(|l| l.split_once(PROFILE).map(|(_, r)| r.trim_end()))?;
+    Some(sovereign_ai::decks::Profile::parse(rest))
+}
+
 /// `(width, height)` from the compositor's `ready WxH on ...` line.
 pub fn parse_ready(log: &str) -> Option<(u32, u32)> {
     let rest = log.lines().find_map(|l| l.split_once(READY).map(|(_, r)| r))?;
@@ -360,6 +369,10 @@ impl Session {
         s.wait_for(from, &[Expect::Ended(READY.into())], Duration::from_secs(90), "desktop start")?;
         let (w, h) = parse_ready(&s.log.since(from)).ok_or("unreadable compositor `ready` line")?;
         let mut m = Model::new(w, h)?;
+        // The decks are tailored to what the guest probed: the model shows
+        // the same machine.
+        let profile = parse_profile(&s.log.since(from)).ok_or("no compositor `workspace profile` line")?;
+        m.d.set_profile(profile);
         let (x, y) = m.d.pointer();
         if !s.log.since(from).contains(&format!("pointer at {x},{y}")) {
             return Err(format!("compositor pointer does not start at {x},{y}"));
@@ -1003,6 +1016,7 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     )?;
     ds.m.ai(AiEvent::Answer(want))?;
     ds.expect_screen(s, "ai-find")?;
+    workspace_steps(s, ds, &url)?;
 
     let from = s.log.len();
     ds.chord(s, &["esc"], &[keys::ESC])?;
@@ -1017,6 +1031,43 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     println!(
         "xtask: smoke  Quick Box: sovereign-ai on the mock model ran a Tier-1 inspection and, approved, a Tier-2 write; the glass, diff and answer matched the model"
     );
+    Ok(())
+}
+
+/// The Quick Box as the Sovereign AI workspace: Tab shows the Gaming deck
+/// (cards tailored to the profile the compositor probed and logged);
+/// Shift+Tab twice the Accounts tab, filled by `sovereign-ai` (no key,
+/// the LAN model in use); Tab returns to the conversation. Every screen is
+/// compared with the model's.
+fn workspace_steps(s: &mut Smoke, ds: &mut Session, local_url: &str) -> Result {
+    let from = s.log.len();
+    ds.chord(s, &["tab"], &[keys::TAB])?;
+    s.wait_for(from, &[line_of("quick box: tab Gaming")], STEP, "Tab to the Gaming deck")?;
+    ds.expect_screen(s, "ai-deck-gaming")?;
+    let n = ds.d().assistant().cards().len();
+    let from = s.log.len();
+    for _ in 0..2 {
+        ds.chord(s, &["shift", "tab"], &[keys::LEFTSHIFT, keys::TAB])?;
+    }
+    s.wait_for(
+        from,
+        &[line_of("quick box: tab Chat"), line_of("quick box: tab Accounts")],
+        STEP,
+        "Shift+Tab to Accounts",
+    )?;
+    let sent = ds.m.take_ai_requests();
+    if sent != [AiRequest::Accounts] {
+        return Err(format!("the model's Accounts tab sent {sent:?}"));
+    }
+    let mut config = Config::default();
+    config.set_local(local_url, ai_mock::MODEL)?;
+    config.current = ProviderId::Local;
+    ds.m.ai(AiEvent::Accounts(config.accounts()))?;
+    ds.expect_screen(s, "ai-accounts")?;
+    let from = s.log.len();
+    ds.chord(s, &["tab"], &[keys::TAB])?;
+    s.wait_for(from, &[line_of("quick box: tab Chat")], STEP, "Tab back to the conversation")?;
+    println!("xtask: smoke  workspace: Gaming deck ({n} cards for the probed machine) and Accounts matched the model");
     Ok(())
 }
 
@@ -1286,5 +1337,17 @@ mod tests {
         let log = "x\r\nsovereign-compositor: ready 1280x800 on simpledrm (GOP), 1280x800@60 on connector 96 crtc 32, font Spleen 8x16, pointer at 640,400\r\n";
         assert_eq!(parse_ready(log), Some((1280, 800)));
         assert_eq!(parse_ready("nothing"), None);
+    }
+
+    #[test]
+    fn profile_line() {
+        let log = "x\r\nsovereign-compositor: workspace profile: cpu: QEMU Virtual CPU | threads: 4 | memory: 3900 MiB | display: simpledrm 1280x800 60 Hz | nic: virtio-net 52:54:00:12:34:56 up | root: PopcornFS in RAM | kernel: 6.6.0-popcorn\r\n";
+        let p = parse_profile(log).expect("profile");
+        assert_eq!(
+            (p.cpu.as_str(), p.threads, p.mem_mib, p.kernel.as_str()),
+            ("QEMU Virtual CPU", 4, 3900, "6.6.0-popcorn")
+        );
+        assert_eq!(p.nic_line(), "virtio-net link up");
+        assert!(parse_profile("nothing").is_none());
     }
 }
