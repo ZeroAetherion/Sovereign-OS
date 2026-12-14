@@ -196,7 +196,7 @@ impl MemFs {
     }
 
     fn digest(tree: &BTreeMap<String, (bool, u64)>) -> [u8; 32] {
-        let mut h = sovereign_blake3::Hasher::new();
+        let mut h = cherub_blake3::Hasher::new();
         for (p, (d, s)) in tree {
             h.update(format!("{p}\0{d}\0{s}\n").as_bytes());
         }

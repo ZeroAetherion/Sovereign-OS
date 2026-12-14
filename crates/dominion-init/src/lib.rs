@@ -1,5 +1,6 @@
-//! Policy of `sovereign-init`, kept free of system calls so it is host
-//! tested: the two sessions, restart back-off, and what an exit means.
+//! Policy of `dominion-init` (`/sbin/init`, the Dominions of the Nine-Choir
+//! Kingdom), kept free of system calls so it is host tested: the two
+//! sessions, restart back-off, and what an exit means.
 //!
 //! The Popcorn kernel mounts the root PopcornFS volume (NVMe namespace 1,
 //! or else the `rootfs.img` Limine module copied into RAM, writable and
@@ -17,7 +18,7 @@
 //! 202 console, 203 desktop; anything else restarts it with back-off.
 //!
 //! Beside the session, init keeps the *Angels* running: the programs the
-//! `*.angel` manifests in `/etc/angels` declare ([`sovereign_angels`]),
+//! `*.angel` manifests in `/etc/angels` declare ([`sovereign_choir`]),
 //! grouped under their Archangel (`gabriel-net` under Gabriel,
 //! `uriel-index` under Uriel). They start before the first session, are
 //! restarted with back-off when they end (Raphael's crash recovery), are
@@ -28,8 +29,8 @@
 
 use std::time::{Duration, Instant};
 
-use sovereign_angels::AngelSpec;
-use sovereign_angels::status::{Record, State};
+use sovereign_choir::AngelSpec;
+use sovereign_choir::status::{Record, State};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::process::Exit;
 use sovereign_sdk::session::Handoff;
@@ -302,7 +303,7 @@ impl Supervisor {
 
 #[cfg(test)]
 mod tests {
-    use sovereign_angels::Archangel;
+    use sovereign_choir::{Archangel, Choir};
 
     use super::*;
 
@@ -376,6 +377,7 @@ mod tests {
     fn net() -> AngelSpec {
         AngelSpec {
             name: "gabriel-net".into(),
+            choir: Choir::Angels,
             archangel: Archangel::Gabriel,
             exec: "/bin/gabriel-net-angel".into(),
             description: String::new(),

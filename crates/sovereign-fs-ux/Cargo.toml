@@ -21,9 +21,9 @@ name = "fstest"
 path = "src/bin/fstest.rs"
 
 [dependencies]
-sovereign-blake3.workspace = true
+cherub-blake3.workspace = true
 sovereign-sdk.workspace = true
-sovereign-angels.workspace = true
+sovereign-choir.workspace = true
 sovereign-gfx.workspace = true
 sovereign-wire.workspace = true
 sovereign-client.workspace = true

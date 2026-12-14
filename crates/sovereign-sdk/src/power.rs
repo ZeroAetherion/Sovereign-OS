@@ -5,7 +5,7 @@
 //! PopcornFS volume first, then restarts or powers off via ACPI `\_S5_`.
 //!
 //! Protocol: a supervised console program (the shell) exits with
-//! [`PowerAction::exit_code`]; `sovereign-init` maps it back with
+//! [`PowerAction::exit_code`]; `dominion-init` maps it back with
 //! [`PowerAction::from_exit_code`], stops the other services and calls
 //! [`execute`]. Init owns shutdown so it happens once, in order.
 

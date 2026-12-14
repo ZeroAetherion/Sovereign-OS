@@ -1,5 +1,5 @@
 //! Init's supervision record ([`STATUS_PATH`](crate::STATUS_PATH)): what
-//! `sovereign-init` keeps running, rewritten whenever an Angel starts or
+//! `dominion-init` keeps running, rewritten whenever an Angel starts or
 //! ends, read by `angelctl`.
 //!
 //! ```text

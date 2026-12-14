@@ -1,7 +1,7 @@
 //! The official BLAKE3 test vectors (`test_vectors/test_vectors.json` in
 //! BLAKE3-team/BLAKE3, CC0-1.0): input byte `i` is `i % 251`; each case has
 //! 131 bytes of extended output for the three modes.
-use sovereign_blake3::{Hasher, KEY_LEN};
+use cherub_blake3::{Hasher, KEY_LEN};
 const KEY: &[u8; KEY_LEN] = b"whats the Elvish word for friend";
 const CONTEXT: &str = "BLAKE3 2019-12-27 16:29:52 test vectors context";
 /// (input length, hash, keyed hash, derived key), all 131-byte hex.
@@ -249,7 +249,7 @@ fn official_vectors() {
 fn helpers_agree() {
     let data = input(4097);
     let (_, want_hash, want_keyed, want_derive) = CASES.iter().copied().find(|c| c.0 == 4097).expect("case 4097");
-    assert_eq!(sovereign_blake3::hash(&data).to_hex(), want_hash[..64]);
-    assert_eq!(sovereign_blake3::keyed_hash(KEY, &data).to_hex(), want_keyed[..64]);
-    assert_eq!(hex(&sovereign_blake3::derive_key(CONTEXT, &data)), want_derive[..64]);
+    assert_eq!(cherub_blake3::hash(&data).to_hex(), want_hash[..64]);
+    assert_eq!(cherub_blake3::keyed_hash(KEY, &data).to_hex(), want_keyed[..64]);
+    assert_eq!(hex(&cherub_blake3::derive_key(CONTEXT, &data)), want_derive[..64]);
 }

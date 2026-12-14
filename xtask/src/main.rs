@@ -5,8 +5,8 @@
 //! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
 
 mod ai_mock;
-mod angels;
 mod browser;
+mod choir;
 mod deps;
 mod elf;
 mod esp;
@@ -34,7 +34,7 @@ const USAGE: &str = "\
 cargo xtask <command> [options]
 
 commands:
-  build          guardrails, Popcorn kernel (pinned submodule), sovereign-init,
+  build          guardrails, Popcorn kernel (pinned submodule), dominion-init,
                  sovereign-sh, sovereign-compositor, sovereign-shell, sovereign-terminal,
                  sovereign-monitor, the Angels (gabriel-net-angel, uriel-index-angel)
                  and angelctl, sovereign-ai, sovereign-files, drmtest (static
@@ -43,7 +43,7 @@ commands:
   check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
                  SDK SAFETY comments, licences, dependency gate (permissive licences,
                  no C-compiling crates such as cc, ring, aws-lc-sys), Angel manifests
-                 and the Angels & Archangels naming convention
+                 and the Nine-Choir Kingdom naming convention
   test           host unit tests (cargo test --workspace)
   qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB
                  keyboard and mouse and no NVMe: the root volume is the image's rootfs.img
@@ -246,12 +246,12 @@ fn ci(opts: &Opts) -> Result {
     status(
         cargo()
             .current_dir(root())
-            .args(["clippy", "--release", "--target", user::TARGET, "-p", "sovereign-init", "-p", "sovereign-sh"])
+            .args(["clippy", "--release", "--target", user::TARGET, "-p", "dominion-init", "-p", "sovereign-sh"])
             .args(["-p", "sovereign-drmtest", "-p", "sovereign-compositor", "-p", "sovereign-gfx"])
             .args(["-p", "sovereign-shell", "-p", "sovereign-wire", "-p", "sovereign-sdk"])
             .args(["-p", "sovereign-client", "-p", "sovereign-terminal", "-p", "sovereign-monitor"])
             .args(["-p", "sovereign-net", "-p", "gabriel-net-angel", "-p", "sovereign-ai"])
-            .args(["-p", "sovereign-angels", "-p", "sovereign-fs-ux"])
+            .args(["-p", "sovereign-choir", "-p", "sovereign-fs-ux"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;

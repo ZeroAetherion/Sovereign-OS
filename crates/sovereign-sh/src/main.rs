@@ -6,7 +6,7 @@
 //!
 //! Input arrives through the kernel's line discipline (canonical mode:
 //! Popcorn echoes and edits the line), so a line is read whole. End of
-//! file (`^D`, or no keyboard attached) leaves the shell; `sovereign-init`
+//! file (`^D`, or no keyboard attached) leaves the shell; `dominion-init`
 //! starts a new one.
 
 #![forbid(unsafe_code)]

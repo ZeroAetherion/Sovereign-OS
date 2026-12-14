@@ -273,7 +273,7 @@ impl AiLink {
 fn main() -> ExitCode {
     if std::env::args().nth(1).is_some_and(|a| a == "-h" || a == "--help") {
         println!(
-            "usage: sovereign-compositor\n  the desktop session (started by sovereign-init; Ctrl+Alt+Backspace leaves it)"
+            "usage: sovereign-compositor\n  the desktop session (started by dominion-init; Ctrl+Alt+Backspace leaves it)"
         );
         return ExitCode::SUCCESS;
     }

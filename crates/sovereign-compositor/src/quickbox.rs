@@ -14,7 +14,13 @@
 //! streams into the conversation, with a line per tool the assistant ran.
 //! An action that changes the machine (Tier 2 or 3) shows its summary and
 //! diff here, drawn by the compositor alone, and waits: Enter approves, Esc
-//! denies ([`Assistant::decide`]).
+//! denies ([`Assistant::decide`]). In the Nine-Choir Kingdom that prompt is
+//! Michael's gate (`sovereign_ai::tools::GATE`), each tool line names its
+//! worker (Scout, Scribe, Sentinel), and every request, approval and tool
+//! run lands in the assistant's hash-chained audit trail, the Ophanim's
+//! record (`sovereign_ai::audit::CHOIR`, `sovereign-ai --audit`). The
+//! Powers (the planned `power-shield-angel`, under Michael) will screen
+//! what an approved action brings onto the machine; nothing here scans yet.
 //!
 //! [`QuickBox`] is the text field; [`Assistant`] the conversation, kept
 //! while the box is closed; [`Layout`] places the box from the screen's

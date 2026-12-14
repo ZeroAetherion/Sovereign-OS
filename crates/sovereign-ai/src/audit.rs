@@ -1,5 +1,7 @@
 //! The audit log: every request, tool call, approval, snapshot and
-//! rollback, hash-chained.
+//! rollback, hash-chained. It is the Ophanim's record ([`CHOIR`], rank 3 of
+//! the Nine-Choir Kingdom, the Thrones that keep the record); a standalone
+//! `ophanim-audit` is planned.
 //!
 //! One JSON object per line: `seq`, `time` (Unix seconds), `kind`,
 //! `detail`, `prev` and `hash`, where `hash` = SHA-256 of `prev`, `seq`,
@@ -15,8 +17,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sovereign_choir::Choir;
 
 use crate::secret::Redactor;
+
+/// The Choir the audit trail belongs to: the Ophanim (Thrones).
+pub const CHOIR: Choir = Choir::Ophanim;
 
 /// The first entry's `prev`.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

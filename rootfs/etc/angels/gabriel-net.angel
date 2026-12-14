@@ -2,9 +2,10 @@
 # (the first NIC with link up; offline without one), DHCPv4, DNS with the
 # telemetry sinkhole and the deny list mirrored into the kernel's blackhole.
 # Programs reach it at @sovereign/net-1 through sovereign-net; TLS stays in
-# the programs. sovereign-init starts it before the first session and
+# the programs. dominion-init starts it before the first session and
 # restarts it with back-off.
 name = gabriel-net
+choir = angels
 archangel = gabriel
 exec = /bin/gabriel-net-angel
 description = TCP/IP on the first NIC with link: DHCPv4, DNS sinkhole, deny list (TLS stays in programs)

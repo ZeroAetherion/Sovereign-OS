@@ -1,5 +1,5 @@
 [package]
-name = "sovereign-blake3"
+name = "cherub-blake3"
 description = "BLAKE3 in portable, safe Rust (hash, keyed hash, key derivation, extendable output) for Sovereign OS user space"
 version.workspace = true
 edition.workspace = true

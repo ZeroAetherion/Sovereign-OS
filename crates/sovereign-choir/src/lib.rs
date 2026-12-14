@@ -1,15 +1,22 @@
-//! Angels & Archangels: how Sovereign OS names and organises the programs
-//! that run beside the session.
+//! The Nine-Choir Sovereign Kingdom: how Sovereign OS (and its map of
+//! Popcorn) names and organises what runs.
 //!
+//! * [`kingdom`]: three [`Sphere`]s of three [`Choir`]s, ranked 1 to 9
+//!   (Seraphim, Cherubim, Ophanim, Dominions, Virtues, Powers,
+//!   Principalities, Archangels, Angels), each with its Ring-0 (Popcorn) and
+//!   Ring-3 (Sovereign OS) members; the Principalities rule the four realms
+//!   of the Workload Decks ([`PrincipalitySpec`], [`Realm`]).
 //! * Four **Archangels** ([`Archangel`]) are the subsystems: Michael
 //!   (security), Gabriel (networking), Raphael (system health and recovery)
-//!   and Uriel (files). They are fixed: this enum is the whole hierarchy.
+//!   and Uriel (files). They are fixed: this enum is the whole set.
 //! * An **Angel** is one long-running program under an Archangel, declared
 //!   by a `NAME.angel` manifest in [`MANIFEST_DIR`] ([`AngelSpec`]) and kept
-//!   running by `sovereign-init`: `gabriel-net` (`/bin/gabriel-net-angel`),
-//!   `uriel-index` (`/bin/uriel-index-angel`). [`ArchangelSpec`] groups the
-//!   manifests under their Archangel.
-//! * **Workers** ([`Worker`]) label short-lived pieces of work inside a
+//!   running by `dominion-init` (the Dominions, rank 4): `gabriel-net`
+//!   (`/bin/gabriel-net-angel`), `uriel-index` (`/bin/uriel-index-angel`).
+//!   A manifest names its Choir: the Angels, or the Powers (rank 6, always
+//!   under Michael; the planned `power-shield-angel`). [`ArchangelSpec`]
+//!   groups the manifests under their Archangel.
+//! * **Workers** ([`WorkerKind`]) label short-lived pieces of work inside a
 //!   program: Scout (inspect), Scribe (write), Sentinel (guarded change),
 //!   Watcher (wait on something outside).
 //!
@@ -22,7 +29,10 @@
 use std::fmt;
 use std::path::Path;
 
+pub mod kingdom;
 pub mod status;
+
+pub use kingdom::{Choir, PRINCIPALITIES, PrincipalitySpec, Realm, Sphere};
 
 /// Where the manifests live on the root volume.
 pub const MANIFEST_DIR: &str = "/etc/angels";
@@ -110,7 +120,7 @@ impl fmt::Display for Archangel {
 
 /// A short-lived piece of work inside a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Worker {
+pub enum WorkerKind {
     /// Reads and inspects (the assistant's Tier 1).
     Scout,
     /// Writes: an index pass, an approved change (the assistant's Tier 2).
@@ -121,9 +131,9 @@ pub enum Worker {
     Watcher,
 }
 
-impl Worker {
+impl WorkerKind {
     /// All four.
-    pub const ALL: [Worker; 4] = [Self::Scout, Self::Scribe, Self::Sentinel, Self::Watcher];
+    pub const ALL: [WorkerKind; 4] = [Self::Scout, Self::Scribe, Self::Sentinel, Self::Watcher];
 
     /// `Scout`, ...
     pub const fn name(self) -> &'static str {
@@ -146,7 +156,7 @@ impl Worker {
     }
 }
 
-impl fmt::Display for Worker {
+impl fmt::Display for WorkerKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
@@ -180,25 +190,40 @@ impl std::error::Error for ManifestError {}
 /// ```text
 /// # /etc/angels/gabriel-net.angel
 /// name = gabriel-net
+/// choir = angels
 /// archangel = gabriel
 /// exec = /bin/gabriel-net-angel
 /// description = the TCP/IP stack on the first NIC with link
 /// ```
 ///
-/// `name` is `<archangel>-<role>` (lower-case letters, digits, single
-/// hyphens, at most [`MAX_NAME`] bytes) and the file is `<name>.angel`;
-/// `exec` is exactly `/bin/<name>-angel`; `description` is optional. Blank
-/// lines and `#` comments are skipped; unknown or repeated keys are refused.
+/// `choir` is `angels` or `powers` (the Choirs init supervises); the Powers
+/// stand under Michael. `name` is `<archangel>-<role>` for an Angel and
+/// `power-<role>` for one of the Powers ([`name_prefix`]; lower-case
+/// letters, digits, single hyphens, at most [`MAX_NAME`] bytes) and the file
+/// is `<name>.angel`; `exec` is exactly `/bin/<name>-angel`; `description`
+/// is optional. Blank lines and `#` comments are skipped; unknown or
+/// repeated keys are refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AngelSpec {
     /// `gabriel-net`.
     pub name: String,
-    /// The Archangel it serves.
+    /// Its Choir: [`Choir::Angels`] or [`Choir::Powers`].
+    pub choir: Choir,
+    /// The Archangel it serves (always Michael for the Powers).
     pub archangel: Archangel,
     /// `/bin/gabriel-net-angel`.
     pub exec: String,
     /// For people.
     pub description: String,
+}
+
+/// What a supervised program's name starts with: its Archangel's id for
+/// an Angel (`gabriel-net`), `power` for one of the Powers (`power-shield`).
+pub const fn name_prefix(choir: Choir, archangel: Archangel) -> &'static str {
+    match choir {
+        Choir::Powers => "power",
+        _ => archangel.id(),
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -217,7 +242,7 @@ impl AngelSpec {
         if text.len() > MAX_MANIFEST {
             return Err(err(0, format!("larger than {MAX_MANIFEST} bytes")));
         }
-        let (mut name, mut archangel, mut exec, mut description) = (None, None, None, None);
+        let (mut name, mut choir, mut archangel, mut exec, mut description) = (None, None, None, None, None);
         for (i, raw) in text.lines().enumerate() {
             let n = i + 1;
             let line = raw.trim();
@@ -236,6 +261,7 @@ impl AngelSpec {
             }
             let slot = match key {
                 "name" => &mut name,
+                "choir" => &mut choir,
                 "archangel" => &mut archangel,
                 "exec" => &mut exec,
                 "description" => &mut description,
@@ -247,16 +273,28 @@ impl AngelSpec {
             *slot = Some((n, value.to_string()));
         }
         let (name_line, name) = name.ok_or_else(|| err(0, "no `name`".into()))?;
+        let (choir_line, choir) = choir.ok_or_else(|| err(0, "no `choir`".into()))?;
         let (arch_line, arch) = archangel.ok_or_else(|| err(0, "no `archangel`".into()))?;
         let (exec_line, exec) = exec.ok_or_else(|| err(0, "no `exec`".into()))?;
         let archangel = Archangel::from_id(&arch).ok_or_else(|| {
             err(arch_line, format!("unknown archangel `{arch}` (michael, gabriel, raphael or uriel)"))
         })?;
+        let choir = Choir::from_id(&choir).ok_or_else(|| err(choir_line, format!("unknown choir `{choir}`")))?;
+        if !choir.supervised() {
+            return Err(err(
+                choir_line,
+                format!("init supervises only the Angels and the Powers, not the {choir} (rank {})", choir.rank()),
+            ));
+        }
+        if choir == Choir::Powers && archangel != Archangel::Michael {
+            return Err(err(arch_line, "the Powers stand under Michael".into()));
+        }
         if !valid_name(&name) {
             return Err(err(name_line, format!("bad name `{name}`: lower-case letters, digits and single hyphens")));
         }
-        if !name.strip_prefix(archangel.id()).is_some_and(|rest| rest.len() > 1 && rest.starts_with('-')) {
-            return Err(err(name_line, format!("`{name}` must be `{}-<role>`", archangel.id())));
+        let prefix = name_prefix(choir, archangel);
+        if !name.strip_prefix(prefix).is_some_and(|rest| rest.len() > 1 && rest.starts_with('-')) {
+            return Err(err(name_line, format!("`{name}` must be `{prefix}-<role>`")));
         }
         if file != format!("{name}.{EXTENSION}") {
             return Err(err(0, format!("an Angel named `{name}` lives in `{name}.{EXTENSION}`")));
@@ -269,7 +307,7 @@ impl AngelSpec {
         if description.len() > MAX_DESCRIPTION {
             return Err(err(0, format!("description longer than {MAX_DESCRIPTION} bytes")));
         }
-        Ok(Self { name, archangel, exec, description })
+        Ok(Self { name, choir, archangel, exec, description })
     }
 
     /// `argv[0]` and the program's name: `gabriel-net-angel`.
@@ -279,7 +317,13 @@ impl AngelSpec {
 
     /// The manifest text that parses back to this spec.
     pub fn render(&self) -> String {
-        let mut s = format!("name = {}\narchangel = {}\nexec = {}\n", self.name, self.archangel.id(), self.exec);
+        let mut s = format!(
+            "name = {}\nchoir = {}\narchangel = {}\nexec = {}\n",
+            self.name,
+            self.choir.id(),
+            self.archangel.id(),
+            self.exec
+        );
         if !self.description.is_empty() {
             s.push_str(&format!("description = {}\n", self.description));
         }
@@ -388,11 +432,17 @@ pub fn load_dir(dir: &Path) -> (Vec<AngelSpec>, Vec<ManifestError>) {
 mod tests {
     use super::*;
 
-    const NET: &str = "# the network\nname = gabriel-net\narchangel = gabriel\nexec = /bin/gabriel-net-angel\n\
+    const NET: &str = "# the network\nname = gabriel-net\nchoir = angels\narchangel = gabriel\nexec = /bin/gabriel-net-angel\n\
                        description = TCP/IP\n";
 
     fn spec(name: &str, a: Archangel) -> AngelSpec {
-        AngelSpec { name: name.into(), archangel: a, exec: format!("/bin/{name}-angel"), description: String::new() }
+        AngelSpec {
+            name: name.into(),
+            choir: Choir::Angels,
+            archangel: a,
+            exec: format!("/bin/{name}-angel"),
+            description: String::new(),
+        }
     }
 
     #[test]
@@ -404,7 +454,7 @@ mod tests {
             assert!(!a.domain().is_empty());
         }
         assert_eq!(Archangel::from_id("lucifer"), None);
-        assert_eq!(Worker::ALL.map(Worker::name), ["Scout", "Scribe", "Sentinel", "Watcher"]);
+        assert_eq!(WorkerKind::ALL.map(WorkerKind::name), ["Scout", "Scribe", "Sentinel", "Watcher"]);
     }
 
     #[test]
@@ -412,6 +462,7 @@ mod tests {
         let s = AngelSpec::parse("gabriel-net.angel", NET).expect("valid");
         assert_eq!(s.name, "gabriel-net");
         assert_eq!(s.archangel, Archangel::Gabriel);
+        assert_eq!(s.choir, Choir::Angels);
         assert_eq!(s.binary(), "gabriel-net-angel");
         assert_eq!(s.description, "TCP/IP");
         assert_eq!(AngelSpec::parse("gabriel-net.angel", &s.render()), Ok(s));
@@ -420,55 +471,91 @@ mod tests {
     #[test]
     fn bad_manifests_are_refused() {
         let cases: &[(&str, &str, &str)] = &[
-            ("gabriel-net.angel", "name = gabriel-net\narchangel = gabriel\n", "no `exec`"),
+            ("gabriel-net.angel", "name = gabriel-net\nchoir = angels\narchangel = gabriel\n", "no `exec`"),
             ("x.angel", "name = x\nname = y\n", "given twice"),
             ("gabriel-net.angel", "name = gabriel-net\nuser = root\n", "unknown key"),
             ("gabriel-net.angel", "name gabriel-net\n", "key = value"),
             ("gabriel-net.angel", "name =\n", "is empty"),
             (
                 "gabriel-net.angel",
-                "name = gabriel-net\narchangel = lucifer\nexec = /bin/gabriel-net-angel\n",
+                "name = gabriel-net\nchoir = angels\narchangel = lucifer\nexec = /bin/gabriel-net-angel\n",
                 "unknown archangel",
             ),
             (
                 "uriel-net.angel",
-                "name = uriel-net\narchangel = gabriel\nexec = /bin/uriel-net-angel\n",
+                "name = uriel-net\nchoir = angels\narchangel = gabriel\nexec = /bin/uriel-net-angel\n",
                 "must be `gabriel-<role>`",
             ),
             (
                 "gabriel.angel",
-                "name = gabriel\narchangel = gabriel\nexec = /bin/gabriel-angel\n",
+                "name = gabriel\nchoir = angels\narchangel = gabriel\nexec = /bin/gabriel-angel\n",
                 "must be `gabriel-<role>`",
             ),
             (
                 "gabriel-Net.angel",
-                "name = gabriel-Net\narchangel = gabriel\nexec = /bin/gabriel-Net-angel\n",
+                "name = gabriel-Net\nchoir = angels\narchangel = gabriel\nexec = /bin/gabriel-Net-angel\n",
                 "bad name",
             ),
             (
                 "gabriel--net.angel",
-                "name = gabriel--net\narchangel = gabriel\nexec = /bin/gabriel--net-angel\n",
+                "name = gabriel--net\nchoir = angels\narchangel = gabriel\nexec = /bin/gabriel--net-angel\n",
                 "bad name",
             ),
             ("net.angel", NET, "lives in `gabriel-net.angel`"),
             (
                 "gabriel-net.angel",
-                "name = gabriel-net\narchangel = gabriel\nexec = /bin/sovereign-net\n",
+                "name = gabriel-net\nchoir = angels\narchangel = gabriel\nexec = /bin/sovereign-net\n",
                 "`exec` must be",
             ),
             (
                 "gabriel-net.angel",
-                "name = gabriel-net\narchangel = gabriel\nexec = /sbin/gabriel-net-angel\n",
+                "name = gabriel-net\nchoir = angels\narchangel = gabriel\nexec = /sbin/gabriel-net-angel\n",
                 "`exec` must be",
             ),
         ];
-        for (file, text, want) in cases {
+        let choirs: &[(&str, &str, &str)] = &[
+            (
+                "gabriel-net.angel",
+                "name = gabriel-net\narchangel = gabriel\nexec = /bin/gabriel-net-angel\n",
+                "no `choir`",
+            ),
+            (
+                "gabriel-net.angel",
+                "name = gabriel-net\nchoir = nephilim\narchangel = gabriel\nexec = /bin/gabriel-net-angel\n",
+                "unknown choir",
+            ),
+            (
+                "gabriel-net.angel",
+                "name = gabriel-net\nchoir = dominions\narchangel = gabriel\nexec = /bin/gabriel-net-angel\n",
+                "only the Angels and the Powers",
+            ),
+            (
+                "power-shield.angel",
+                "name = power-shield\nchoir = powers\narchangel = gabriel\nexec = /bin/power-shield-angel\n",
+                "under Michael",
+            ),
+            (
+                "michael-shield.angel",
+                "name = michael-shield\nchoir = powers\narchangel = michael\nexec = /bin/michael-shield-angel\n",
+                "must be `power-<role>`",
+            ),
+        ];
+        for (file, text, want) in cases.iter().chain(choirs) {
             let e = AngelSpec::parse(file, text).expect_err(text);
             assert!(e.to_string().contains(want), "{text:?}: {e} (wanted {want})");
         }
         let long = format!("{NET}description = {}\n", "x".repeat(MAX_DESCRIPTION + 1));
         assert!(AngelSpec::parse("gabriel-net.angel", &long).is_err());
         assert!(AngelSpec::parse("gabriel-net.angel", &"#".repeat(MAX_MANIFEST + 1)).is_err());
+    }
+
+    #[test]
+    fn a_power_stands_under_michael() {
+        let text = "name = power-shield\nchoir = powers\narchangel = michael\nexec = /bin/power-shield-angel\n";
+        let s = AngelSpec::parse("power-shield.angel", text).expect("valid");
+        assert_eq!((s.choir, s.archangel, s.binary()), (Choir::Powers, Archangel::Michael, "power-shield-angel"));
+        assert_eq!(s.render(), text);
+        assert_eq!(name_prefix(Choir::Angels, Archangel::Uriel), "uriel");
     }
 
     #[test]

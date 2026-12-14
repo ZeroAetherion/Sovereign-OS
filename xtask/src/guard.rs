@@ -15,7 +15,7 @@
 //!    permissive, MIT/Apache-2.0-compatible licence and compiles no C.
 //! 6. Secrets (`secrets`): nothing git would commit is a secrets file or
 //!    holds a real-looking API key.
-//! 7. Angels & Archangels (`angels`): the `*.angel` manifests are valid and
+//! 7. The Nine-Choir Kingdom (`choir`): the `*.angel` manifests are valid and
 //!    match the binaries, and the retired Unix naming does not come back.
 
 use std::fs;
@@ -192,13 +192,13 @@ pub fn check() -> Result {
     check_crates()?;
     let packages = crate::deps::check()?;
     crate::secrets::check_repo()?;
-    let (manifests, scanned) = crate::angels::check()?;
+    let (manifests, scanned) = crate::choir::check()?;
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
     println!(
         "xtask: check  kernel/popcorn pinned at {POPCORN_TAG} and pristine; unsafe/licence guardrails ok; \
          {packages} user-space packages: permissive licences, no C; no secrets in the repository; \
-         {manifests} Angel manifests valid, Angels & Archangels naming kept in {scanned} files; \
+         {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
          Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",
         crate::browser::TAG
     );

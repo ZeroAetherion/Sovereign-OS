@@ -222,7 +222,7 @@ fn run_in(root: &Path) -> Result<String, String> {
     //    only while the file still has that hash; /find needs no model.
     let pantry = w("pantry.txt");
     fs::write(&pantry, "orange marmalade\nbread\n").map_err(|e| e.to_string())?;
-    let real = sovereign_fs_ux::intents::citation(&pantry, &sovereign_blake3::hash(b"orange marmalade\nbread\n"));
+    let real = sovereign_fs_ux::intents::citation(&pantry, &cherub_blake3::hash(b"orange marmalade\nbread\n"));
     let forged = format!("[[file:{}@{}]]", w("notes/todo.txt"), "0".repeat(16));
     push(&mock, turn("", &[("toolu_7", "search_files", json!({"query": "marmalade"}).to_string())], "tool_use"));
     push(&mock, turn(&format!("It is in {real}, not {forged}."), &[], "end_turn"));

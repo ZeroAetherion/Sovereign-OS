@@ -17,7 +17,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
-use sovereign_blake3::Hash;
+use cherub_blake3::Hash;
 
 use crate::policy::{Decision, Policy};
 
@@ -254,7 +254,7 @@ impl Index {
         *budget = budget.saturating_sub(bytes.len() as u64);
         st.hashed += 1;
         st.bytes += bytes.len() as u64;
-        e.hash = Some(sovereign_blake3::hash(&bytes));
+        e.hash = Some(cherub_blake3::hash(&bytes));
         if bytes.len() as u64 <= self.policy.max_text_bytes
             && let Some(text) = is_text(&bytes)
         {
@@ -338,7 +338,7 @@ impl Index {
             h.stale = true;
             return;
         };
-        if e.hash != Some(sovereign_blake3::hash(&bytes)) {
+        if e.hash != Some(cherub_blake3::hash(&bytes)) {
             h.stale = true;
             return;
         }
@@ -365,7 +365,7 @@ pub fn verify(policy: &Policy, path: &str, want: &str) -> io::Result<bool> {
     if !meta.is_file() || meta.len() > policy.max_hash_bytes {
         return Ok(false);
     }
-    let h = sovereign_blake3::hash_reader(std::fs::File::open(path)?)?;
+    let h = cherub_blake3::hash_reader(std::fs::File::open(path)?)?;
     Ok(h.to_hex().starts_with(&want.to_ascii_lowercase()))
 }
 
@@ -417,7 +417,7 @@ mod tests {
         let h = &hits[0];
         assert_eq!(h.path, format!("{r}/docs/readme.txt"));
         assert_eq!((h.line, h.snippet.as_str(), h.stale), (2, "The kernel is Popcorn.", false));
-        assert_eq!(h.hash, Some(sovereign_blake3::hash(b"Sovereign OS\nThe kernel is Popcorn.\npopcorn again\n")));
+        assert_eq!(h.hash, Some(cherub_blake3::hash(b"Sovereign OS\nThe kernel is Popcorn.\npopcorn again\n")));
 
         // Name matches rank first; the last word is a prefix.
         let hits = ix.search("kern", 10);
@@ -452,13 +452,13 @@ mod tests {
         let (root, policy) = tree();
         let r = root.to_str().expect("utf8");
         let path = format!("{r}/docs/readme.txt");
-        let full = sovereign_blake3::hash(&fs::read(&path).expect("read")).to_hex();
+        let full = cherub_blake3::hash(&fs::read(&path).expect("read")).to_hex();
         assert!(verify(&policy, &path, &full).expect("verify"));
         assert!(verify(&policy, &path, &full[..16].to_uppercase()).expect("prefix"));
         assert!(!verify(&policy, &path, &full[..15]).expect("too short"));
         assert!(!verify(&policy, &path, &"0".repeat(64)).expect("wrong"));
         let keys = format!("{r}/etc/sovereign-ai/keys");
-        let kh = sovereign_blake3::hash(&fs::read(&keys).expect("read")).to_hex();
+        let kh = cherub_blake3::hash(&fs::read(&keys).expect("read")).to_hex();
         assert!(!verify(&policy, &keys, &kh).expect("excluded"), "keys never verify");
         fs::write(&path, "edited").expect("w");
         assert!(!verify(&policy, &path, &full).expect("changed"));

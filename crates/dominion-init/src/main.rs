@@ -1,4 +1,7 @@
-//! `sovereign-init`: PID 1 of Sovereign OS on the Popcorn kernel.
+//! `dominion-init`: PID 1 of Sovereign OS on the Popcorn kernel, installed
+//! as `/sbin/init` (the path the kernel starts). It is the Dominions (rank 4
+//! of the Nine-Choir Kingdom, `sovereign_choir::Choir::Dominions`): it
+//! orchestrates the session and, under the four Archangels, the Angels.
 //!
 //! 1. Banner and root-volume checks (the kernel already mounted PopcornFS).
 //! 2. Read the Angel manifests (`/etc/angels/*.angel`), start the Angels
@@ -23,17 +26,17 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sovereign_angels::{Archangel, ArchangelSpec, MANIFEST_DIR, STATUS_PATH, status};
-use sovereign_init::{
+use dominion_init::{
     Angel, CHILD_ENV, Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session, Supervisor, Why, first_session,
 };
+use sovereign_choir::{Archangel, ArchangelSpec, Choir, MANIFEST_DIR, STATUS_PATH, status};
 use sovereign_sdk::power::{self, PowerAction};
 use sovereign_sdk::{drm, process, sysinfo};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 macro_rules! log {
-    ($($arg:tt)*) => { println!("sovereign-init: {}", format_args!($($arg)*)) };
+    ($($arg:tt)*) => { println!("dominion-init: {}", format_args!($($arg)*)) };
 }
 
 fn main() -> ExitCode {
@@ -117,7 +120,7 @@ fn check_root() {
             Err(e) => log!("warning: {} missing: {e}", p.path),
         }
     }
-    let probe = "/tmp/.sovereign-init-probe";
+    let probe = "/tmp/.dominion-init-probe";
     let writable = fs::write(probe, b"ok").and_then(|()| fs::remove_file(probe));
     let mem = sysinfo::read_meminfo()
         .map(|m| format!("{} MiB RAM", m.total_kib / 1024))
@@ -160,10 +163,19 @@ fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
 /// manifests and missing programs are logged (a missing program is
 /// recorded as absent, never started).
 fn load_angels() -> Vec<Angel> {
-    let (specs, refused) = sovereign_angels::load_dir(Path::new(MANIFEST_DIR));
+    let (specs, refused) = sovereign_choir::load_dir(Path::new(MANIFEST_DIR));
     for e in &refused {
         log!("Michael: manifest refused: {e}");
     }
+    let d = Choir::Dominions;
+    log!(
+        "{d} (rank {} of {}, {}): orchestrating the session and {} supervised programs under {} archangels",
+        d.rank(),
+        Choir::ALL.len(),
+        d.sphere(),
+        specs.len(),
+        Archangel::ALL.len()
+    );
     log!("archangels: {}", ArchangelSpec::summary(&ArchangelSpec::hierarchy(&specs)));
     let now = Instant::now();
     let angels: Vec<Angel> = specs

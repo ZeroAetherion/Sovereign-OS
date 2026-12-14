@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-use sovereign_angels::{Archangel, Worker};
+use sovereign_choir::{Archangel, WorkerKind};
 use sovereign_fs_ux::index::{self, Index};
 use sovereign_fs_ux::intents::{self, MAX_HITS, MAX_QUERY, WireHit};
 use sovereign_fs_ux::policy::Policy;
@@ -68,11 +68,11 @@ impl Tier {
 impl Tier {
     /// The worker that carries it out: a Scout inspects (1), a Scribe
     /// writes (2), a Sentinel guards a hard-to-undo change (3).
-    pub fn worker(self) -> Worker {
+    pub fn worker(self) -> WorkerKind {
         match self {
-            Self::Inspect => Worker::Scout,
-            Self::Confirm => Worker::Scribe,
-            Self::Guarded => Worker::Sentinel,
+            Self::Inspect => WorkerKind::Scout,
+            Self::Confirm => WorkerKind::Scribe,
+            Self::Guarded => WorkerKind::Sentinel,
         }
     }
 

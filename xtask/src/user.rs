@@ -44,7 +44,7 @@ pub struct Binaries {
     pub angelctl: PathBuf,
 }
 
-/// Build `sovereign-init`, `sovereign-sh`, `sovereign-compositor`,
+/// Build `dominion-init`, `sovereign-sh`, `sovereign-compositor`,
 /// `sovereign-shell`, `wiretest`, `sovereign-terminal`,
 /// `sovereign-monitor`, `gabriel-net-angel`, `nettest`, `sovereign-ai`,
 /// `uriel-index-angel`, `sovereign-files`, `fstest`, `angelctl` and `drmtest`
@@ -57,7 +57,7 @@ pub fn build() -> Result<Binaries> {
         "--target",
         TARGET,
         "--package",
-        "sovereign-init",
+        "dominion-init",
         "--package",
         "sovereign-sh",
         "--package",
@@ -77,12 +77,12 @@ pub fn build() -> Result<Binaries> {
         "--package",
         "sovereign-fs-ux",
         "--package",
-        "sovereign-angels",
+        "sovereign-choir",
         "--bins",
     ]))?;
     let dir = root().join("target").join(TARGET).join("release");
     let bins = Binaries {
-        init: dir.join("sovereign-init"),
+        init: dir.join("dominion-init"),
         sh: dir.join("sovereign-sh"),
         drmtest: dir.join("drmtest"),
         compositor: dir.join("sovereign-compositor"),

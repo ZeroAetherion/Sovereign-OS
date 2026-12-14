@@ -18,8 +18,13 @@
 //! (`/dev/popcorn-net` `NIC_INFO`). The assistant itself keeps no device
 //! capability, so the compositor probes and hands it the profile
 //! ([`Profile::to_text`] / [`Profile::parse`]).
+//!
+//! Each deck is a realm of the Principalities (rank 7 of the Nine-Choir
+//! Kingdom, [`DeckId::realm`]): Gaming, DevOps, Studio, SystemHealth.
 
 use std::fmt::Write as _;
+
+use sovereign_choir::Realm;
 
 /// A deck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +60,16 @@ impl DeckId {
             Self::DevOps => "Web Server / DevOps",
             Self::Studio => "Multimedia Studio",
             Self::Health => "System Health",
+        }
+    }
+
+    /// The realm of the Principalities it belongs to.
+    pub const fn realm(self) -> Realm {
+        match self {
+            Self::Gaming => Realm::Gaming,
+            Self::DevOps => Realm::DevOps,
+            Self::Studio => Realm::Studio,
+            Self::Health => Realm::SystemHealth,
         }
     }
 
@@ -375,7 +390,7 @@ fn act(title: impl Into<String>, detail: impl Into<String>, prompt: impl Into<St
     Action { title: title.into(), detail: detail.into(), prompt: prompt.into() }
 }
 
-const SERVICES: &str = "sovereign-init, sovereign-compositor, sovereign-shell, gabriel-net-angel, uriel-index-angel, sovereign-files and sovereign-ai";
+const SERVICES: &str = "dominion-init, sovereign-compositor, sovereign-shell, gabriel-net-angel, uriel-index-angel, sovereign-files and sovereign-ai";
 
 fn display_facts(p: &Profile) -> String {
     match &p.display {
@@ -586,6 +601,12 @@ pub fn actions(id: DeckId, p: &Profile) -> Vec<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_deck_is_one_realm() {
+        let realms: Vec<Realm> = DeckId::ALL.into_iter().map(DeckId::realm).collect();
+        assert_eq!(realms, Realm::ALL, "the decks are the Principalities, in order");
+    }
 
     fn bare_metal() -> Profile {
         Profile {

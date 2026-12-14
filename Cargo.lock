@@ -123,6 +123,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cherub-blake3"
+version = "0.1.0"
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -295,6 +299,14 @@ dependencies = [
  "crypto-common",
  "ctutils",
  "zeroize",
+]
+
+[[package]]
+name = "dominion-init"
+version = "0.1.0"
+dependencies = [
+ "sovereign-choir",
+ "sovereign-sdk",
 ]
 
 [[package]]
@@ -982,26 +994,22 @@ dependencies = [
 name = "sovereign-ai"
 version = "0.1.0"
 dependencies = [
+ "cherub-blake3",
  "serde",
  "serde_json",
  "sha2",
- "sovereign-angels",
- "sovereign-blake3",
+ "sovereign-choir",
  "sovereign-fs-ux",
  "sovereign-net",
  "sovereign-sdk",
 ]
 
 [[package]]
-name = "sovereign-angels"
+name = "sovereign-choir"
 version = "0.1.0"
 dependencies = [
  "sovereign-sdk",
 ]
-
-[[package]]
-name = "sovereign-blake3"
-version = "0.1.0"
 
 [[package]]
 name = "sovereign-client"
@@ -1033,8 +1041,8 @@ dependencies = [
 name = "sovereign-fs-ux"
 version = "0.1.0"
 dependencies = [
- "sovereign-angels",
- "sovereign-blake3",
+ "cherub-blake3",
+ "sovereign-choir",
  "sovereign-client",
  "sovereign-gfx",
  "sovereign-sdk",
@@ -1044,14 +1052,6 @@ dependencies = [
 [[package]]
 name = "sovereign-gfx"
 version = "0.1.0"
-
-[[package]]
-name = "sovereign-init"
-version = "0.1.0"
-dependencies = [
- "sovereign-angels",
- "sovereign-sdk",
-]
 
 [[package]]
 name = "sovereign-monitor"
@@ -1339,7 +1339,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sovereign-ai",
- "sovereign-angels",
+ "sovereign-choir",
  "sovereign-compositor",
  "sovereign-drmtest",
  "sovereign-fs-ux",

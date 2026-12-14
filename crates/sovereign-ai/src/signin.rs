@@ -6,7 +6,7 @@
 //! for this boot, sent only to the provider that issued them. Times are
 //! seconds on the caller's monotonic clock, so tests drive them.
 
-use sovereign_angels::Worker;
+use sovereign_choir::WorkerKind;
 
 use crate::config::Config;
 use crate::engine::Engine;
@@ -241,7 +241,7 @@ impl SignIn {
                 config.github = Some(t.access);
                 engine.audit(
                     "login",
-                    &format!("{}: signed in to github (a token, in RAM for this boot)", Worker::Watcher),
+                    &format!("{}: signed in to github (a token, in RAM for this boot)", WorkerKind::Watcher),
                 );
                 vec![Event::Status("Signed in to GitHub".into()), accounts(config)]
             }
@@ -280,7 +280,7 @@ impl SignIn {
             .map_err(|e| engine.redact(&format!("Google token refresh: {e}")))?;
         self.store_google(engine, config, client, t, now);
         engine.set_provider(config.get(ProviderId::Gemini).build());
-        engine.audit("login", &format!("{}: Google token refreshed", Worker::Watcher));
+        engine.audit("login", &format!("{}: Google token refreshed", WorkerKind::Watcher));
         Ok(())
     }
 }

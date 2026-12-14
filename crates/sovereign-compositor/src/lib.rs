@@ -1,6 +1,6 @@
 //! # sovereign-compositor
 //!
-//! The Sovereign OS desktop, run by `sovereign-init` as the desktop
+//! The Sovereign OS desktop, run by `dominion-init` as the desktop
 //! session. It owns the display and the input devices:
 //!
 //! * [`backend`]: the [`DisplayBackend`](backend::DisplayBackend) trait

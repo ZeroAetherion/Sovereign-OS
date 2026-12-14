@@ -1,0 +1,20 @@
+[package]
+name = "dominion-init"
+description = "Sovereign OS PID 1 (/sbin/init), the Dominions (rank 4 of the Nine-Choir Kingdom): verifies the root volume, runs one session on the console, supervises the Angels its *.angel manifests declare, owns clean shutdown and restart."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dominion-init"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+sovereign-choir.workspace = true
+
+[lints]
+workspace = true

@@ -1,9 +1,10 @@
-//! `/bin/angelctl`: the Angels & Archangels on a running system.
+//! `/bin/angelctl`: the Nine-Choir Sovereign Kingdom on a running system.
 //!
 //! ```text
+//! angelctl choir           the Kingdom: 3 Spheres, 9 Choirs, Ring 0 (Popcorn) and Ring 3 (Sovereign OS)
 //! angelctl list            the four Archangels, their domains and the Angels the manifests declare
 //! angelctl status          what init supervises: state, pid, starts, time up, last exit
-//! angelctl inspect NAME    one Angel (gabriel-net or gabriel-net-angel) or Archangel (gabriel)
+//! angelctl inspect NAME    one Angel (gabriel-net or gabriel-net-angel), Archangel (gabriel) or Choir (powers)
 //! ```
 //!
 //! It reads the manifests (`/etc/angels/*.angel`) and init's record
@@ -17,16 +18,19 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use sovereign_angels::status::{self, Record};
-use sovereign_angels::{AngelSpec, Archangel, ArchangelSpec, MANIFEST_DIR, STATUS_PATH, Worker};
+use sovereign_choir::status::{self, Record};
+use sovereign_choir::{
+    AngelSpec, Archangel, ArchangelSpec, Choir, MANIFEST_DIR, PRINCIPALITIES, STATUS_PATH, Sphere, WorkerKind,
+};
 use sovereign_sdk::sysinfo;
 
-const USAGE: &str = "usage: angelctl list | status | inspect NAME";
+const USAGE: &str = "usage: angelctl choir | list | status | inspect NAME";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
+        ["choir"] => choir(),
         ["list"] => list(),
         ["status"] => show_status(),
         ["inspect", name] => inspect(name),
@@ -50,7 +54,7 @@ fn main() -> ExitCode {
 
 /// The manifests, with a warning line per refused one.
 fn manifests() -> Vec<AngelSpec> {
-    let (good, bad) = sovereign_angels::load_dir(Path::new(MANIFEST_DIR));
+    let (good, bad) = sovereign_choir::load_dir(Path::new(MANIFEST_DIR));
     for e in bad {
         eprintln!("angelctl: manifest refused: {e}");
     }
@@ -84,6 +88,60 @@ fn up(r: &Record, now: Option<u64>) -> String {
     }
 }
 
+/// `3 Ophanim (Thrones)`.
+fn choir_title(c: Choir) -> String {
+    let also = c.also_called().map_or_else(String::new, |a| format!(" ({a})"));
+    format!("{} {}{also}", c.rank(), c.name())
+}
+
+/// The members a Choir has beyond its fixed text: the realms, the Angels
+/// and Powers the manifests declare, the workers, what is planned.
+fn choir_details(c: Choir, specs: &[AngelSpec]) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if c == Choir::Principalities {
+        let realms: Vec<String> = PRINCIPALITIES
+            .iter()
+            .map(|p| match p.program {
+                Some(prog) => format!("{} ({prog}, planned)", p.name),
+                None => p.name.to_string(),
+            })
+            .collect();
+        out.push(("realms", realms.join(", ")));
+    }
+    if c.supervised() {
+        let mine: Vec<String> =
+            specs.iter().filter(|s| s.choir == c).map(|s| format!("{} ({})", s.name, s.archangel)).collect();
+        out.push(("angels", if mine.is_empty() { "none declared".into() } else { mine.join(", ") }));
+    }
+    if c == Choir::Angels {
+        out.push(("workers", WorkerKind::ALL.map(WorkerKind::name).join(", ")));
+    }
+    let planned: Vec<&str> =
+        c.planned().iter().copied().filter(|p| PRINCIPALITIES.iter().all(|r| r.program != Some(*p))).collect();
+    if !planned.is_empty() {
+        out.push(("planned", planned.join(", ")));
+    }
+    out
+}
+
+fn choir() -> Result<(), String> {
+    let specs = manifests();
+    println!("The Sovereign Kingdom: ring 0 = Popcorn, ring 3 = Sovereign OS");
+    for sphere in Sphere::ALL {
+        println!("{sphere}");
+        for c in sphere.choirs() {
+            println!("  {:<20} {}", choir_title(c), c.role());
+            println!("  {:<20}   ring 0   {}", "", c.ring0());
+            println!("  {:<20}   ring 3   {}", "", c.ring3());
+            for (what, text) in choir_details(c, &specs) {
+                println!("  {:<20}   {what:<8} {text}", "");
+            }
+        }
+    }
+    println!("{} choirs in {} spheres", Choir::ALL.len(), Sphere::ALL.len());
+    Ok(())
+}
+
 fn list() -> Result<(), String> {
     let specs = manifests();
     println!("{} archangels, {} angels ({MANIFEST_DIR})", Archangel::ALL.len(), specs.len());
@@ -93,10 +151,11 @@ fn list() -> Result<(), String> {
             println!("{:<9}   (no angels)", "");
         }
         for a in &h.angels {
-            println!("{:<9}   {:<14} {:<24} {}", "", a.name, a.exec, a.description);
+            let choir = if a.choir == Choir::Angels { String::new() } else { format!("[{}] ", a.choir) };
+            println!("{:<9}   {:<14} {:<24} {choir}{}", "", a.name, a.exec, a.description);
         }
     }
-    let workers: Vec<String> = Worker::ALL.iter().map(|w| format!("{w} {}", w.role())).collect();
+    let workers: Vec<String> = WorkerKind::ALL.iter().map(|w| format!("{w} {}", w.role())).collect();
     println!("workers: {}", workers.join("; "));
     Ok(())
 }
@@ -143,6 +202,16 @@ fn inspect(name: &str) -> Result<(), String> {
     let records = records();
     let now = uptime_ms();
     let record = |n: &str| records.as_ref().ok().and_then(|rs| rs.iter().find(|r| r.name == n));
+    if let Some(c) = Choir::from_id(name) {
+        println!("choir        {} ({})", choir_title(c), c.sphere());
+        println!("role         {}", c.role());
+        println!("ring 0       {}", c.ring0());
+        println!("ring 3       {}", c.ring3());
+        for (what, text) in choir_details(c, &specs) {
+            println!("{what:<12} {text}");
+        }
+        return Ok(());
+    }
     if let Some(a) = Archangel::from_id(name) {
         println!("archangel    {}", a.name());
         println!("domain       {}", a.domain());
@@ -165,8 +234,9 @@ fn inspect(name: &str) -> Result<(), String> {
     let spec = specs
         .iter()
         .find(|s| s.name == name || s.binary() == name)
-        .ok_or_else(|| format!("no angel or archangel named {name:?} (try `angelctl list`)"))?;
+        .ok_or_else(|| format!("no angel, archangel or choir named {name:?} (try `angelctl choir`)"))?;
     println!("angel        {}", spec.name);
+    println!("choir        {} (rank {}, {})", spec.choir, spec.choir.rank(), spec.choir.sphere());
     println!("archangel    {} ({})", spec.archangel.name(), spec.archangel.domain());
     println!("exec         {}", spec.exec);
     if !spec.description.is_empty() {

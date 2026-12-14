@@ -4,7 +4,7 @@
 //! namespace 1).
 //!
 //! Layout:
-//! * `/sbin/init`          sovereign-init
+//! * `/sbin/init`          dominion-init
 //! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
 //!   (PopcornFS deduplicates the extents)
 //! * `/bin/sovereign-compositor`  the desktop session
@@ -17,7 +17,7 @@
 //! * `/bin/nettest`        drives the net angel on the running system (smoke test)
 //! * `/bin/uriel-index-angel`  Uriel's file index Angel
 //!   (`/etc/angels/uriel-index.angel`)
-//! * `/bin/angelctl`       the Angels & Archangels: `list`, `status`, `inspect`
+//! * `/bin/angelctl`       the Nine-Choir Kingdom: `choir`, `list`, `status`, `inspect`
 //! * `/bin/sovereign-ai`    the assistant behind the Quick Box (the desktop
 //!   session runs it)
 //! * `/bin/sovereign-files`, `/bin/fstest`  the file manager and its test tool

@@ -10,14 +10,18 @@
 //! [`history`]. API keys are [`secret::Secret`]s: redacted from every text
 //! that leaves the engine.
 //!
-//! In the Angels & Archangels convention (`sovereign_angels`) it is a
-//! desktop-session program, not an Angel: the compositor supervises it.
-//! Its Tier-2/Tier-3 approval gates are Michael's ([`tools::GATE`]); its
-//! network traffic (through `gabriel-net-angel`) and its `/dev/popcorn-bus`
-//! intents (`app.fs.search`, answered by Uriel's `uriel-index-angel`) are
-//! Gabriel's domain; each piece of work is labelled with a worker: a Scout inspects (Tier 1), a Scribe writes (Tier 2), a Sentinel
-//! guards a snapshotted change (Tier 3), a Watcher polls a sign-in or
-//! refreshes a token.
+//! In the Nine-Choir Kingdom (`sovereign_choir`) it is a desktop-session
+//! program, not an Angel: the compositor supervises it. Its Tier-2/Tier-3
+//! approval gates are Michael's ([`tools::GATE`]); its hash-chained audit
+//! trail is the Ophanim's record ([`audit::CHOIR`], rank 3); its network
+//! traffic (through `gabriel-net-angel`) and its `/dev/popcorn-bus` intents
+//! (`app.fs.search`, answered by Uriel's `uriel-index-angel`) are Gabriel's
+//! domain; each deck is a realm of the Principalities ([`decks::DeckId::realm`]);
+//! each piece of work is labelled with a worker: a Scout inspects (Tier 1),
+//! a Scribe writes (Tier 2), a Sentinel guards a snapshotted change
+//! (Tier 3), a Watcher polls a sign-in or refreshes a token. The Powers
+//! (rank 6, the planned `power-shield-angel` under Michael) are the
+//! security, antivirus and sandbox tier still to come.
 #![forbid(unsafe_code)]
 
 pub mod audit;

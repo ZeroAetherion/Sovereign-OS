@@ -2,8 +2,8 @@
 resolver = "3"
 members = [
     "crates/sovereign-sdk",
-    "crates/sovereign-blake3",
-    "crates/sovereign-init",
+    "crates/cherub-blake3",
+    "crates/dominion-init",
     "crates/sovereign-sh",
     "crates/sovereign-drmtest",
     "crates/sovereign-gfx",
@@ -15,7 +15,7 @@ members = [
     "crates/sovereign-monitor",
     "crates/sovereign-net",
     "crates/gabriel-net-angel",
-    "crates/sovereign-angels",
+    "crates/sovereign-choir",
     "crates/sovereign-ai",
     "crates/sovereign-fs-ux",
     "xtask",
@@ -34,8 +34,8 @@ publish = false
 
 [workspace.dependencies]
 sovereign-sdk = { path = "crates/sovereign-sdk" }
-sovereign-blake3 = { path = "crates/sovereign-blake3" }
-sovereign-angels = { path = "crates/sovereign-angels" }
+cherub-blake3 = { path = "crates/cherub-blake3" }
+sovereign-choir = { path = "crates/sovereign-choir" }
 sovereign-fs-ux = { path = "crates/sovereign-fs-ux" }
 sovereign-drmtest = { path = "crates/sovereign-drmtest" }
 sovereign-gfx = { path = "crates/sovereign-gfx" }

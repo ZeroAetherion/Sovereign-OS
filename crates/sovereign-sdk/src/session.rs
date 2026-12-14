@@ -1,4 +1,4 @@
-//! Session hand-off: how the program `sovereign-init` runs on the console
+//! Session hand-off: how the program `dominion-init` runs on the console
 //! (the desktop compositor or the console shell) asks it for what comes
 //! next, through its exit code.
 //!

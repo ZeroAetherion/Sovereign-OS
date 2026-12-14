@@ -483,10 +483,11 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         RAM_ROOT,
         RAM_ROOT_READ_ONLY,
         "/sbin/init started as pid",
-        "sovereign-init: Sovereign OS",
-        "sovereign-init: archangels: Michael (no angels), Gabriel (gabriel-net), Raphael (no angels), Uriel (uriel-index)",
-        "sovereign-init: Gabriel: started angel gabriel-net (pid ",
-        "sovereign-init: Uriel: started angel uriel-index (pid ",
+        "dominion-init: Sovereign OS",
+        "dominion-init: Dominions (rank 4 of 9, Second Sphere): orchestrating the session and 2 supervised programs under 4 archangels",
+        "dominion-init: archangels: Michael (no angels), Gabriel (gabriel-net), Raphael (no angels), Uriel (uriel-index)",
+        "dominion-init: Gabriel: started angel gabriel-net (pid ",
+        "dominion-init: Uriel: started angel uriel-index (pid ",
         "uriel-index-angel: Scribe pass 1: indexed ",
         "gabriel-net-angel: using NIC ",
         "gabriel-net-angel: DHCP lease 10.0.2.15/24",
@@ -525,14 +526,14 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
 }
 
 fn smoke_steps(s: &mut Smoke) -> Result {
-    // Boot -> Popcorn -> RAM root -> sovereign-init (pid 1) -> the desktop.
+    // Boot -> Popcorn -> RAM root -> dominion-init (pid 1) -> the desktop.
     s.wait_for(
         0,
         &[
             text(BANNER),
             text(RAM_ROOT),
-            text("sovereign-init: Sovereign OS"),
-            text("sovereign-init: first session: desktop session"),
+            text("dominion-init: Sovereign OS"),
+            text("dominion-init: first session: desktop session"),
             text(desktop::READY),
         ],
         Duration::from_secs(180),
@@ -597,7 +598,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
         "sovereign-ai --audit",
         &[
             text("sovereign-ai: audit /var/lib/sovereign-ai/audit.jsonl: "),
-            text(" entries, hash chain verified"),
+            text(" entries, hash chain verified (Ophanim's record)"),
             text(&format!(
                 "provider: local model server http://{}:{}/v1, model {}",
                 ai_mock::ADDR,
@@ -773,10 +774,34 @@ fn policy_counts(out: &str) -> Option<(usize, usize)> {
 /// Nothing of the desktop may outlive it: not the shell, not a terminal or
 /// the monitor, not a program a terminal ran (only the console's
 /// `sovereign-sh` is left), in `ps` output (`PID PPID S COMMAND`).
-/// The Angels & Archangels on the guest: the hierarchy the manifests
-/// declare, what init supervises (both Angels running since boot, never
-/// restarted) and one Angel inspected through `/proc`.
+/// The Nine-Choir Kingdom on the guest: the map of all nine Choirs (with
+/// the Angels the manifests declare), the Archangels' hierarchy, what init
+/// supervises (both Angels running since boot, never restarted) and one
+/// Angel inspected through `/proc`.
 fn angel_steps(s: &mut Smoke) -> Result {
+    s.step(
+        "angelctl choir",
+        &[
+            line("First Sphere"),
+            line("Second Sphere"),
+            line("Third Sphere"),
+            text("1 Seraphim"),
+            text("2 Cherubim"),
+            text("3 Ophanim (Thrones)"),
+            text("4 Dominions"),
+            text("ring 3   dominion-init (/sbin/init, PID 1)"),
+            text("5 Virtues"),
+            text("6 Powers"),
+            text("planned  power-shield-angel"),
+            text("7 Principalities"),
+            text("realms   Gaming (sovereign-void, planned), DevOps, Studio (sovereign-studio, planned), SystemHealth"),
+            text("8 Archangels"),
+            text("9 Angels"),
+            text("angels   gabriel-net (Gabriel), uriel-index (Uriel)"),
+            text("workers  Scout, Scribe, Sentinel, Watcher"),
+            line("9 choirs in 3 spheres"),
+        ],
+    )?;
     s.step(
         "angelctl list",
         &[
@@ -796,7 +821,14 @@ fn angel_steps(s: &mut Smoke) -> Result {
         ],
     )?;
     let from = s.log.len();
-    s.step("angelctl inspect gabriel-net", &[line("exec         /bin/gabriel-net-angel"), text("process      ")])?;
+    s.step(
+        "angelctl inspect gabriel-net",
+        &[
+            line("exec         /bin/gabriel-net-angel"),
+            line("choir        Angels (rank 9, Third Sphere)"),
+            text("process      "),
+        ],
+    )?;
     let out = s.log.since(from);
     if !out.contains("state        running (pid ") || !out.contains(", 1 start, up ") {
         return Err(format!("gabriel-net is not running from its first start: {}", out.trim()));

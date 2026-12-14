@@ -13,7 +13,7 @@
 //! The dialogs return a path only; the caller opens it with its own
 //! rights. Each reply's data is at most 4096 bytes (the bus limit).
 
-use sovereign_blake3::Hash;
+use cherub_blake3::Hash;
 use sovereign_sdk::bus::{Field, Spec, Type, Value};
 
 use crate::index::Hit;
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn citations_and_find() {
-        let x = sovereign_blake3::hash(b"x");
+        let x = cherub_blake3::hash(b"x");
         let c = citation("/home/user/a b.txt", &x);
         let text = format!("See {c} and [[file:rel@00]] and [[file:/p@{}]].", "AB".repeat(8));
         let found = citations(&text);
@@ -256,7 +256,7 @@ mod tests {
     fn hits_round_trip_and_fit() {
         let h = |i: u32| Hit {
             path: format!("/home/user/file\t{i}.txt"),
-            hash: if i == 0 { None } else { Some(sovereign_blake3::hash(&i.to_le_bytes())) },
+            hash: if i == 0 { None } else { Some(cherub_blake3::hash(&i.to_le_bytes())) },
             size: 1,
             line: i,
             snippet: "a\nline".into(),

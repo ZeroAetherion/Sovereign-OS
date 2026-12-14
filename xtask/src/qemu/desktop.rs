@@ -1356,7 +1356,7 @@ pub fn second_session(s: &mut Smoke) -> Result {
         from,
         &[
             line_of("exiting: power off requested (exit code 200)"),
-            text("sovereign-init: shutdown requested: power off"),
+            text("dominion-init: shutdown requested: power off"),
             text("ACPI S5"),
         ],
         Duration::from_secs(45),

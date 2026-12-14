@@ -77,7 +77,11 @@ fn main() -> ExitCode {
             let path = std::env::args().nth(2).unwrap_or(default);
             match audit::verify(Path::new(&path)) {
                 Ok(entries) => {
-                    println!("{NAME}: audit {path}: {} entries, hash chain verified", entries.len());
+                    println!(
+                        "{NAME}: audit {path}: {} entries, hash chain verified ({}'s record)",
+                        entries.len(),
+                        audit::CHOIR
+                    );
                     for e in &entries {
                         println!("  #{} {}: {}", e.seq, e.kind, e.detail);
                     }

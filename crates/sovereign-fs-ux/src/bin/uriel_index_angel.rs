@@ -1,5 +1,5 @@
 //! `uriel-index-angel`: Uriel's file index Angel (`/etc/angels/uriel-index.angel`,
-//! kept running by `sovereign-init`).
+//! kept running by `dominion-init`).
 //!
 //! Scans the RAM root under [`Policy`] (never `/proc`, `/sys`, `/dev`,
 //! `/boot`, the assistant's keys or state, or secrets-named files), then
@@ -18,7 +18,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use sovereign_angels::Worker;
+use sovereign_choir::WorkerKind;
 use sovereign_fs_ux::index::{Index, ScanStats};
 use sovereign_fs_ux::intents::{self, MAX_HITS, SEARCH, STATUS};
 use sovereign_fs_ux::policy::Policy;
@@ -70,7 +70,7 @@ fn main() -> ExitCode {
 fn stats_line(pass: u64, s: &ScanStats, len: usize, took: Duration) -> String {
     format!(
         "{} pass {pass}: indexed {len} files ({} text, {} words): {} read ({} bytes), {} excluded, {} limited, {} errors in {} ms",
-        Worker::Scribe,
+        WorkerKind::Scribe,
         s.text,
         s.words,
         s.hashed,

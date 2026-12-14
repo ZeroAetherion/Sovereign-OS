@@ -7,10 +7,12 @@ release. Each entry lists what we observed (with the source location in the
 release we were pinned to), why Sovereign OS needs it, the proposed change, how
 to accept it, and what changed on the Sovereign side.
 
-Sovereign program names here follow the Angels & Archangels convention
-(2026-12-14, CLAUDE.md): `gabriel-net-angel` is the TCP/IP stack and
-`uriel-index-angel` the file index. Issues filed on GitHub before that date
-use the names those programs had then.
+Sovereign program names here follow the Nine-Choir Kingdom naming
+convention (2026-12-14, CLAUDE.md): `dominion-init` is PID 1 (still
+installed as `/sbin/init`), `gabriel-net-angel` the TCP/IP stack,
+`uriel-index-angel` the file index and `cherub-blake3` user space's BLAKE3.
+Issues filed on GitHub before that date use the names those programs had
+then.
 
 PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
@@ -93,7 +95,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
   never written"), and so boots without `/sbin/init`.
 
 **Why Sovereign OS needs it.** The Phase 1 exit gate is: read-only Limine
-UEFI USB -> Popcorn -> `sovereign-init` -> `sovereign-sh` on the 9800X3D.
+UEFI USB -> Popcorn -> `dominion-init` -> `sovereign-sh` on the 9800X3D.
 Guardrail 4 forbids writing any host NVMe drive in Phases 1-5, so the root
 volume has to come from the USB stick.
 
@@ -207,7 +209,7 @@ HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 
 **Interim (retired with the v3.3.0 pin).**
 - Documentation and `cargo xtask usb-image` told users to plug the keyboard into a rear-panel root port; they no longer do.
-- `sovereign-init` still prints a hint when the console keeps reading end-of-file, without the root-port advice.
+- `dominion-init` still prints a hint when the console keeps reading end-of-file, without the root-port advice.
 
 ---
 
@@ -358,12 +360,12 @@ half-typed console line. Text reaches the terminal again once the grab is
 released or its description closes (its process dying included).
 
 **Sovereign side (done).**
-- The workarounds are gone: `sovereign-init` no longer discards console
+- The workarounds are gone: `dominion-init` no longer discards console
   input before a console session that follows the desktop, and `drmtest`
   (which grabs the keyboard) no longer discards it when it ends.
   `sovereign-sh`'s `keytest` still does, because it reads evdev without a
   grab.
-- `sovereign-init` still runs one session at a time and starts the
+- `dominion-init` still runs one session at a time and starts the
   compositor itself, so the keyboard has one owner.
 - The smoke test checks it: none of the text typed into Notes may appear on
   the console, neither as the kernel's echo nor as a line the console shell
@@ -441,7 +443,7 @@ that began before the client took the screen therefore draws every later
 line onto the framebuffer, the client's own log lines included, and each
 console scroll repaints the whole text area over the client's frame.
 
-Seen in the Sovereign QEMU smoke test: `sovereign-init` starts the
+Seen in the Sovereign QEMU smoke test: `dominion-init` starts the
 compositor a few milliseconds after `/sbin/init started as pid 1`, while the
 boot log is still draining. The first screenshot showed the whole boot log
 and the compositor's `ready` line over the desktop. `drmtest` in
@@ -609,7 +611,7 @@ runs it on a raw lane: `sovereign-sdk::net` (written from the ABI document,
 not linked to GPL `popcorn-ring`) maps the lane's rings and buffers;
 smoltcp is built IPv4-only, so the net angel sends no IPv6 frame the kernel
 would refuse; it mirrors its deny nets into the kernel as TCP block rules and
-reports `SET_IPV4` after its DHCP lease. `sovereign-init` runs it as one of
+reports `SET_IPV4` after its DHCP lease. `dominion-init` runs it as one of
 Gabriel's Angels. The smoke test leases from QEMU user networking on
 `virtio-net-pci,iommu_platform=on`, resolves a name, runs a TCP echo and
 1 MiB of TLS 1.3 HTTPS, and checks that the kernel refused none of the net

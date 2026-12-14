@@ -1,0 +1,19 @@
+[package]
+name = "sovereign-choir"
+description = "Sovereign OS Nine-Choir Kingdom: Spheres and Choirs (ranks 1-9, Ring 0 Popcorn and Ring 3 Sovereign OS), the Principalities (the four realms), the four Archangels, the worker kinds, the declarative *.angel manifests dominion-init supervises, its status record and the angelctl CLI"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "angelctl"
+path = "src/bin/angelctl.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+
+[lints]
+workspace = true
