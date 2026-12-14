@@ -4,11 +4,20 @@
 //! and talks to `/bin/sovereign-ai` over a private socket ([`ipc`]). The
 //! [`engine`] holds a conversation with one [`provider`] (Claude, Gemini,
 //! xAI or a local OpenAI-compatible server), streams its answers over
-//! [`transport`] (TCP through `sovereign-netd`, TLS 1.3 in this process),
+//! [`transport`] (TCP through `gabriel-net-angel`, TLS 1.3 in this process),
 //! runs its tool calls by [`tools::Tier`], snapshots before Tier-3 actions,
 //! and records every step in a hash-chained [`audit`] log and the chat
 //! [`history`]. API keys are [`secret::Secret`]s: redacted from every text
 //! that leaves the engine.
+//!
+//! In the Angels & Archangels convention (`sovereign_angels`) it is a
+//! desktop-session program, not an Angel: the compositor supervises it.
+//! Its Tier-2/Tier-3 approval gates are Michael's ([`tools::GATE`]); its
+//! network traffic (through `gabriel-net-angel`) and its `/dev/popcorn-bus`
+//! intents (`app.fs.search`, answered by Uriel's `uriel-index-angel`) are
+//! Gabriel's domain; each piece of work is labelled with a worker: a Scout inspects (Tier 1), a Scribe writes (Tier 2), a Sentinel
+//! guards a snapshotted change (Tier 3), a Watcher polls a sign-in or
+//! refreshes a token.
 #![forbid(unsafe_code)]
 
 pub mod audit;

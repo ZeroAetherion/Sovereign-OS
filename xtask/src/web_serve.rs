@@ -2,7 +2,7 @@
 //! `cargo xtask web-serve` (internal): one plain HTTP/1.1 exchange on
 //! stdin/stdout. The smoke test's QEMU runs it for every guest connection
 //! to [`ADDR`]:[`PORT`] (`guestfwd=...-cmd:`): Sovereign Browser on the
-//! desktop loads [`TEST_PATH`] from it through `sovereign-netd` on the real
+//! desktop loads [`TEST_PATH`] from it through `gabriel-net-angel` on the real
 //! virtio NIC. The page is the pinned browser release's own `test.html`
 //! (verified with the release), so the host's reference render of it is
 //! the same page.

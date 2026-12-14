@@ -28,24 +28,26 @@ pub struct Binaries {
     pub terminal: PathBuf,
     /// `/bin/sovereign-monitor`.
     pub monitor: PathBuf,
-    /// `/bin/sovereign-netd`.
-    pub netd: PathBuf,
+    /// `/bin/gabriel-net-angel`.
+    pub net_angel: PathBuf,
     /// `/bin/nettest`.
     pub nettest: PathBuf,
     /// `/bin/sovereign-ai`.
     pub ai: PathBuf,
-    /// `/bin/sovereign-fsd`.
-    pub fsd: PathBuf,
+    /// `/bin/uriel-index-angel`.
+    pub index_angel: PathBuf,
     /// `/bin/sovereign-files`.
     pub files: PathBuf,
     /// `/bin/fstest`.
     pub fstest: PathBuf,
+    /// `/bin/angelctl`.
+    pub angelctl: PathBuf,
 }
 
 /// Build `sovereign-init`, `sovereign-sh`, `sovereign-compositor`,
 /// `sovereign-shell`, `wiretest`, `sovereign-terminal`,
-/// `sovereign-monitor`, `sovereign-netd`, `nettest`, `sovereign-ai`,
-/// `sovereign-fsd`, `sovereign-files`, `fstest` and `drmtest`
+/// `sovereign-monitor`, `gabriel-net-angel`, `nettest`, `sovereign-ai`,
+/// `uriel-index-angel`, `sovereign-files`, `fstest`, `angelctl` and `drmtest`
 /// (release, static musl) and check each
 /// is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
@@ -69,11 +71,13 @@ pub fn build() -> Result<Binaries> {
         "--package",
         "sovereign-monitor",
         "--package",
-        "sovereign-netd",
+        "gabriel-net-angel",
         "--package",
         "sovereign-ai",
         "--package",
         "sovereign-fs-ux",
+        "--package",
+        "sovereign-angels",
         "--bins",
     ]))?;
     let dir = root().join("target").join(TARGET).join("release");
@@ -86,12 +90,13 @@ pub fn build() -> Result<Binaries> {
         wiretest: dir.join("wiretest"),
         terminal: dir.join("sovereign-terminal"),
         monitor: dir.join("sovereign-monitor"),
-        netd: dir.join("sovereign-netd"),
+        net_angel: dir.join("gabriel-net-angel"),
         nettest: dir.join("nettest"),
         ai: dir.join("sovereign-ai"),
-        fsd: dir.join("sovereign-fsd"),
+        index_angel: dir.join("uriel-index-angel"),
         files: dir.join("sovereign-files"),
         fstest: dir.join("fstest"),
+        angelctl: dir.join("angelctl"),
     };
     for p in [
         &bins.init,
@@ -102,12 +107,13 @@ pub fn build() -> Result<Binaries> {
         &bins.wiretest,
         &bins.terminal,
         &bins.monitor,
-        &bins.netd,
+        &bins.net_angel,
         &bins.nettest,
         &bins.ai,
-        &bins.fsd,
+        &bins.index_angel,
         &bins.files,
         &bins.fstest,
+        &bins.angelctl,
     ] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         elf::check_user(&data).map_err(|e| format!("{}: {e}", p.display()))?;

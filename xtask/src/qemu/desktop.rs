@@ -853,7 +853,7 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
 
 /// Sovereign Browser from the Apps menu: its start page, then the test
 /// page typed into the address bar and fetched over plain HTTP through
-/// `sovereign-netd` on the virtio NIC (`web-serve`). Both screens must
+/// `gabriel-net-angel` on the virtio NIC (`web-serve`). Both screens must
 /// show the frames the pinned binary renders on the host; then its close
 /// button ends it.
 fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
@@ -910,9 +910,9 @@ fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
 }
 
 /// The test page typed into the address bar and fetched over plain HTTP
-/// through netd; returns the window's title.
+/// through the net angel; returns the window's title.
 fn browser_load(s: &mut Smoke, ds: &mut Session, typed: &str, test: &web::Shot) -> Result<String> {
-    // Ctrl+L, the address, Enter: Servo fetches it through netd. Ctrl+L
+    // Ctrl+L, the address, Enter: Servo fetches it through the net angel. Ctrl+L
     // puts the caret after the shown address (it selects nothing), so
     // Backspace clears it first.
     let from = s.log.len();
@@ -1103,7 +1103,7 @@ fn quick_enter(s: &mut Smoke, ds: &mut Session, want: &AiRequest) -> Result {
 }
 
 /// The Quick Box and the assistant end to end: Ctrl+Space; `/local`
-/// points `sovereign-ai` at [`ai_mock`] (through `sovereign-netd` on the
+/// points `sovereign-ai` at [`ai_mock`] (through `gabriel-net-angel` on the
 /// virtio NIC); the question makes it run a Tier-1 inspection and ask for a
 /// Tier-2 file write, whose summary and diff the compositor shows; Enter
 /// approves it and the answer appears; Esc closes the box. Nothing typed
@@ -1113,7 +1113,7 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     let caps = s.log.text();
     let caps = caps.lines().find(|l| l.contains("sovereign-ai: kernel capabilit")).unwrap_or("").trim().to_string();
     println!("xtask: smoke  {caps}");
-    s.wait_for(0, &[text("sovereign-netd: DHCP lease 10.0.2.15/24")], Duration::from_secs(60), "the DHCP lease")?;
+    s.wait_for(0, &[text("gabriel-net-angel: DHCP lease 10.0.2.15/24")], Duration::from_secs(60), "the DHCP lease")?;
 
     let typed_from = s.log.len();
     ds.chord(s, &["ctrl", "spc"], &[keys::LEFTCTRL, keys::SPACE])?;
@@ -1148,8 +1148,8 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         from,
         &[
             line_of(&format!("quick box: request of {} characters", ai_mock::QUESTION.chars().count())),
-            line_of("quick box: tool ran (tier 1)"),
-            line_of("quick box: approval #1 (tier 2) waits"),
+            line_of("quick box: tool ran (tier 1, Scout)"),
+            line_of("quick box: approval #1 (tier 2, Scribe) waits"),
         ],
         Duration::from_secs(60),
         "the assistant's Tier-1 inspection and Tier-2 request",
@@ -1176,7 +1176,7 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         from,
         &[
             line_of("quick box: approval #1 approved"),
-            line_of("quick box: tool ran (tier 2)"),
+            line_of("quick box: tool ran (tier 2, Scribe)"),
             line_of(&format!("quick box: answer of {} characters", ai_mock::ANSWER.chars().count())),
         ],
         Duration::from_secs(60),
@@ -1191,9 +1191,9 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     ds.expect_screen(s, "ai-answer")?;
 
-    // /find: the file index (sovereign-fsd, an init service) over the bus;
+    // /find: the file index (uriel-index-angel, Uriel's index Angel) over the bus;
     // every hit's hash is checked again before the answer shows.
-    s.wait_for(0, &[text("sovereign-fsd: serving app.fs.search")], Duration::from_secs(60), "the file index")?;
+    s.wait_for(0, &[text("uriel-index-angel: serving app.fs.search")], Duration::from_secs(60), "the file index")?;
     let want = find_expected(FIND_QUERY)?;
     println!("xtask: smoke  Quick Box: /find {FIND_QUERY}");
     ds.type_text(s, &format!("/find {FIND_QUERY}"))?;

@@ -28,7 +28,7 @@
 //! keyboard over QMP, checking screenshots against reference frames
 //! (`desktop`), including the Quick Box asking `sovereign-ai` (on
 //! `ai-mock`) to inspect the machine and, approved, write a file; switches to the console shell and drives it, including
-//! `drmtest`, the `sovereign-netd` and `sovereign-ai` selftests and live
+//! `drmtest`, the `gabriel-net-angel` and `sovereign-ai` selftests and live
 //! networking (`nettest`: lease, DNS, sinkhole, TCP echo, TLS 1.3 HTTPS,
 //! deny list, the kernel's policy);
 //! returns to the desktop and powers off from its menu.
@@ -72,7 +72,7 @@ fn netdev() -> Result<String> {
 
 /// TODO(PUI-21, Zero19-85/Popcorn#22): Popcorn's `epoll_wait` never sees a descriptor that
 /// another thread adds while it waits, and ignores `EPOLLET`. Servo's tokio
-/// runtime registers each netd connection from one worker while another
+/// runtime registers each net-angel connection from one worker while another
 /// sleeps in `epoll_wait`, so a page load over the network never completes.
 /// Until a Popcorn release with the fix is pinned, the smoke test holds back
 /// the guest browser's network loads (the test page typed into the address
@@ -484,10 +484,13 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
         RAM_ROOT_READ_ONLY,
         "/sbin/init started as pid",
         "sovereign-init: Sovereign OS",
-        "sovereign-init: started service sovereign-netd (pid ",
-        "sovereign-netd: using NIC ",
-        "sovereign-netd: DHCP lease 10.0.2.15/24",
-        "sovereign-netd: link configured: address 10.0.2.15",
+        "sovereign-init: archangels: Michael (no angels), Gabriel (gabriel-net), Raphael (no angels), Uriel (uriel-index)",
+        "sovereign-init: Gabriel: started angel gabriel-net (pid ",
+        "sovereign-init: Uriel: started angel uriel-index (pid ",
+        "uriel-index-angel: Scribe pass 1: indexed ",
+        "gabriel-net-angel: using NIC ",
+        "gabriel-net-angel: DHCP lease 10.0.2.15/24",
+        "gabriel-net-angel: link configured: address 10.0.2.15",
         "sovereign-ai: kernel capabilities: kept ",
     ] {
         if !text.contains(want) {
@@ -555,10 +558,11 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-shell"),
             line("sovereign-terminal"),
             line("sovereign-monitor"),
-            line("sovereign-netd"),
+            line("gabriel-net-angel"),
             line("nettest"),
             line("sovereign-ai"),
-            line("sovereign-fsd"),
+            line("uriel-index-angel"),
+            line("angelctl"),
             line("sovereign-files"),
             line("fstest"),
             line("wiretest"),
@@ -600,21 +604,22 @@ fn smoke_steps(s: &mut Smoke) -> Result {
                 ai_mock::PORT,
                 ai_mock::MODEL
             )),
-            text("tool: system_info (tier 1)"),
-            text(&format!("approval: #1 requested (tier 2): create {note}")),
-            text(&format!("approval: #1 approved: create {note}")),
-            text(&format!("tool: write_file (tier 2): wrote {note}")),
+            text("tool: system_info (tier 1, Scout)"),
+            text(&format!("approval: #1 requested (tier 2, Scribe) at Michael's gate: create {note}")),
+            text(&format!("approval: #1 approved at Michael's gate: create {note}")),
+            text(&format!("tool: write_file (tier 2, Scribe): wrote {note}")),
         ],
     )?;
     let from = s.log.len();
     s.step("ps", &[text(" init"), text("sovereign-sh")])?;
     leftovers(&s.log.since(from))?;
+    angel_steps(s)?;
     // memfd seals and descriptor passing, as the compositor uses them.
     s.step("wiretest", &[line("wiretest: all 5 checks passed")])?;
-    // Networking on a simulated LAN inside netd (DHCP, DNS, sinkhole, TCP,
+    // Networking on a simulated LAN inside the net angel (DHCP, DNS, sinkhole, TCP,
     // TLS 1.3 against the test CA). Threads, getrandom and the RTC clock
     // are the kernel's.
-    s.step("sovereign-netd --selftest", &[text("sovereign-netd: selftest ok: lease 10.0.2.15/24")])?;
+    s.step("gabriel-net-angel --selftest", &[text("gabriel-net-angel: selftest ok: lease 10.0.2.15/24")])?;
     net_steps(s)?;
     browser_steps(s)?;
     // The assistant end to end against a scripted provider: tiers,
@@ -628,7 +633,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     let summary = summary.lines().find(|l| l.contains("selftest ok: ")).unwrap_or("").trim().to_string();
     println!("xtask: smoke  {summary}");
     if s.log.text().contains("selftest FAILED") {
-        return Err("a daemon selftest failed".into());
+        return Err("a selftest failed (gabriel-net-angel or sovereign-ai)".into());
     }
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
     drmtest_steps(s)?;
@@ -657,10 +662,10 @@ fn smoke_steps(s: &mut Smoke) -> Result {
 }
 
 /// Sovereign Browser on the guest without a window. First the guest
-/// fetches the test page from both test servers through netd (`nettest`,
+/// fetches the test page from both test servers through the net angel (`nettest`,
 /// by checksum). Then the browser renders headless: its start page, and
 /// (once PUI-21 is fixed) the test page over HTTPS, TLS 1.3 in the
-/// browser's process against the TEST-ONLY CA, through netd. Each frame
+/// browser's process against the TEST-ONLY CA, through the net angel. Each frame
 /// must be the one the pinned binary renders on the host, byte for byte.
 fn browser_steps(s: &mut Smoke) -> Result {
     let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
@@ -715,7 +720,7 @@ fn headless(s: &mut Smoke, screen: (u32, u32), address: &str, options: &str) -> 
     Ok(())
 }
 
-/// Live networking: `sovereign-netd` (an init service) on a raw lane of
+/// Live networking: `gabriel-net-angel` (Gabriel's network Angel) on a raw lane of
 /// `/dev/popcorn-net` over the virtio NIC and QEMU's user-mode network.
 fn net_steps(s: &mut Smoke) -> Result {
     s.step("nettest status --wait 30", &[line("nettest: lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3")])?;
@@ -732,7 +737,7 @@ fn net_steps(s: &mut Smoke) -> Result {
         &format!("nettest https {} 443 {} /bytes/{n}", tls_serve::ADDR, sovereign_net::testing::HOST),
         &[text(&format!("TLS 1.3 verified, 200, {n} bytes, fnv1a {sum:016x}"))],
     )?;
-    // netd's deny list (a telemetry port) and the kernel's copy of it.
+    // The net angel's deny list (a telemetry port) and the kernel's copy of it.
     s.step(
         &format!("nettest connect {ECHO_ADDR} 4317"),
         &[text(&format!("nettest: connect {ECHO_ADDR}:4317: Blocked ("))],
@@ -742,15 +747,17 @@ fn net_steps(s: &mut Smoke) -> Result {
     let out = s.log.since(from);
     let (total, builtin) = policy_counts(&out).ok_or("nettest policy: no `kernel policy:` line")?;
     if builtin < 5 || total < builtin + 5 {
-        return Err(format!("kernel policy: {total} rules, {builtin} built-in; expected 5+ built-in and netd's 5"));
+        return Err(format!(
+            "kernel policy: {total} rules, {builtin} built-in; expected 5+ built-in and the net angel's 5"
+        ));
     }
-    // Nothing netd sent was refused by the kernel (no IPv6, no malformed
+    // Nothing the net angel sent was refused by the kernel (no IPv6, no malformed
     // frame) or lost.
     let from = s.log.len();
     s.step("nettest status", &[text("nettest: frames in ")])?;
     let out = s.log.since(from);
     if !out.contains("kernel-blocked 0, failed 0,") {
-        return Err(format!("netd's sends were refused or lost: {}", out.trim()));
+        return Err(format!("the net angel's sends were refused or lost: {}", out.trim()));
     }
     Ok(())
 }
@@ -766,6 +773,40 @@ fn policy_counts(out: &str) -> Option<(usize, usize)> {
 /// Nothing of the desktop may outlive it: not the shell, not a terminal or
 /// the monitor, not a program a terminal ran (only the console's
 /// `sovereign-sh` is left), in `ps` output (`PID PPID S COMMAND`).
+/// The Angels & Archangels on the guest: the hierarchy the manifests
+/// declare, what init supervises (both Angels running since boot, never
+/// restarted) and one Angel inspected through `/proc`.
+fn angel_steps(s: &mut Smoke) -> Result {
+    s.step(
+        "angelctl list",
+        &[
+            line("4 archangels, 2 angels (/etc/angels)"),
+            text("Michael   security: "),
+            text("gabriel-net    /bin/gabriel-net-angel"),
+            text("uriel-index    /bin/uriel-index-angel"),
+            text("workers: Scout reads and inspects"),
+        ],
+    )?;
+    s.step(
+        "angelctl status",
+        &[
+            text("gabriel-net    Gabriel    running  "),
+            text("uriel-index    Uriel      running  "),
+            line("2 angels supervised by init"),
+        ],
+    )?;
+    let from = s.log.len();
+    s.step("angelctl inspect gabriel-net", &[line("exec         /bin/gabriel-net-angel"), text("process      ")])?;
+    let out = s.log.since(from);
+    if !out.contains("state        running (pid ") || !out.contains(", 1 start, up ") {
+        return Err(format!("gabriel-net is not running from its first start: {}", out.trim()));
+    }
+    if !out.contains("(gabriel-net-ang)") {
+        return Err(format!("angelctl did not find gabriel-net's process in /proc: {}", out.trim()));
+    }
+    Ok(())
+}
+
 fn leftovers(ps: &str) -> Result {
     let comms: Vec<&str> = ps
         .lines()
@@ -882,8 +923,8 @@ mod tests {
         assert!(leftovers(&format!("{ok}   41    30 R sh\r\n")).is_err(), "an orphaned `sh -c`");
         assert!(leftovers(&format!("{ok}   42     1 R sovereign-sh\r\n")).is_err(), "a terminal's shell");
         assert!(leftovers(&format!("{ok}   43    20 R sovereign-monitor\r\n")).is_err());
-        let netd = "    1     0 R init\r\n    9     1 S sovereign-netd\r\n   40     1 R sovereign-sh\r\n";
-        assert!(leftovers(netd).is_ok(), "the network service stays");
+        let net = "    1     0 R init\r\n    9     1 S gabriel-net-ang\r\n   40     1 R sovereign-sh\r\n";
+        assert!(leftovers(net).is_ok(), "the network Angel stays");
     }
 
     #[test]

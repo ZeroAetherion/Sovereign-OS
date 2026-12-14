@@ -7,7 +7,7 @@
 //!   RAM root (never `/proc`, `/sys`, `/dev`, `/boot`, the assistant's keys
 //!   and state, or secret-named files), searched by keyword; a hit carries
 //!   the file's digest, so an answer can cite it and the citation can be
-//!   checked again ([`index::verify`]). `sovereign-fsd` (an init service)
+//!   checked again ([`index::verify`]). `uriel-index-angel` (Uriel's index Angel)
 //!   keeps it and serves `app.fs.search` / `app.fs.status`.
 //! * [`intents`]: the `app.fs.*` intents on `/dev/popcorn-bus`.
 //! * [`fs`] + [`files`]: the file manager (`sovereign-files`, a desktop

@@ -11,15 +11,21 @@
 //! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
 //! * `/bin/sovereign-terminal`, `/bin/sovereign-monitor`  the Terminal and
 //!   Monitor apps (clients the desktop shell starts)
-//! * `/bin/sovereign-netd`  the network daemon (a service init runs; a raw
-//!   lane of `/dev/popcorn-net`, offline without a NIC)
-//! * `/bin/nettest`        drives netd on the running system (smoke test)
-//! * `/bin/sovereign-ai`    the assistant daemon behind the Quick Box
+//! * `/bin/gabriel-net-angel`  Gabriel's network Angel (init keeps it running,
+//!   `/etc/angels/gabriel-net.angel`; a raw lane of `/dev/popcorn-net`,
+//!   offline without a NIC)
+//! * `/bin/nettest`        drives the net angel on the running system (smoke test)
+//! * `/bin/uriel-index-angel`  Uriel's file index Angel
+//!   (`/etc/angels/uriel-index.angel`)
+//! * `/bin/angelctl`       the Angels & Archangels: `list`, `status`, `inspect`
+//! * `/bin/sovereign-ai`    the assistant behind the Quick Box (the desktop
+//!   session runs it)
+//! * `/bin/sovereign-files`, `/bin/fstest`  the file manager and its test tool
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
 //! * everything under the repository's `rootfs/` (except `README.md`)
-//! * empty `/root`, `/tmp`, `/var`, `/var/log`
+//! * empty `/root`, `/tmp`, `/var`, `/var/log`, `/run` (init's Angel record)
 
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
@@ -44,7 +50,7 @@ pub fn size_mib(bytes: u64) -> u64 {
     need.div_ceil(16).saturating_mul(16).max(MIN_SIZE_MIB)
 }
 
-const DIRS: &[&str] = &["/bin", "/sbin", "/etc", "/root", "/tmp", "/var", "/var/log"];
+const DIRS: &[&str] = &["/bin", "/sbin", "/etc", "/root", "/tmp", "/var", "/var/log", "/run"];
 
 /// A raw image file as a PopcornFS block device.
 struct FileDisk {
@@ -130,10 +136,11 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/wiretest".into(), read(&bins.wiretest)?),
         ("/bin/sovereign-terminal".into(), read(&bins.terminal)?),
         ("/bin/sovereign-monitor".into(), read(&bins.monitor)?),
-        ("/bin/sovereign-netd".into(), read(&bins.netd)?),
+        ("/bin/gabriel-net-angel".into(), read(&bins.net_angel)?),
         ("/bin/nettest".into(), read(&bins.nettest)?),
         ("/bin/sovereign-ai".into(), read(&bins.ai)?),
-        ("/bin/sovereign-fsd".into(), read(&bins.fsd)?),
+        ("/bin/uriel-index-angel".into(), read(&bins.index_angel)?),
+        ("/bin/angelctl".into(), read(&bins.angelctl)?),
         ("/bin/sovereign-files".into(), read(&bins.files)?),
         ("/bin/fstest".into(), read(&bins.fstest)?),
     ];

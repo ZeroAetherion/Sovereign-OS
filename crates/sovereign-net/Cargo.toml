@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-net"
-description = "Sovereign OS networking for programs: the sovereign-netd protocol, a client (resolve, TCP streams over netd's private socket) and TLS 1.3 in the calling process (rustls + RustCrypto), so netd never sees keys or plaintext"
+description = "Sovereign OS networking for programs: the gabriel-net-angel protocol, a client (resolve, TCP streams over the net angel's private socket) and TLS 1.3 in the calling process (rustls + RustCrypto), so the net angel never sees keys or plaintext"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

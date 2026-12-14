@@ -1,14 +1,16 @@
-//! `sovereign-fsd`: the file index service (an init service).
+//! `uriel-index-angel`: Uriel's file index Angel (`/etc/angels/uriel-index.angel`,
+//! kept running by `sovereign-init`).
 //!
 //! Scans the RAM root under [`Policy`] (never `/proc`, `/sys`, `/dev`,
 //! `/boot`, the assistant's keys or state, or secrets-named files), then
 //! serves `app.fs.search` and `app.fs.status` (`PUBLIC`) on
 //! `/dev/popcorn-bus` and rescans every [`RESCAN`] (incremental: only new
 //! or changed files are read; quiet: a rescan logs a line only when the
-//! number of unreadable entries changed). It keeps only what it needs of the kernel's
-//! capabilities: the volume READ-only and the `app` namespace.
+//! number of unreadable entries changed). Each scan is a numbered *Scribe*
+//! pass (`Scribe pass N: indexed ...`). It keeps only what it needs of the
+//! kernel's capabilities: the volume READ-only and the `app` namespace.
 //!
-//! `sovereign-fsd --query WORDS [ROOT]` scans once and prints the hits
+//! `uriel-index-angel --query WORDS [ROOT]` scans once and prints the hits
 //! (no bus): for testing on any host.
 
 #![forbid(unsafe_code)]
@@ -16,6 +18,7 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use sovereign_angels::Worker;
 use sovereign_fs_ux::index::{Index, ScanStats};
 use sovereign_fs_ux::intents::{self, MAX_HITS, SEARCH, STATUS};
 use sovereign_fs_ux::policy::Policy;
@@ -32,7 +35,7 @@ const EINVAL: i64 = 22;
 macro_rules! say {
     ($($t:tt)*) => {{
         use std::io::Write as _;
-        let line = format!("sovereign-fsd: {}\n", format_args!($($t)*));
+        let line = format!("uriel-index-angel: {}\n", format_args!($($t)*));
         let _ = std::io::stdout().lock().write_all(line.as_bytes());
     }};
 }
@@ -42,8 +45,8 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
             println!(
-                "usage: sovereign-fsd            serve app.fs.search / app.fs.status (an init service)\n       \
-                 sovereign-fsd --query WORDS [ROOT]   scan ROOT (default /) once and print the hits"
+                "usage: uriel-index-angel            serve app.fs.search / app.fs.status (Uriel's index Angel)\n       \
+                 uriel-index-angel --query WORDS [ROOT]   scan ROOT (default /) once and print the hits"
             );
             return ExitCode::SUCCESS;
         }
@@ -63,9 +66,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn stats_line(s: &ScanStats, len: usize, took: Duration) -> String {
+/// `Scribe pass N: indexed ...`.
+fn stats_line(pass: u64, s: &ScanStats, len: usize, took: Duration) -> String {
     format!(
-        "indexed {len} files ({} text, {} words): {} read ({} bytes), {} excluded, {} limited, {} errors in {} ms",
+        "{} pass {pass}: indexed {len} files ({} text, {} words): {} read ({} bytes), {} excluded, {} limited, {} errors in {} ms",
+        Worker::Scribe,
         s.text,
         s.words,
         s.hashed,
@@ -81,7 +86,7 @@ fn query(q: &str, root: &str) -> Result<(), String> {
     let mut ix = Index::new(Policy::for_root(root));
     let t = Instant::now();
     let s = ix.scan();
-    say!("{}", stats_line(&s, ix.len(), t.elapsed()));
+    say!("{}", stats_line(1, &s, ix.len(), t.elapsed()));
     for h in ix.search(q, MAX_HITS as usize) {
         let hash = h.hash.map_or_else(|| "-".repeat(16), |x| x.to_hex()[..16].to_string());
         println!("{hash} {}:{} {}{}", h.path, h.line, h.snippet, if h.stale { " (stale)" } else { "" });
@@ -119,7 +124,8 @@ fn serve() -> Result<(), String> {
     let mut ix = Index::new(Policy::for_root(""));
     let t = Instant::now();
     let s = ix.scan();
-    say!("{}", stats_line(&s, ix.len(), t.elapsed()));
+    let mut pass = 1;
+    say!("{}", stats_line(pass, &s, ix.len(), t.elapsed()));
     let first_errors = s.errors;
 
     let mut bus = Bus::open().map_err(|e| format!("{}: {e}", sovereign_sdk::bus::PATH))?;
@@ -172,10 +178,11 @@ fn serve() -> Result<(), String> {
         if Instant::now() >= next {
             let t = Instant::now();
             let s = ix.scan();
+            pass += 1;
             // Quiet: changed files are re-indexed silently; only a change
             // in the number of unreadable entries is worth a console line.
             if s.errors != last_errors {
-                say!("rescan: {}", stats_line(&s, ix.len(), t.elapsed()));
+                say!("rescan: {}", stats_line(pass, &s, ix.len(), t.elapsed()));
                 last_errors = s.errors;
             }
             next = Instant::now() + RESCAN;

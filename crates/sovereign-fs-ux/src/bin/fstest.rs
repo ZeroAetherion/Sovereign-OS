@@ -2,7 +2,7 @@
 //! test runs it on the guest).
 //!
 //! ```text
-//! fstest search WORDS [LIMIT]   hits from sovereign-fsd, each hash checked again
+//! fstest search WORDS [LIMIT]   hits from uriel-index-angel, each hash checked again
 //! fstest status                 what the index holds
 //! fstest open [TITLE]           ask the user for a file (an Open dialog)
 //! fstest save [NAME]            ask the user where to save (a Save dialog)

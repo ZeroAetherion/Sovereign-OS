@@ -3,7 +3,7 @@
 //! stdin/stdout with the TEST-ONLY certificate for `test.sovereign.internal`
 //! (`sovereign_net::testing`). The smoke test's QEMU runs it for every
 //! guest connection to [`ADDR`]:443 (`guestfwd=...-cmd:`), so `nettest
-//! https` checks TLS through `sovereign-netd` on the real virtio NIC without
+//! https` checks TLS through `gabriel-net-angel` on the real virtio NIC without
 //! the internet.
 //!
 //! `GET /hello` answers [`HELLO`]; `GET /bytes/N` answers N bytes of

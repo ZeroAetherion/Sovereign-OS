@@ -1,8 +1,8 @@
 //! The network link: whole Ethernet II frames in and out.
 //!
-//! [`FrameLink`] is all netd needs from a NIC. On Popcorn (v3.2.0+) it is
+//! [`FrameLink`] is all the net angel needs from a NIC. On Popcorn (v3.2.0+) it is
 //! a raw lane of `/dev/popcorn-net` ([`crate::popcorn::PopcornLink`]);
-//! without one netd serves offline ([`NoLink`]). Tests and `--selftest` use
+//! without one the net angel serves offline ([`NoLink`]). Tests and `--selftest` use
 //! [`crate::mock::SimLink`], a simulated wire.
 
 use std::collections::VecDeque;
@@ -16,7 +16,7 @@ use smoltcp::time::Instant;
 /// header).
 pub const MAX_FRAME: usize = 1514;
 
-/// A NIC as netd sees it.
+/// A NIC as the net angel sees it.
 pub trait FrameLink {
     /// The NIC's MAC address (frames go out with it as their source).
     fn mac(&self) -> [u8; 6];
@@ -76,7 +76,7 @@ pub fn arp_sender(frame: &[u8]) -> Option<(Ipv4Addr, [u8; 6])> {
 }
 
 /// No NIC (no `/dev/popcorn-net`, no Net capability, no NIC, or its raw
-/// lane taken): netd answers every request `Offline`.
+/// lane taken): the net angel answers every request `Offline`.
 #[derive(Debug, Default)]
 pub struct NoLink;
 

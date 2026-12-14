@@ -11,7 +11,7 @@ use crate::config::Account;
 use crate::provider::ProviderId;
 use crate::tools::Tier;
 
-/// The daemon's socket (abstract).
+/// The assistant's socket (abstract).
 pub const SOCKET: &str = "sovereign/ai-1";
 /// Protocol version.
 pub const VERSION: u16 = 3;
@@ -22,7 +22,7 @@ pub const MAX_TEXT: usize = 256 << 10;
 /// Frame header size.
 pub const HEADER: usize = 5;
 
-/// Compositor to daemon.
+/// Compositor to assistant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// First, once.
@@ -62,7 +62,7 @@ pub enum Request {
     /// `/find WORDS`: search the file index (no model involved).
     Find(String),
     /// The machine's hardware profile (`decks::Profile::to_text`), probed
-    /// by the compositor (the daemon keeps no device capability).
+    /// by the compositor (the assistant keeps no device capability).
     Profile(String),
     /// Start a sign-in.
     Login(Login),
@@ -113,7 +113,7 @@ impl Login {
     }
 }
 
-/// Daemon to compositor.
+/// Assistant to compositor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The answer to `Hello`, and after a provider or key change.

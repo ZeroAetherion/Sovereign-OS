@@ -4,7 +4,7 @@
 //! for every guest connection to [`ADDR`]:[`PORT`] (`guestfwd=...-cmd:`),
 //! and the Quick Box points `sovereign-ai`'s `local` provider at it
 //! (`/local http://ADDR:PORT/v1 smoke-model`), so the desktop runs the
-//! whole assistant path through `sovereign-netd` on the real virtio NIC
+//! whole assistant path through `gabriel-net-angel` on the real virtio NIC
 //! without a real model or the internet.
 //!
 //! The script follows the conversation it is sent (by how many tool

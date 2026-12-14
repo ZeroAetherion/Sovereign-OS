@@ -1,7 +1,7 @@
 //! How requests reach a provider.
 //!
-//! [`NetTransport`]: TCP through `sovereign-netd`, then TLS 1.3 in this
-//! process (netd sees only ciphertext); plain HTTP only to a private LAN
+//! [`NetTransport`]: TCP through `gabriel-net-angel`, then TLS 1.3 in this
+//! process (the net angel sees only ciphertext); plain HTTP only to a private LAN
 //! address (a local model server). [`MockTransport`]: canned answers, for
 //! tests and `--selftest`.
 
@@ -21,7 +21,7 @@ pub trait Transport: Send {
     fn open(&mut self, req: &http::Request) -> io::Result<Box<dyn Read + Send>>;
 }
 
-/// Through netd, TLS in this process.
+/// Through the net angel, TLS in this process.
 #[derive(Debug)]
 pub struct NetTransport {
     net: Net,
@@ -29,12 +29,12 @@ pub struct NetTransport {
 }
 
 impl NetTransport {
-    /// netd at its standard socket, the public web roots.
+    /// The net angel at its standard socket, the public web roots.
     pub fn new() -> io::Result<Self> {
         Ok(Self { net: Net::new(), tls: TlsConfig::public_roots()? })
     }
 
-    /// netd at `net`, trusting `tls`.
+    /// The net angel at `net`, trusting `tls`.
     pub fn with(net: Net, tls: TlsConfig) -> Self {
         Self { net, tls }
     }

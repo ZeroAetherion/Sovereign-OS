@@ -1,0 +1,19 @@
+[package]
+name = "sovereign-angels"
+description = "Sovereign OS Angels & Archangels: the four Archangels (Michael, Gabriel, Raphael, Uriel), the worker labels, the declarative *.angel manifests init supervises, init's status record and the angelctl CLI"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "angelctl"
+path = "src/bin/angelctl.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+
+[lints]
+workspace = true

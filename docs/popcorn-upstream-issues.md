@@ -7,6 +7,11 @@ release. Each entry lists what we observed (with the source location in the
 release we were pinned to), why Sovereign OS needs it, the proposed change, how
 to accept it, and what changed on the Sovereign side.
 
+Sovereign program names here follow the Angels & Archangels convention
+(2026-12-14, CLAUDE.md): `gabriel-net-angel` is the TCP/IP stack and
+`uriel-index-angel` the file index. Issues filed on GitHub before that date
+use the names those programs had then.
+
 PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
 desktop) and were requested for **v3.1.2**. PUI-9 was found on v3.1.1 by the
@@ -597,18 +602,18 @@ address and gateway MAC user space leased), and Ring-3 block rules
 capability; the five built-in rules stay. The kernel answers no ARP and
 computes no checksums. ABI: `docs/abi/popcorn-net.md`.
 
-**Sovereign side.** Phase 3 milestone 2 built `sovereign-netd` on a
+**Sovereign side.** Phase 3 milestone 2 built `gabriel-net-angel` on a
 `FrameLink` trait, host-tested against an in-memory link, with its own DNS
 sinkhole and IP/port deny list on top of the Ring-0 built-ins. Milestone 3
 runs it on a raw lane: `sovereign-sdk::net` (written from the ABI document,
 not linked to GPL `popcorn-ring`) maps the lane's rings and buffers;
-smoltcp is built IPv4-only, so netd sends no IPv6 frame the kernel would
-refuse; netd mirrors its deny nets into the kernel as TCP block rules and
-reports `SET_IPV4` after its DHCP lease. `sovereign-init` runs netd as a
-service. The smoke test leases from QEMU user networking on
+smoltcp is built IPv4-only, so the net angel sends no IPv6 frame the kernel
+would refuse; it mirrors its deny nets into the kernel as TCP block rules and
+reports `SET_IPV4` after its DHCP lease. `sovereign-init` runs it as one of
+Gabriel's Angels. The smoke test leases from QEMU user networking on
 `virtio-net-pci,iommu_platform=on`, resolves a name, runs a TCP echo and
-1 MiB of TLS 1.3 HTTPS, and checks that the kernel refused none of netd's
-frames.
+1 MiB of TLS 1.3 HTTPS, and checks that the kernel refused none of the net
+angel's frames.
 
 ---
 
@@ -765,7 +770,7 @@ It also gains a new one whenever it calls a `PUBLIC` `app.*` intent, and
 cannot give that up either. `sovereign-ai` drops every other capability at
 start and reports `kept volume rwx, intent --x, intent --x`.
 
-**Why Sovereign OS needs it.** The assistant daemon should hold exactly what
+**Why Sovereign OS needs it.** The assistant (`sovereign-ai`) should hold exactly what
 its tools use. Neither kernel intent leaks anything sensitive today, but a
 narrowed process should be able to refuse future `PUBLIC` intents too, and
 an audit of its capabilities should show only what it chose to keep.
@@ -781,7 +786,7 @@ afterwards unless granted), or add an op that drops one capability by the
 capability.
 
 **Sovereign side.** None needed now: `sovereign-ai` never opens
-`/dev/popcorn-bus`, and its tools are enforced in the daemon. Once this
+`/dev/popcorn-bus`, and its tools are enforced in the assistant. Once this
 ships, `drop_capabilities` restricts kind 16 too.
 
 ## PUI-17: No `eventfd` or `timerfd`
@@ -825,7 +830,7 @@ file descriptions with epoll/poll readiness.
 
 **Sovereign side.** Needed by Phase 4 milestone 3, when Servo runs on the
 guest. Until it ships, the browser is built with
-`--cfg mio_unsupported_force_waker_pipe`. Our own daemons use epoll with pipes and
+`--cfg mio_unsupported_force_waker_pipe`. Our own Angels use epoll with pipes and
 sockets and do not need it. The pinned browser release v0.1.0 still uses the
 pipe waker (it works on v3.4.1 too); a later browser release can drop the flag.
 
@@ -1031,7 +1036,7 @@ passes all four on a Linux host):
 **Why Sovereign OS needs it.** tokio (mio) relies on all three: Servo's
 network stack runs on a multi-thread tokio runtime.
 - One worker sleeps in `epoll_wait` (no timeout) holding the I/O driver
-  while another registers each new connection to `sovereign-netd`. netd's
+  while another registers each new connection to `gabriel-net-angel`. Its
   reply is never seen, so on the guest Sovereign Browser's first page load
   over the network hangs until the browser gives up. Small tokio programs
   often pass only because a pending timer wakes the driver.
@@ -1039,7 +1044,7 @@ network stack runs on a multi-thread tokio runtime.
   drained. Level-triggered, it stays readable after the first wake-up, so
   an idle tokio runtime then spins a whole CPU: 501 of 500 ticks over 5 s on
   the guest, 0 on Linux. Every tokio program on Popcorn (the browser, any
-  future async daemon) burns a CPU this way.
+  future async program) burns a CPU this way.
 - Libraries that close without `DEL` (relying on Linux's cleanup) fail
   with `EEXIST` once descriptor numbers are reused.
 
@@ -1075,4 +1080,4 @@ the guest browser's network loads (`GUEST_BROWSER_NET`, `TODO(PUI-21)` in
 headless HTTPS render. The 107 MB browser still starts from the Apps menu
 and headless, its start page is compared with the host's render pixel for
 pixel, and the guest fetches the test page with `nettest` (our own
-daemons use level-triggered epoll on one thread and are not affected).
+Angels use level-triggered epoll on one thread and are not affected).

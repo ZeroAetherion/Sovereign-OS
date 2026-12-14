@@ -375,7 +375,7 @@ fn act(title: impl Into<String>, detail: impl Into<String>, prompt: impl Into<St
     Action { title: title.into(), detail: detail.into(), prompt: prompt.into() }
 }
 
-const SERVICES: &str = "sovereign-init, sovereign-compositor, sovereign-shell, sovereign-netd, sovereign-fsd, sovereign-files and sovereign-ai";
+const SERVICES: &str = "sovereign-init, sovereign-compositor, sovereign-shell, gabriel-net-angel, uriel-index-angel, sovereign-files and sovereign-ai";
 
 fn display_facts(p: &Profile) -> String {
     match &p.display {
@@ -465,7 +465,7 @@ pub fn actions(id: DeckId, p: &Profile) -> Vec<Action> {
             ));
             out.push(act(
                 "Running services",
-                "netd, fsd, ai, the desktop and anything else",
+                "gabriel-net-angel, uriel-index-angel, sovereign-ai, the desktop and anything else",
                 format!(
                     "List the running processes and pick out the Sovereign OS services ({SERVICES}). Say what each does, and flag anything else that is running. Read-only."
                 ),

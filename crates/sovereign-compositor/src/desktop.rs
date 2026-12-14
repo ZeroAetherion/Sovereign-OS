@@ -2214,7 +2214,7 @@ mod tests {
         };
         d.ai_event(approval(1));
         assert!(d.quick_open(), "an approval opens the box");
-        assert_eq!(d.take_log(), ["quick box: approval #1 (tier 2) waits", "quick box opened (approval)"]);
+        assert_eq!(d.take_log(), ["quick box: approval #1 (tier 2, Scribe) waits", "quick box opened (approval)"]);
         assert_eq!(d.quick_state().map(|s| s.1), Some(quickbox::APPROVAL_STATUS.to_string()));
         // Typing does not decide; Enter approves (its release goes nowhere).
         chord(&mut d, &[30]);

@@ -1,4 +1,4 @@
-//! A simulated network, for tests and `sovereign-netd --selftest`.
+//! A simulated network, for tests and `gabriel-net-angel --selftest`.
 //!
 //! [`SimLink`] is a [`FrameLink`] whose far end is [`MockNet`], a tiny LAN
 //! `10.0.2.0/24` that behaves like QEMU's user network:

@@ -1,4 +1,5 @@
-//! `/bin/sovereign-netd`: serve the network on `@sovereign/net-1`.
+//! `/bin/gabriel-net-angel`: Gabriel's network Angel (`/etc/angels/gabriel-net.angel`):
+//! serve the network on `@sovereign/net-1`.
 //!
 //! `--selftest` runs the whole path (DHCP, DNS, sinkhole, TCP, TLS 1.3) on
 //! a simulated LAN inside the process, through a real socket.
@@ -9,17 +10,17 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use sovereign_netd::link::{FrameLink, NoLink};
-use sovereign_netd::policy::Policy;
-use sovereign_netd::popcorn::{self, PopcornLink};
-use sovereign_netd::server::Server;
-use sovereign_netd::stack::Stack;
+use gabriel_net_angel::link::{FrameLink, NoLink};
+use gabriel_net_angel::policy::Policy;
+use gabriel_net_angel::popcorn::{self, PopcornLink};
+use gabriel_net_angel::server::Server;
+use gabriel_net_angel::stack::Stack;
 use sovereign_sdk::net::{NetDevice, NicInfo};
 
-const NAME: &str = "sovereign-netd";
+const NAME: &str = "gabriel-net-angel";
 
 /// One console line in one `write`, so it never splits another process's
-/// line (netd shares the console with the session).
+/// line (the net angel shares the console with the session).
 macro_rules! say {
     ($($arg:tt)*) => { say(&format!($($arg)*)) };
 }
@@ -36,7 +37,7 @@ fn main() -> ExitCode {
         }
         Some("--selftest") => {
             let socket = format!("sovereign/net-selftest-{}", std::process::id());
-            match sovereign_netd::selftest(&socket) {
+            match gabriel_net_angel::selftest(&socket) {
                 Ok(summary) => {
                     println!("{NAME}: selftest ok: {summary}");
                     ExitCode::SUCCESS
@@ -85,9 +86,9 @@ fn serve() -> io::Result<()> {
     say!("using NIC {} ({}): raw lane {} open, asking for a DHCP lease", nic.nic, nic.driver, link.lane().stream());
     match popcorn::mirror_policy(&dev) {
         Ok((rules, builtin, added)) => {
-            say!("kernel blackhole: {rules} rules ({builtin} built-in), {added} added for netd's deny list")
+            say!("kernel blackhole: {rules} rules ({builtin} built-in), {added} added for the net angel's deny list")
         }
-        Err(e) => say!("kernel blackhole: netd's deny list not added ({e}); netd still enforces it"),
+        Err(e) => say!("kernel blackhole: the net angel's deny list not added ({e}); the net angel still enforces it"),
     }
     drop(dev);
     let stack = Stack::new(link, Policy::default());
@@ -108,7 +109,7 @@ fn find_nic() -> Result<(NetDevice, NicInfo), String> {
 }
 
 /// Serve until a fatal error; `broken` reports a link that failed for good
-/// (init then restarts netd).
+/// (init then restarts the net angel).
 fn run<L: FrameLink>(server: &mut Server<L>, broken: impl Fn(&mut Server<L>) -> Option<String>) -> io::Result<()> {
     loop {
         server.run_once(Duration::from_secs(1))?;

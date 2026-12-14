@@ -4,7 +4,7 @@
 //! The kernel carries IPv4 and ARP frames only (the stack is built without
 //! IPv6, so it never offers others), computes no checksums and answers no
 //! ARP: smoltcp does all of that. Every frame is judged again by the
-//! kernel's blackhole, to which netd adds its own deny list as TCP block
+//! kernel's blackhole, to which the net angel adds its own deny list as TCP block
 //! rules ([`mirror_policy`]).
 
 use std::io;
@@ -15,7 +15,7 @@ use sovereign_sdk::net::{NetDevice, NicInfo, RawLane, Rule};
 use crate::link::{Counters, FrameLink};
 use crate::policy;
 
-/// A raw lane as netd's link.
+/// A raw lane as the net angel's link.
 #[derive(Debug)]
 pub struct PopcornLink {
     lane: RawLane,
@@ -103,7 +103,7 @@ pub fn choose(nics: &[NicInfo]) -> Option<&NicInfo> {
     nics.iter().find(|n| n.link_up).or_else(|| nics.first())
 }
 
-/// netd's deny list as Ring-0 rules: outbound TCP to each denied network
+/// The net angel's deny list as Ring-0 rules: outbound TCP to each denied network
 /// (TCP only: DHCP's broadcast to 255.255.255.255 must still leave).
 pub fn deny_rules() -> Vec<Rule> {
     policy::deny_nets().iter().map(|(net, prefix)| Rule::block_out(6, (*net, *prefix), (0, u16::MAX))).collect()

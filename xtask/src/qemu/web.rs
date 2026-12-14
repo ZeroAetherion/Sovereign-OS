@@ -7,7 +7,7 @@
 //! binary that goes on the image, run here with `--headless` (it renders
 //! the window a desktop of the guest's size would show, without a
 //! compositor, and prints the SHA-256 of its PPM). Its network is a
-//! `sovereign-netd` stand-in on a private abstract socket
+//! `gabriel-net-angel` stand-in on a private abstract socket
 //! (`SOVEREIGN_NET_SOCKET`) that connects the guest's test addresses to the
 //! same servers QEMU forwards them to (`cargo xtask web-serve` and
 //! `cargo xtask tls-serve`, here served in process), and refuses everything
@@ -110,7 +110,7 @@ fn session(mut s: UnixStream) -> std::io::Result<()> {
         Service::Tls => tls_serve::serve(s.try_clone()?),
     };
     if let Err(e) = served {
-        eprintln!("xtask: netd stand-in {host}:{port}: {e}");
+        eprintln!("xtask: net-angel stand-in {host}:{port}: {e}");
     }
     s.shutdown(std::net::Shutdown::Both)
 }
@@ -121,7 +121,7 @@ fn stand_in() -> Result<&'static str> {
     let r = NAME.get_or_init(|| {
         let name = format!("sovereign-xtask/net-{}", std::process::id());
         let addr = SocketAddr::from_abstract_name(name.as_bytes()).map_err(|e| e.to_string())?;
-        let l = UnixListener::bind_addr(&addr).map_err(|e| format!("netd stand-in {name}: {e}"))?;
+        let l = UnixListener::bind_addr(&addr).map_err(|e| format!("net-angel stand-in {name}: {e}"))?;
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
                 std::thread::spawn(move || {

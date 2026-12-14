@@ -1,4 +1,4 @@
-//! What netd refuses: the telemetry sinkhole (names) and the deny list
+//! What the net angel refuses: the telemetry sinkhole (names) and the deny list
 //! (addresses and ports). A refused name is never sent to a DNS server; a
 //! refused address never gets a SYN. These sit on top of Popcorn's Ring-0
 //! blackhole rules, which judge every frame again.

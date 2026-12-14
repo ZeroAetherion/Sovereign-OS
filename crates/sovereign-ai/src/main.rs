@@ -1,4 +1,5 @@
-//! `/bin/sovereign-ai`: the assistant daemon behind the Quick Box.
+//! `/bin/sovereign-ai`: the assistant behind the Quick Box (a desktop-session
+//! program: the compositor starts, restarts and stops it).
 //!
 //! Serves [`ipc::SOCKET`] to its parent only (the compositor starts it),
 //! one client at a time. Keys come from `/etc/sovereign-ai/keys` (written
@@ -10,7 +11,7 @@
 //! v3.2.0 `PR_POPCORN_CAPS`): it keeps the volume (files, and EXECUTE for
 //! Tier-3 directory snapshots) and gives up the GPU, input devices, power,
 //! the network device and its policy (it reaches the network through
-//! netd's socket), block lanes, attestation and the bus namespace; the
+//! `gabriel-net-angel`'s socket), block lanes, attestation and the bus namespace; the
 //! processes it could fork get nothing.
 //!
 //! `--selftest` runs the engine end to end against a scripted provider;
@@ -41,7 +42,7 @@ use sovereign_sdk::unix::{Listener, Stream};
 const NAME: &str = "sovereign-ai";
 
 /// One console line in one `write`, so it never splits another process's
-/// line (the daemon shares the console with the desktop session).
+/// line (the assistant shares the console with the desktop session).
 macro_rules! say {
     ($($arg:tt)*) => { say(&format!($($arg)*)) };
 }

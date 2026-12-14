@@ -1,4 +1,4 @@
-//! `/bin/nettest`: drive `sovereign-netd` on a running system (the smoke
+//! `/bin/nettest`: drive `gabriel-net-angel` on a running system (the smoke
 //! test runs it on the QEMU guest, whose NIC is QEMU's user-mode network).
 //!
 //! ```text
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 
 /// Why a command did not succeed.
 enum Failure {
-    /// netd refused, and the refusal is printed (a test may expect it).
+    /// The net angel refused, and the refusal is printed (a test may expect it).
     Refused,
     /// Anything else.
     Other(String),
@@ -93,7 +93,7 @@ impl From<&str> for Failure {
     }
 }
 
-/// Print netd's refusal: `<what>: <Kind> (<message>)`.
+/// Print the net angel's refusal: `<what>: <Kind> (<message>)`.
 fn refused(what: &str, e: &sovereign_net::Error) -> Failure {
     match e {
         sovereign_net::Error::Net { kind, message } => {
@@ -109,7 +109,7 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// One output line in one `write` (netd shares the console).
+/// One output line in one `write` (the net angel shares the console).
 fn say(line: &str) {
     let _ = std::io::stdout().write_all(format!("nettest: {line}\n").as_bytes());
 }

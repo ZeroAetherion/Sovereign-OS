@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-init"
-description = "Sovereign OS PID 1 (/sbin/init): verifies the root volume, supervises services on the console, owns clean shutdown and restart."
+description = "Sovereign OS PID 1 (/sbin/init): verifies the root volume, runs one session on the console, supervises the Angels its *.angel manifests declare, owns clean shutdown and restart."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 sovereign-sdk.workspace = true
+sovereign-angels.workspace = true
 
 [lints]
 workspace = true

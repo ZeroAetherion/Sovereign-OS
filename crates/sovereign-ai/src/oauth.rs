@@ -8,12 +8,12 @@
 //!   key.
 //! - OAuth 2.0 authorization code with PKCE ([`OAuthClient`], e.g.
 //!   [`OAuthClient::google`] for Gemini): with no loopback listener on
-//!   Popcorn (TCP is `sovereign-netd`'s), the browser lands on the
+//!   Popcorn (TCP is `gabriel-net-angel`'s), the browser lands on the
 //!   registered redirect address and the person types that address (or
 //!   just its `code`) back; [`code_from`] checks its `state`. Tokens are
 //!   refreshed with [`OAuthClient::refresh`].
 //! - GitHub's device flow (RFC 8628, [`DeviceFlow`]): the person enters a
-//!   short code at `github.com/login/device`; the daemon polls at the
+//!   short code at `github.com/login/device`; a Watcher polls at the
 //!   interval GitHub asks for (`slow_down` adds 5 s).
 //! - [`key_console`]: where a key-only provider's keys are made, for the
 //!   browser-assisted setup.
@@ -21,7 +21,7 @@
 //! Every token, refresh token, device code and verifier is a [`Secret`]:
 //! the same handling as an API key (redacted everywhere, RAM only, sent
 //! only to the endpoint that issued it). Requests here are pure
-//! ([`http::Request`] values); the daemon sends them through its
+//! ([`http::Request`] values); `sovereign-ai` sends them through its
 //! transport, so tests replay them against `MockTransport`.
 
 use std::io::{self, Read};
@@ -349,7 +349,7 @@ pub fn parse_token(status: u16, body: &[u8]) -> Result<Token, String> {
 /// A device code to show.
 #[derive(Debug, Clone)]
 pub struct DeviceCode {
-    /// The code the daemon polls with.
+    /// The code the Watcher polls with.
     pub device_code: Secret,
     /// What the person types.
     pub user_code: String,

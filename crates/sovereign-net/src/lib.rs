@@ -1,14 +1,14 @@
 //! Sovereign OS networking for programs.
 //!
-//! Popcorn has no `AF_INET` sockets: the TCP/IP stack is `sovereign-netd`,
-//! a user-space daemon (smoltcp) that owns the network link. Programs reach
-//! it over a private `AF_UNIX` socket with this crate:
+//! Popcorn has no `AF_INET` sockets: the TCP/IP stack is `gabriel-net-angel`,
+//! Gabriel's network Angel (smoltcp, in user space), which owns the network
+//! link. Programs reach it over a private `AF_UNIX` socket with this crate:
 //!
-//! * [`Net::resolve`] looks a name up (through netd's DNS sinkhole);
+//! * [`Net::resolve`] looks a name up (through the net angel's DNS sinkhole);
 //! * [`Net::connect`] opens a TCP connection and returns it as a
 //!   [`TcpStream`] (`Read` + `Write`);
 //! * [`tls::TlsConfig::connect`] runs TLS 1.3 over such a stream *in this
-//!   process*: netd carries only ciphertext and never sees API keys or
+//!   process*: the net angel carries only ciphertext and never sees API keys or
 //!   plaintext.
 //!
 //! [`proto`] is the wire format; [`testing`] holds test-only certificates.
@@ -31,21 +31,21 @@ use proto::{Reply, Request};
 /// A failed network request.
 #[derive(Debug)]
 pub enum Error {
-    /// netd refused or failed it.
+    /// The net angel refused or failed it.
     Net {
         /// Why.
         kind: ErrorKind,
-        /// netd's detail.
+        /// The net angel's detail.
         message: String,
     },
-    /// netd is not running, or the socket failed.
+    /// The net angel is not running, or the socket failed.
     Io(io::Error),
-    /// netd answered something unexpected.
+    /// The net angel answered something unexpected.
     Protocol(String),
 }
 
 impl Error {
-    /// netd's reason, if it gave one.
+    /// The net angel's reason, if it gave one.
     pub fn kind(&self) -> Option<ErrorKind> {
         match self {
             Self::Net { kind, .. } => Some(*kind),
@@ -59,8 +59,8 @@ impl fmt::Display for Error {
         match self {
             Self::Net { kind, message } if message.is_empty() => write!(f, "network: {kind}"),
             Self::Net { kind, message } => write!(f, "network: {kind}: {message}"),
-            Self::Io(e) => write!(f, "sovereign-netd: {e}"),
-            Self::Protocol(m) => write!(f, "sovereign-netd protocol: {m}"),
+            Self::Io(e) => write!(f, "gabriel-net-angel: {e}"),
+            Self::Protocol(m) => write!(f, "gabriel-net-angel protocol: {m}"),
         }
     }
 }
@@ -83,7 +83,7 @@ impl From<Error> for io::Error {
     }
 }
 
-/// The way to netd.
+/// The way to the net angel.
 #[derive(Debug, Clone)]
 pub struct Net {
     socket: String,
@@ -95,7 +95,7 @@ impl Default for Net {
     }
 }
 
-/// A TCP connection through netd.
+/// A TCP connection through the net angel.
 #[derive(Debug)]
 pub struct TcpStream {
     sock: Stream,
@@ -127,12 +127,12 @@ impl TcpStream {
 }
 
 impl Net {
-    /// netd at its standard socket.
+    /// The net angel at its standard socket.
     pub fn new() -> Self {
         Self { socket: proto::SOCKET.into() }
     }
 
-    /// netd at another abstract socket (tests, `--selftest`).
+    /// The net angel at another abstract socket (tests, `--selftest`).
     pub fn at(socket: &str) -> Self {
         Self { socket: socket.into() }
     }
@@ -152,7 +152,7 @@ impl Net {
             }
             let mut byte = [0u8; 1];
             match sock.read(&mut byte) {
-                Ok(0) => return Err(Error::Protocol("netd closed the connection before replying".into())),
+                Ok(0) => return Err(Error::Protocol("the net angel closed the connection before replying".into())),
                 Ok(_) => buf.push(byte[0]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(Error::Io(e)),
@@ -167,7 +167,7 @@ impl Net {
         }
     }
 
-    /// netd's status.
+    /// The net angel's status.
     pub fn status(&self) -> Result<Status, Error> {
         match self.ask(&Request::Status)?.0 {
             Reply::Status(s) => Ok(s),
@@ -197,9 +197,9 @@ mod tests {
     use super::*;
     use sovereign_sdk::unix::Listener;
 
-    /// A one-shot fake netd: answers the first request with `reply`, then
+    /// A one-shot fake net angel: answers the first request with `reply`, then
     /// echoes stream bytes.
-    fn fake_netd(name: &str, reply: Reply) -> std::thread::JoinHandle<Request> {
+    fn fake_net_angel(name: &str, reply: Reply) -> std::thread::JoinHandle<Request> {
         let l = Listener::bind(name).expect("bind");
         std::thread::spawn(move || {
             let mut s = loop {
@@ -233,19 +233,19 @@ mod tests {
     #[test]
     fn client_requests() {
         let name = format!("sovereign-net-test-{}-a", std::process::id());
-        let t = fake_netd(&name, Reply::Resolved { addrs: vec![Ipv4Addr::new(10, 0, 2, 10)] });
+        let t = fake_net_angel(&name, Reply::Resolved { addrs: vec![Ipv4Addr::new(10, 0, 2, 10)] });
         assert_eq!(Net::at(&name).resolve("test.sovereign.internal").expect("resolve"), [Ipv4Addr::new(10, 0, 2, 10)]);
         assert_eq!(t.join().expect("join"), Request::Resolve { name: "test.sovereign.internal".into() });
 
         let name = format!("sovereign-net-test-{}-b", std::process::id());
-        let t = fake_netd(&name, Reply::Error { kind: ErrorKind::Blocked, message: "telemetry sinkhole".into() });
+        let t = fake_net_angel(&name, Reply::Error { kind: ErrorKind::Blocked, message: "telemetry sinkhole".into() });
         let e = Net::at(&name).resolve("telemetry.example.com").expect_err("blocked");
         assert_eq!(e.kind(), Some(ErrorKind::Blocked));
         assert_eq!(io::Error::from(e).kind(), io::ErrorKind::PermissionDenied);
         t.join().expect("join");
 
         let name = format!("sovereign-net-test-{}-c", std::process::id());
-        let t = fake_netd(&name, Reply::Connected { addr: Ipv4Addr::new(10, 0, 2, 10), port: 7 });
+        let t = fake_net_angel(&name, Reply::Connected { addr: Ipv4Addr::new(10, 0, 2, 10), port: 7 });
         let mut s = Net::at(&name).connect("10.0.2.10", 7).expect("connect");
         assert_eq!(s.peer, (Ipv4Addr::new(10, 0, 2, 10), 7));
         s.write_all(b"echo me").expect("write");
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(back, b"echo me");
         assert_eq!(t.join().expect("join"), Request::Connect { host: "10.0.2.10".into(), port: 7 });
 
-        let e = Net::at("sovereign-net-test-nobody-home").status().expect_err("no netd");
+        let e = Net::at("sovereign-net-test-nobody-home").status().expect_err("no net angel");
         assert!(matches!(e, Error::Io(_)), "{e}");
     }
 }

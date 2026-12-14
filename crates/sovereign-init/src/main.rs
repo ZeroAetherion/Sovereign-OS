@@ -1,7 +1,10 @@
 //! `sovereign-init`: PID 1 of Sovereign OS on the Popcorn kernel.
 //!
 //! 1. Banner and root-volume checks (the kernel already mounted PopcornFS).
-//! 2. Start the services (`sovereign-netd`) and keep them running.
+//! 2. Read the Angel manifests (`/etc/angels/*.angel`), start the Angels
+//!    under their Archangels (`gabriel-net`, `uriel-index`) and keep them
+//!    running; publish what is supervised in `/run/angels/status`
+//!    (`angelctl status`).
 //! 3. Run one session on the console: the desktop (`sovereign-compositor`)
 //!    when `/dev/dri/card0` exists, else the console shell.
 //! 4. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
@@ -20,9 +23,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sovereign_angels::{Archangel, ArchangelSpec, MANIFEST_DIR, STATUS_PATH, status};
 use sovereign_init::{
-    Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Program, SERVICE_ENV, SERVICES, Service, Session, Supervisor, Why,
-    first_session,
+    Angel, CHILD_ENV, Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session, Supervisor, Why, first_session,
 };
 use sovereign_sdk::power::{self, PowerAction};
 use sovereign_sdk::{drm, process, sysinfo};
@@ -48,9 +51,8 @@ fn main() -> ExitCode {
     );
     let mut runs = [0u32; 2];
     let mut hinted = false;
-    let mut services: Vec<Service> =
-        SERVICES.iter().filter(|p| is_file(p.path)).map(|p| Service::new(p, Instant::now())).collect();
-    start_due(&mut services);
+    let mut angels = load_angels();
+    start_due(&mut angels);
 
     loop {
         let session = sup.session();
@@ -65,7 +67,7 @@ fn main() -> ExitCode {
             }
             continue;
         };
-        let exit = wait_for(pid, &mut services);
+        let exit = wait_for(pid, &mut angels);
         let lived = started.elapsed();
         let name = session.program().name;
         match sup.decide(exit, lived) {
@@ -128,56 +130,111 @@ fn check_root() {
     }
 }
 
-/// Start program `p` (a service reads nothing from the console); its pid.
-fn spawn(p: &Program, service: bool) -> Option<u32> {
-    let mut cmd = Command::new(p.path);
-    cmd.arg0(p.argv0).env_clear().envs(SERVICE_ENV.iter().copied()).current_dir("/");
-    if service {
+/// Start the program at `path` as `argv0` (an Angel reads nothing from the
+/// console); its pid, or why it did not start.
+fn spawn(path: &str, argv0: &str, angel: bool) -> Result<u32, String> {
+    let mut cmd = Command::new(path);
+    cmd.arg0(argv0).env_clear().envs(CHILD_ENV.iter().copied()).current_dir("/");
+    if angel {
         cmd.stdin(Stdio::null());
     }
-    match cmd.spawn() {
-        // The child is reaped through `reap_any`, never through `Child`.
-        Ok(child) => Some(child.id()),
-        Err(e) => {
-            log!("cannot start {} ({}): {e}", p.name, p.path);
-            None
-        }
-    }
+    // The child is reaped through `reap_any`, never through `Child`.
+    cmd.spawn().map(|child| child.id()).map_err(|e| format!("cannot start {path}: {e}"))
 }
 
 /// Start `session`'s program; its pid and start time.
 fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
     let p = session.program();
-    let pid = spawn(p, false)?;
+    let pid = match spawn(p.path, p.argv0, false) {
+        Ok(pid) => pid,
+        Err(e) => {
+            log!("{e}");
+            return None;
+        }
+    };
     log!("started {} (pid {pid}, run {run}): {}", p.name, session.name());
     Some((pid, Instant::now()))
 }
 
-/// Start every service that is due.
-fn start_due(services: &mut [Service]) {
+/// The Angels the manifests declare, in hierarchy order; refused
+/// manifests and missing programs are logged (a missing program is
+/// recorded as absent, never started).
+fn load_angels() -> Vec<Angel> {
+    let (specs, refused) = sovereign_angels::load_dir(Path::new(MANIFEST_DIR));
+    for e in &refused {
+        log!("Michael: manifest refused: {e}");
+    }
+    log!("archangels: {}", ArchangelSpec::summary(&ArchangelSpec::hierarchy(&specs)));
     let now = Instant::now();
-    for s in services.iter_mut().filter(|s| s.is_due(now)) {
-        let p = s.program();
-        match spawn(p, true) {
-            Some(pid) => {
-                s.started(pid, now);
-                log!("started service {} (pid {pid})", p.name);
+    let angels: Vec<Angel> = specs
+        .into_iter()
+        .map(|spec| {
+            let present = is_file(&spec.exec);
+            if !present {
+                log!("{}: angel {} not supervised: {} missing", spec.archangel, spec.name, spec.exec);
             }
-            None => {
-                let delay = s.ended(now);
-                log!("service {} not started; retrying{}", p.name, delay_note(delay));
-            }
-        }
+            Angel::new(spec, present, now)
+        })
+        .collect();
+    publish(&angels);
+    angels
+}
+
+fn uptime_ms() -> Option<u64> {
+    sysinfo::read_uptime().map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Rewrite init's status record for `angelctl` (best effort: a volume that
+/// takes no writes only loses the record).
+fn publish(angels: &[Angel]) {
+    let records: Vec<status::Record> = angels.iter().map(Angel::record).collect();
+    let text = status::render(&records);
+    let path = Path::new(STATUS_PATH);
+    let tmp = path.with_extension("new");
+    let written = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&tmp, &text))
+        .and_then(|()| fs::rename(&tmp, path).or_else(|_| fs::write(path, &text)));
+    if let Err(e) = written {
+        log!("warning: cannot publish {STATUS_PATH}: {e}");
     }
 }
 
-/// Reap children until `pid` (the session) ends, restarting services that
+/// Start every Angel that is due.
+fn start_due(angels: &mut [Angel]) {
+    let now = Instant::now();
+    let mut changed = false;
+    for a in angels.iter_mut().filter(|a| a.is_due(now)) {
+        changed = true;
+        let (name, archangel) = (a.spec().name.clone(), a.spec().archangel);
+        match spawn(&a.spec().exec, a.spec().binary(), true) {
+            Ok(pid) => {
+                a.started(pid, now, uptime_ms());
+                log!("{archangel}: started angel {name} (pid {pid})");
+            }
+            Err(e) => {
+                let delay = a.ended(now, e.clone());
+                log!(
+                    "{}: angel {name} ({archangel}) not started ({e}); retrying{}",
+                    Archangel::Raphael,
+                    delay_note(delay)
+                );
+            }
+        }
+    }
+    if changed {
+        publish(angels);
+    }
+}
+
+/// Reap children until `pid` (the session) ends, restarting Angels that
 /// end meanwhile.
-fn wait_for(pid: u32, services: &mut [Service]) -> process::Exit {
+fn wait_for(pid: u32, angels: &mut [Angel]) -> process::Exit {
     loop {
-        start_due(services);
-        // Block only while no service waits for its restart time.
-        let reaped = if services.iter().any(|s| s.due().is_some()) {
+        start_due(angels);
+        // Block only while no Angel waits for its restart time.
+        let reaped = if angels.iter().any(|a| a.due().is_some()) {
             match process::try_reap_any() {
                 Ok(process::Reap::Ended(p, exit)) => Ok(Some((p, exit))),
                 Ok(process::Reap::Running) => {
@@ -193,9 +250,16 @@ fn wait_for(pid: u32, services: &mut [Service]) -> process::Exit {
         match reaped {
             Ok(Some((p, exit))) if p == pid => return exit,
             Ok(Some((p, exit))) => {
-                if let Some(s) = services.iter_mut().find(|s| s.pid() == Some(p)) {
-                    let delay = s.ended(Instant::now());
-                    log!("service {} (pid {p}) ended: {exit}; restarting{}", s.program().name, delay_note(delay));
+                if let Some(a) = angels.iter_mut().find(|a| a.pid() == Some(p)) {
+                    let delay = a.ended(Instant::now(), exit.to_string());
+                    log!(
+                        "{}: angel {} ({}, pid {p}) ended: {exit}; restarting{}",
+                        Archangel::Raphael,
+                        a.spec().name,
+                        a.spec().archangel,
+                        delay_note(delay)
+                    );
+                    publish(angels);
                 }
                 // Anything else cannot happen on Popcorn: orphans are kernel-reaped.
             }

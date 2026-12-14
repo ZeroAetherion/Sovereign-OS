@@ -1,7 +1,7 @@
 # TEST-ONLY TLS fixtures
 
 These certificates and the key exist only for tests and `--selftest`
-(`sovereign-netd`'s simulated network). Nothing outside tests trusts them:
+(`gabriel-net-angel`'s simulated network). Nothing outside tests trusts them:
 real connections use the public roots (`webpki-roots`).
 
 - `ca.der`: "Sovereign OS ca (TEST ONLY)", ECDSA P-256, CA, valid 2025-01-01..2125-01-01

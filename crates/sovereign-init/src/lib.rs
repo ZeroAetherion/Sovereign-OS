@@ -16,14 +16,20 @@
 //! exit code ([`sovereign_sdk::session`]): 200 power off, 201 restart,
 //! 202 console, 203 desktop; anything else restarts it with back-off.
 //!
-//! Beside the session, init keeps *services* running (`sovereign-netd`):
-//! started before the first session, restarted with back-off when they end,
-//! never switched or stopped by a session.
+//! Beside the session, init keeps the *Angels* running: the programs the
+//! `*.angel` manifests in `/etc/angels` declare ([`sovereign_angels`]),
+//! grouped under their Archangel (`gabriel-net` under Gabriel,
+//! `uriel-index` under Uriel). They start before the first session, are
+//! restarted with back-off when they end (Raphael's crash recovery), are
+//! never switched or stopped by a session, and init publishes what it
+//! supervises for `angelctl` ([`Angel::record`]).
 
 #![forbid(unsafe_code)]
 
 use std::time::{Duration, Instant};
 
+use sovereign_angels::AngelSpec;
+use sovereign_angels::status::{Record, State};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::process::Exit;
 use sovereign_sdk::session::Handoff;
@@ -44,15 +50,6 @@ pub const COMPOSITOR: Program =
     Program { name: "sovereign-compositor", path: "/bin/sovereign-compositor", argv0: "sovereign-compositor" };
 /// The console shell.
 pub const SHELL: Program = Program { name: "sovereign-sh", path: "/bin/sovereign-sh", argv0: "sh" };
-
-/// The network daemon (a service).
-pub const NETD: Program = Program { name: "sovereign-netd", path: "/bin/sovereign-netd", argv0: "sovereign-netd" };
-
-/// The file index (a service).
-pub const FSD: Program = Program { name: "sovereign-fsd", path: "/bin/sovereign-fsd", argv0: "sovereign-fsd" };
-
-/// Services init keeps running beside the session.
-pub const SERVICES: &[Program] = &[NETD, FSD];
 
 /// What runs on the console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,28 +85,44 @@ pub const fn first_session(display: bool, compositor: bool) -> Session {
     if display && compositor { Session::Desktop } else { Session::Console }
 }
 
-/// Every program init may start (checked at boot).
-pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL, NETD, FSD];
+/// The session programs (checked at boot; the Angels come from manifests).
+pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL];
 
-/// One service: its process, if running, and when to start it again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Service {
-    program: &'static Program,
+/// One Angel under supervision: its manifest, its process if running, and
+/// when to start it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Angel {
+    spec: AngelSpec,
+    present: bool,
     pid: Option<u32>,
     started: Option<Instant>,
+    since_ms: Option<u64>,
     due: Option<Instant>,
     backoff: Backoff,
+    starts: u32,
+    last_exit: Option<String>,
 }
 
-impl Service {
-    /// `program`, due to start at `now`.
-    pub const fn new(program: &'static Program, now: Instant) -> Self {
-        Self { program, pid: None, started: None, due: Some(now), backoff: Backoff { quick_exits: 0 } }
+impl Angel {
+    /// `spec`, due to start at `now` if its program is `present` (an absent
+    /// one is recorded but never started).
+    pub fn new(spec: AngelSpec, present: bool, now: Instant) -> Self {
+        Self {
+            spec,
+            present,
+            pid: None,
+            started: None,
+            since_ms: None,
+            due: present.then_some(now),
+            backoff: Backoff::default(),
+            starts: 0,
+            last_exit: None,
+        }
     }
 
-    /// The program.
-    pub const fn program(&self) -> &'static Program {
-        self.program
+    /// Its manifest.
+    pub const fn spec(&self) -> &AngelSpec {
+        &self.spec
     }
 
     /// Its process, while it runs.
@@ -117,7 +130,7 @@ impl Service {
         self.pid
     }
 
-    /// When it is to be started again (`None` while it runs).
+    /// When it is to be started again (`None` while it runs or is absent).
     pub const fn due(&self) -> Option<Instant> {
         self.due
     }
@@ -127,27 +140,48 @@ impl Service {
         self.due.is_some_and(|d| d <= now)
     }
 
-    /// It was started as `pid` at `now`.
-    pub fn started(&mut self, pid: u32, now: Instant) {
+    /// It was started as `pid` at `now`, `uptime_ms` into the boot.
+    pub fn started(&mut self, pid: u32, now: Instant, uptime_ms: Option<u64>) {
         self.pid = Some(pid);
         self.started = Some(now);
+        self.since_ms = uptime_ms;
         self.due = None;
+        self.starts = self.starts.saturating_add(1);
     }
 
-    /// It ended (or could not start) at `now`: the restart delay, by the
-    /// session back-off rules.
-    pub fn ended(&mut self, now: Instant) -> Duration {
+    /// It ended with `exit` (or could not start: `exit` says why) at `now`:
+    /// the restart delay, by the session back-off rules.
+    pub fn ended(&mut self, now: Instant, exit: String) -> Duration {
         let lived = self.started.map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
         let delay = self.backoff.on_exit(lived);
         self.pid = None;
         self.started = None;
         self.due = Some(now + delay);
+        self.last_exit = Some(exit);
         delay
+    }
+
+    /// Its line in init's status record.
+    pub fn record(&self) -> Record {
+        let state = match (self.present, self.pid) {
+            (false, _) => State::Absent,
+            (true, Some(_)) => State::Running,
+            (true, None) => State::Waiting,
+        };
+        Record {
+            name: self.spec.name.clone(),
+            archangel: self.spec.archangel,
+            state,
+            pid: self.pid,
+            starts: self.starts,
+            since_ms: self.since_ms,
+            last_exit: self.last_exit.clone(),
+        }
     }
 }
 
-/// Environment every session starts with.
-pub const SERVICE_ENV: &[(&str, &str)] =
+/// Environment every session and Angel starts with.
+pub const CHILD_ENV: &[(&str, &str)] =
     &[("PATH", "/bin:/sbin"), ("HOME", "/root"), ("USER", "root"), ("SHELL", "/bin/sh"), ("TERM", "linux")];
 
 /// Lifetime after which a session counts as healthy and its back-off resets.
@@ -268,6 +302,8 @@ impl Supervisor {
 
 #[cfg(test)]
 mod tests {
+    use sovereign_angels::Archangel;
+
     use super::*;
 
     const LONG: Duration = Duration::from_secs(30);
@@ -337,23 +373,56 @@ mod tests {
         assert_eq!(s.decide(Exit::Code(203), LONG), Decision::Switch(Session::Desktop, Why::Requested));
     }
 
+    fn net() -> AngelSpec {
+        AngelSpec {
+            name: "gabriel-net".into(),
+            archangel: Archangel::Gabriel,
+            exec: "/bin/gabriel-net-angel".into(),
+            description: String::new(),
+        }
+    }
+
     #[test]
-    fn services_restart_with_back_off() {
+    fn angels_restart_with_back_off() {
         let t0 = Instant::now();
-        let mut s = Service::new(&NETD, t0);
-        assert!(s.is_due(t0));
-        s.started(42, t0);
-        assert_eq!(s.pid(), Some(42));
-        assert!(!s.is_due(t0 + LONG));
-        assert_eq!(s.ended(t0 + QUICK), MIN_BACKOFF);
-        assert_eq!(s.pid(), None);
-        assert!(!s.is_due(t0 + QUICK));
-        assert!(s.is_due(t0 + QUICK + MIN_BACKOFF));
+        let mut a = Angel::new(net(), true, t0);
+        assert!(a.is_due(t0));
+        assert_eq!(a.record().state, State::Waiting);
+        a.started(42, t0, Some(900));
+        assert_eq!(a.pid(), Some(42));
+        assert_eq!(
+            a.record(),
+            Record {
+                name: "gabriel-net".into(),
+                archangel: Archangel::Gabriel,
+                state: State::Running,
+                pid: Some(42),
+                starts: 1,
+                since_ms: Some(900),
+                last_exit: None,
+            }
+        );
+        assert!(!a.is_due(t0 + LONG));
+        assert_eq!(a.ended(t0 + QUICK, "exit status 1".into()), MIN_BACKOFF);
+        assert_eq!(a.pid(), None);
+        assert_eq!(a.record().state, State::Waiting);
+        assert_eq!(a.record().last_exit.as_deref(), Some("exit status 1"));
+        assert!(!a.is_due(t0 + QUICK));
+        assert!(a.is_due(t0 + QUICK + MIN_BACKOFF));
         // Failing to start counts as a quick exit.
-        assert_eq!(s.ended(t0 + LONG), MIN_BACKOFF * 2);
-        s.started(43, t0 + LONG);
-        assert_eq!(s.ended(t0 + LONG * 2), Duration::ZERO, "a healthy run restarts at once");
-        assert!(SERVICES.iter().all(|p| PROGRAMS.contains(p)));
+        assert_eq!(a.ended(t0 + LONG, "not started".into()), MIN_BACKOFF * 2);
+        a.started(43, t0 + LONG, None);
+        assert_eq!(a.record().starts, 2);
+        assert_eq!(a.ended(t0 + LONG * 2, "signal 9".into()), Duration::ZERO, "a healthy run restarts at once");
+    }
+
+    #[test]
+    fn absent_angels_are_recorded_never_started() {
+        let t0 = Instant::now();
+        let a = Angel::new(net(), false, t0);
+        assert!(!a.is_due(t0 + LONG));
+        assert_eq!(a.due(), None);
+        assert_eq!(a.record().state, State::Absent);
     }
 
     #[test]
@@ -364,7 +433,7 @@ mod tests {
         for p in PROGRAMS {
             assert!(p.path.starts_with('/'));
         }
-        assert!(SERVICE_ENV.iter().any(|(k, _)| *k == "PATH"));
+        assert!(CHILD_ENV.iter().any(|(k, _)| *k == "PATH"));
         assert_eq!(Session::Desktop.program().path, "/bin/sovereign-compositor");
         assert_eq!(Session::Console.program().argv0, "sh");
     }

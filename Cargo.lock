@@ -392,6 +392,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "gabriel-net-angel"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "rustls",
+ "smoltcp",
+ "sovereign-net",
+ "sovereign-sdk",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -974,9 +985,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sovereign-angels",
  "sovereign-blake3",
  "sovereign-fs-ux",
  "sovereign-net",
+ "sovereign-sdk",
+]
+
+[[package]]
+name = "sovereign-angels"
+version = "0.1.0"
+dependencies = [
  "sovereign-sdk",
 ]
 
@@ -1014,6 +1033,7 @@ dependencies = [
 name = "sovereign-fs-ux"
 version = "0.1.0"
 dependencies = [
+ "sovereign-angels",
  "sovereign-blake3",
  "sovereign-client",
  "sovereign-gfx",
@@ -1029,6 +1049,7 @@ version = "0.1.0"
 name = "sovereign-init"
 version = "0.1.0"
 dependencies = [
+ "sovereign-angels",
  "sovereign-sdk",
 ]
 
@@ -1050,17 +1071,6 @@ dependencies = [
  "rustls-rustcrypto",
  "sovereign-sdk",
  "webpki-roots",
-]
-
-[[package]]
-name = "sovereign-netd"
-version = "0.1.0"
-dependencies = [
- "heapless",
- "rustls",
- "smoltcp",
- "sovereign-net",
- "sovereign-sdk",
 ]
 
 [[package]]
@@ -1329,6 +1339,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sovereign-ai",
+ "sovereign-angels",
  "sovereign-compositor",
  "sovereign-drmtest",
  "sovereign-fs-ux",

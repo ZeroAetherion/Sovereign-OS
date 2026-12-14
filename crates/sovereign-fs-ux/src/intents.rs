@@ -4,8 +4,8 @@
 //!
 //! | intent          | served by         | who may call | fields | reply |
 //! |-----------------|-------------------|--------------|--------|-------|
-//! | `app.fs.search` | `sovereign-fsd`   | any (`PUBLIC`) | 0 `query` str <= 256, 1 `limit` u64 | hits: result = count, data = [`format_hits`] |
-//! | `app.fs.status` | `sovereign-fsd`   | any | 0 `verbose` bool | result = files indexed, data = a summary line |
+//! | `app.fs.search` | `uriel-index-angel`   | any (`PUBLIC`) | 0 `query` str <= 256, 1 `limit` u64 | hits: result = count, data = [`format_hits`] |
+//! | `app.fs.status` | `uriel-index-angel`   | any | 0 `verbose` bool | result = files indexed, data = a summary line |
 //! | `app.fs.open`   | `sovereign-files` | any | 0 `title` str, 1 `dir` str | result 0 + the chosen path, or `-ECANCELED` |
 //! | `app.fs.save`   | `sovereign-files` | any | 0 `title`, 1 `dir`, 2 `name` str | result 0 + the chosen path (not created), or `-ECANCELED` |
 //! | `app.fs.browse` | `sovereign-files` | its parent (the shell), by `GRANT` | 0 `path` str | result 0 once the window shows |

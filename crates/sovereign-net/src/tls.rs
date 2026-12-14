@@ -2,7 +2,7 @@
 //!
 //! `rustls` with the pure-Rust RustCrypto provider (`rustls-rustcrypto`)
 //! behind its `CryptoProvider`; no TLS 1.2, no C. The handshake, the keys
-//! and the plaintext stay in the program: netd only carries ciphertext.
+//! and the plaintext stay in the program: the net angel only carries ciphertext.
 //! Certificates are checked against the public roots (`webpki-roots`), or,
 //! in tests, against a given CA.
 

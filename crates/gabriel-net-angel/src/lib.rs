@@ -1,15 +1,15 @@
-//! `sovereign-netd`: the user-space TCP/IP stack of Sovereign OS.
+//! `gabriel-net-angel`: Gabriel's network Angel, the user-space TCP/IP stack of Sovereign OS.
 //!
 //! * [`link::FrameLink`]: whole Ethernet frames in and out of a NIC (on
 //!   Popcorn v3.2.0+: a raw lane of `/dev/popcorn-net`, [`popcorn`];
-//!   without one netd serves its socket offline);
+//!   without one the net angel serves its socket offline);
 //! * [`stack::Stack`]: smoltcp over the link, DHCPv4, DNS through the
 //!   leased servers, TCP;
 //! * [`policy::Policy`]: the telemetry sinkhole and the deny list, checked
 //!   before anything leaves the machine;
 //! * [`server::Server`]: the private `AF_UNIX` socket programs use through
 //!   `sovereign-net` (resolve, connect, then a plain byte stream). TLS runs
-//!   in the programs: netd never sees keys or plaintext;
+//!   in the programs: the net angel never sees keys or plaintext;
 //! * [`mock`]: a simulated LAN (DHCP, DNS, a TCP echo and a TLS 1.3 HTTPS
 //!   server with a test CA) for tests and [`selftest`].
 
@@ -37,7 +37,7 @@ fn check(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.to_string()) }
 }
 
-/// The whole path on a simulated LAN, through a real socket: netd on a
+/// The whole path on a simulated LAN, through a real socket: the net angel on a
 /// thread at the abstract socket `socket`, `sovereign-net` as the client.
 /// DHCP lease, DNS lookup, sinkholed name, denied port, TCP echo, TLS 1.3
 /// with a verified test certificate (and a refused one), HTTP over it; the
@@ -46,7 +46,7 @@ fn check(ok: bool, what: &str) -> Result<(), String> {
 pub fn selftest(socket: &str) -> Result<String, String> {
     let stack = Stack::new(SimLink::default(), Policy::builtin());
     let mut server = Server::bind(socket, Some(stack)).map_err(|e| format!("bind @{socket}: {e}"))?;
-    // netd here, the client on a thread (netd's poller stays on this one).
+    // The net angel here, the client on a thread (the net angel's poller stays on this one).
     let name = socket.to_string();
     let client = std::thread::spawn(move || run_client(&name));
     let mut log = Vec::new();
@@ -55,7 +55,7 @@ pub fn selftest(socket: &str) -> Result<String, String> {
         if Instant::now() > deadline {
             return Err("the selftest client did not finish in 60 s".into());
         }
-        server.run_once(Duration::from_millis(5)).map_err(|e| format!("netd: {e}"))?;
+        server.run_once(Duration::from_millis(5)).map_err(|e| format!("net angel: {e}"))?;
         log.extend(server.take_log());
     }
     let summary = client.join().map_err(|_| "the selftest client panicked".to_string())??;
@@ -133,7 +133,7 @@ fn run_client(socket: &str) -> Result<String, String> {
 mod tests {
     #[test]
     fn selftest_on_the_simulated_lan() {
-        let socket = format!("sovereign-netd-test-{}", std::process::id());
+        let socket = format!("gabriel-net-angel-test-{}", std::process::id());
         let summary = super::selftest(&socket).expect("selftest");
         assert!(summary.contains("TLS 1.3"), "{summary}");
     }

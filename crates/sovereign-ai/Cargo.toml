@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 sovereign-sdk.workspace = true
+sovereign-angels.workspace = true
 sovereign-net.workspace = true
 sovereign-fs-ux.workspace = true
 sovereign-blake3.workspace = true

@@ -29,6 +29,7 @@ use sovereign_ai::decks::{self, DeckId, Profile};
 use sovereign_ai::ipc::{Event, Login, Request};
 use sovereign_ai::oauth;
 use sovereign_ai::provider::ProviderId;
+use sovereign_ai::tools::Tier;
 use sovereign_gfx::{Canvas, Color, Rect};
 
 use crate::input::{KeyPress, keys};
@@ -311,16 +312,23 @@ pub fn hide_markers(text: &str) -> String {
     out
 }
 
-/// A tool's line: `summary (tier N)`, or for a decided action
-/// `create /x (3 bytes) (approved · tier 2)` (the engine's summary ends in
-/// `(approved)` or `(denied)`).
-fn tool_line(summary: &str, tier: u8) -> String {
+/// A tool's line with the worker that ran it: `summary (Scout · tier 1)`,
+/// or for a decided action `create /x (3 bytes) (approved · Scribe · tier 2)`
+/// (the engine's summary ends in `(approved)` or `(denied)`).
+fn tool_line(summary: &str, tier: Tier) -> String {
+    let (worker, n) = (tier.worker(), tier.number());
     for outcome in ["approved", "denied"] {
         if let Some(what) = summary.strip_suffix(&format!(" ({outcome})")) {
-            return format!("{what} ({outcome} \u{b7} tier {tier})");
+            return format!("{what} ({outcome} \u{b7} {worker} \u{b7} tier {n})");
         }
     }
-    format!("{summary} (tier {tier})")
+    format!("{summary} ({worker} \u{b7} tier {n})")
+}
+
+/// The approval prompt's first line: `Tier 2 Scribe at Michael's gate: SUMMARY`.
+fn approval_head(tier: u8, summary: &str) -> String {
+    let worker = Tier::from_number(tier).map_or_else(String::new, |t| format!(" {}", t.worker()));
+    format!("Tier {tier}{worker} at {}'s gate: {summary}", sovereign_ai::tools::GATE)
 }
 
 /// One drawn line of the conversation.
@@ -469,7 +477,7 @@ impl Assistant {
             }
             Event::Tool { tier, summary } => {
                 self.answering = false;
-                self.items.push(Item::Tool(tool_line(&summary, tier.number())));
+                self.items.push(Item::Tool(tool_line(&summary, tier)));
                 self.log.push(format!("quick box: tool ran ({tier})"));
             }
             Event::Approval { id, tier, tool: _, summary, diff } => {
@@ -773,7 +781,7 @@ impl Assistant {
             }
         }
         if let Some(a) = &self.approval {
-            let head = format!("Tier {} action: {}", a.tier, a.summary);
+            let head = approval_head(a.tier, &a.summary);
             wrap(&head, cells, "? ", "  ", theme::WARN, &mut out);
             let diff: Vec<&str> = a.diff.lines().collect();
             for l in diff.iter().take(MAX_DIFF_LINES) {
@@ -1059,16 +1067,17 @@ mod tests {
             t,
             [
                 "> Save a note",
-                "* system_info (tier 1)",
+                "* system_info (Scout \u{b7} tier 1)",
                 "I will save it.",
-                "? Tier 2 action: create /tmp/n.txt (3 bytes)",
+                "? Tier 2 Scribe at Michael's gate: create /tmp/n.txt (3",
+                "  bytes)",
                 "--- /dev/null",
                 "+++ b/tmp/n.txt",
                 "@@ -0,0 +1 @@",
                 "+hi",
             ]
         );
-        assert_eq!(lines[7].color, theme::DIFF_ADD);
+        assert_eq!(lines[8].color, theme::DIFF_ADD);
         a.decide(true);
         assert_eq!(a.take_requests(), [Request::Decide { id: 1, approve: true }]);
         assert!(a.approval().is_none() && a.busy());
@@ -1079,10 +1088,11 @@ mod tests {
         assert_eq!(a.items().last(), Some(&Item::Answer("Saved.".into())));
         assert_eq!(
             a.items()[a.items().len() - 2],
-            Item::Tool("create /tmp/n.txt (3 bytes) (approved \u{b7} tier 2)".into())
+            Item::Tool("create /tmp/n.txt (3 bytes) (approved \u{b7} Scribe \u{b7} tier 2)".into())
         );
-        assert_eq!(tool_line("delete /x (denied)", 3), "delete /x (denied \u{b7} tier 3)");
-        assert_eq!(tool_line("system_info", 1), "system_info (tier 1)");
+        assert_eq!(tool_line("delete /x (denied)", Tier::Guarded), "delete /x (denied \u{b7} Sentinel \u{b7} tier 3)");
+        assert_eq!(tool_line("system_info", Tier::Inspect), "system_info (Scout \u{b7} tier 1)");
+        assert_eq!(approval_head(3, "delete /x"), "Tier 3 Sentinel at Michael's gate: delete /x");
         for (w, h) in [(1280, 800), (2560, 1440), (3840, 2160)] {
             assert!(Metrics::for_screen(w, h).font.has('\u{b7}'), "the font draws the middle dot");
         }

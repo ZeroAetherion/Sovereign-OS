@@ -6,6 +6,8 @@
 //! for this boot, sent only to the provider that issued them. Times are
 //! seconds on the caller's monotonic clock, so tests drive them.
 
+use sovereign_angels::Worker;
+
 use crate::config::Config;
 use crate::engine::Engine;
 use crate::ipc::{Event, Login};
@@ -32,7 +34,7 @@ impl Pending {
     }
 }
 
-/// The sign-in state of the daemon.
+/// The sign-in state of the assistant.
 #[derive(Default)]
 pub struct SignIn {
     pending: Option<Pending>,
@@ -237,7 +239,10 @@ impl SignIn {
             Step::Done(t) => {
                 engine.learn_secret(&t.access);
                 config.github = Some(t.access);
-                engine.audit("login", "signed in to github (a token, in RAM for this boot)");
+                engine.audit(
+                    "login",
+                    &format!("{}: signed in to github (a token, in RAM for this boot)", Worker::Watcher),
+                );
                 vec![Event::Status("Signed in to GitHub".into()), accounts(config)]
             }
             Step::Failed(e) => failed(engine, &format!("GitHub: {e}")),
@@ -275,7 +280,7 @@ impl SignIn {
             .map_err(|e| engine.redact(&format!("Google token refresh: {e}")))?;
         self.store_google(engine, config, client, t, now);
         engine.set_provider(config.get(ProviderId::Gemini).build());
-        engine.audit("login", "Google token refreshed");
+        engine.audit("login", &format!("{}: Google token refreshed", Worker::Watcher));
         Ok(())
     }
 }

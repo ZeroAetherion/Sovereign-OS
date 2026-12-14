@@ -1,4 +1,4 @@
-//! netd's private socket: one session per client connection.
+//! The net angel's private socket: one session per client connection.
 //!
 //! A session reads one [`Request`]. `Status` and `Resolve` are answered
 //! and the session ends. `Connect` resolves the host (through the

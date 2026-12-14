@@ -24,7 +24,7 @@ use crate::provider::{Delta, Message, Part, Provider, Role, Stop, ToolCall, Tool
 use crate::secret::{Redactor, Secret};
 use crate::snapshot::Snapshots;
 use crate::sse;
-use crate::tools::{Plan, RESULT_LIMIT, Tier, Tools, specs};
+use crate::tools::{GATE, Plan, RESULT_LIMIT, Tier, Tools, specs};
 use crate::transport::Transport;
 
 /// Most model turns per question.
@@ -301,7 +301,7 @@ impl Engine {
         let call = p.calls[p.next].clone();
         let tier = p.plan.tier;
         let (content, is_error) = if approve {
-            self.audit("approval", &format!("#{id} approved: {}", p.approval.summary));
+            self.audit("approval", &format!("#{id} approved at {GATE}'s gate: {}", p.approval.summary));
             let snap = if tier == Tier::Guarded {
                 let paths: Vec<&str> = p.plan.paths.iter().map(String::as_str).collect();
                 match self.snapshots.take(&paths) {
@@ -345,7 +345,7 @@ impl Engine {
                 }
             }
         } else {
-            self.audit("approval", &format!("#{id} denied: {}", p.approval.summary));
+            self.audit("approval", &format!("#{id} denied at {GATE}'s gate: {}", p.approval.summary));
             ("The person denied this action. Do not retry it unless they ask.".to_string(), true)
         };
         sink(Event::Tool {
@@ -476,7 +476,10 @@ impl Engine {
                         summary: self.redactor.redact(&plan.summary),
                         diff: self.redactor.redact(&plan.diff),
                     };
-                    self.audit("approval", &format!("#{id} requested ({}): {}", plan.tier, approval.summary));
+                    self.audit(
+                        "approval",
+                        &format!("#{id} requested ({}) at {GATE}'s gate: {}", plan.tier, approval.summary),
+                    );
                     let _ = self.history.record("tool", &format!("approval requested: {}", approval.summary));
                     self.pending = Some(Pending { calls, next: i, results, plan, approval: approval.clone(), round });
                     return Some(Outcome::Approval(approval));

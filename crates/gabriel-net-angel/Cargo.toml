@@ -1,6 +1,6 @@
 [package]
-name = "sovereign-netd"
-description = "Sovereign OS network daemon: smoltcp TCP/IP over a raw-frame link, DHCPv4, DNS with a telemetry sinkhole, a deny list, and a private socket for programs (sovereign-net); TLS stays in the programs"
+name = "gabriel-net-angel"
+description = "Gabriel's network Angel of Sovereign OS: smoltcp TCP/IP over a raw-frame link, DHCPv4, DNS with a telemetry sinkhole, a deny list, and a private socket for programs (sovereign-net); TLS stays in the programs"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

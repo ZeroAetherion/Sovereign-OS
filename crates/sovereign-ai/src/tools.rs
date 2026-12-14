@@ -1,13 +1,14 @@
-//! What the model may do, and at which tier.
+//! What the model may do, and at which tier (and which worker carries it
+//! out: [`Tier::worker`]; Tiers 2 and 3 pass Michael's gate, [`GATE`]).
 //!
-//! * **Tier 1, inspect** (runs at once): `system_info`, `hardware`,
+//! * **Tier 1, inspect** (runs at once, a Scout): `system_info`, `hardware`,
 //!   `list_processes`, `network_status`, `list_dir`, `read_file`,
-//!   `search_files` (the file index of `sovereign-fsd`: hits carry a BLAKE3
+//!   `search_files` (the file index of `uriel-index-angel`: hits carry a BLAKE3
 //!   hash, and an answer may cite a file only as `[[file:PATH@HASH16]]` of
 //!   a hit, checked again before it is shown).
-//! * **Tier 2, confirm** (runs after the person approves a diff):
+//! * **Tier 2, confirm** (a Scribe; runs after the person approves a diff):
 //!   `write_file` outside system directories.
-//! * **Tier 3, guarded** (approval, then a snapshot of everything it can
+//! * **Tier 3, guarded** (a Sentinel: approval, then a snapshot of everything it can
 //!   touch, then it runs; the snapshot can roll it back): `delete_path`,
 //!   and `write_file` under `/etc`, `/bin`, `/sbin`, `/usr`, `/lib*`,
 //!   `/opt`, `/var` or directly under `/`.
@@ -21,6 +22,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
+use sovereign_angels::{Archangel, Worker};
 use sovereign_fs_ux::index::{self, Index};
 use sovereign_fs_ux::intents::{self, MAX_HITS, MAX_QUERY, WireHit};
 use sovereign_fs_ux::policy::Policy;
@@ -63,9 +65,31 @@ impl Tier {
     }
 }
 
+impl Tier {
+    /// The worker that carries it out: a Scout inspects (1), a Scribe
+    /// writes (2), a Sentinel guards a hard-to-undo change (3).
+    pub fn worker(self) -> Worker {
+        match self {
+            Self::Inspect => Worker::Scout,
+            Self::Confirm => Worker::Scribe,
+            Self::Guarded => Worker::Sentinel,
+        }
+    }
+
+    /// The Archangel whose gate it passes: Michael for tiers 2 and 3 (the
+    /// person approves a diff first), none for an inspection.
+    pub fn gate(self) -> Option<Archangel> {
+        (self != Self::Inspect).then_some(GATE)
+    }
+}
+
+/// The Archangel of the Tier-2/Tier-3 approval gates.
+pub const GATE: Archangel = Archangel::Michael;
+
+/// `tier 2, Scribe`.
 impl fmt::Display for Tier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "tier {}", self.number())
+        write!(f, "tier {}, {}", self.number(), self.worker())
     }
 }
 
@@ -118,7 +142,7 @@ fn under(path: &str, dir: &str) -> bool {
 /// Where `search_files` looks.
 #[derive(Debug, Clone)]
 pub enum Search {
-    /// `app.fs.search` on `/dev/popcorn-bus` (`sovereign-fsd`).
+    /// `app.fs.search` on `/dev/popcorn-bus` (`uriel-index-angel`).
     Bus,
     /// A fresh index of a tree, built for each search (tests, self-tests).
     Local(Policy),
@@ -136,7 +160,7 @@ pub struct Tools {
     pub state_dir: PathBuf,
     /// The AI's keys: never read.
     pub keys_dir: PathBuf,
-    /// netd's socket, for `network_status`.
+    /// The net angel's socket, for `network_status`.
     pub net_socket: String,
     /// The hardware profile the compositor probed (it holds the display,
     /// input and network devices; this process keeps no device capability).

@@ -1,11 +1,11 @@
-//! The `sovereign-netd` protocol (no I/O).
+//! The `gabriel-net-angel` protocol (no I/O).
 //!
-//! A program connects to netd's abstract socket ([`SOCKET`]) and sends one
+//! A program connects to the net angel's abstract socket ([`SOCKET`]) and sends one
 //! request. `Resolve` and `Status` are answered and the connection ends.
 //! `Connect` is answered with `Connected` (or an `Error`), and from then
 //! on the socket *is* the TCP stream: bytes written to it go to the remote
 //! host, bytes from the remote host come back, end-of-stream either way is
-//! a TCP close. netd shuttles bytes and never looks into them: TLS runs in
+//! a TCP close. The net angel shuttles bytes and never looks into them: TLS runs in
 //! the program ([`crate::tls`]).
 //!
 //! Frames: `op: u8`, `len: u16` (little-endian, <= [`MAX_PAYLOAD`]), then
@@ -14,7 +14,7 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 
-/// netd's abstract socket name.
+/// The net angel's abstract socket name.
 pub const SOCKET: &str = "sovereign/net-1";
 /// Largest payload of one frame.
 pub const MAX_PAYLOAD: usize = 1024;
@@ -33,7 +33,7 @@ mod op {
     pub const ERROR: u8 = 0x8f;
 }
 
-/// What a program asks netd.
+/// What a program asks the net angel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// The IPv4 addresses of a host name.
@@ -43,7 +43,7 @@ pub enum Request {
     },
     /// Open a TCP connection; the socket becomes the stream.
     Connect {
-        /// Host name (resolved by netd) or a dotted IPv4 address.
+        /// Host name (resolved by the net angel) or a dotted IPv4 address.
         host: String,
         /// TCP port.
         port: u16,
@@ -52,7 +52,7 @@ pub enum Request {
     Status,
 }
 
-/// Why netd refused or failed a request.
+/// Why the net angel refused or failed a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
     /// No network link (no NIC, no Net capability, or no raw lane) or
@@ -68,7 +68,7 @@ pub enum ErrorKind {
     TimedOut,
     /// Not a valid request (bad name, port 0, ...).
     BadRequest,
-    /// netd is at its connection limit.
+    /// The net angel is at its connection limit.
     Busy,
 }
 
@@ -124,7 +124,7 @@ pub enum LinkState {
     Up,
 }
 
-/// netd's status.
+/// The net angel's status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     /// The link.
@@ -168,7 +168,7 @@ impl Status {
     }
 }
 
-/// What netd answers.
+/// What the net angel answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     /// The addresses of a name (at least one).
@@ -183,13 +183,13 @@ pub enum Reply {
         /// The remote port.
         port: u16,
     },
-    /// netd's status.
+    /// The net angel's status.
     Status(Status),
     /// A refusal or failure.
     Error {
         /// Why.
         kind: ErrorKind,
-        /// Detail for people (never secrets: netd sees none).
+        /// Detail for people (never secrets: the net angel sees none).
         message: String,
     },
 }
@@ -200,7 +200,7 @@ pub struct DecodeError(pub &'static str);
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "bad netd frame: {}", self.0)
+        write!(f, "bad net-angel frame: {}", self.0)
     }
 }
 
@@ -288,7 +288,7 @@ fn split(buf: &[u8]) -> Result<Option<Frame<'_>>, DecodeError> {
     Ok(Some((buf[0], &buf[3..3 + len], 3 + len)))
 }
 
-/// Whether `name` is a host name netd will look up: 1..=253 bytes of
+/// Whether `name` is a host name the net angel will look up: 1..=253 bytes of
 /// letters, digits, `-` and `.`, labels of 1..=63 bytes.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
