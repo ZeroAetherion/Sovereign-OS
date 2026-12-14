@@ -96,7 +96,7 @@ mod tests {
             "/proc",
             "/proc/1/maps",
             "/sys/class",
-            "/dev/popcorn-bus",
+            "/dev/aetherion-bus",
             "/boot/rootfs.img",
             "/etc/sovereign-ai/keys",
             "/var/lib/sovereign-ai/audit.jsonl",

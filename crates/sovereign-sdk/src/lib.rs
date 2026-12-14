@@ -1,6 +1,6 @@
 //! # sovereign-sdk
 //!
-//! Typed wrappers between Sovereign OS user space and the Popcorn v3.2.1
+//! Typed wrappers between Sovereign OS user space and the Aetherion v3.2.1
 //! kernel's Linux x86-64 personality. Every other Sovereign crate is
 //! `#![forbid(unsafe_code)]` and reaches the kernel only through this crate
 //! (or Rust `std`).
@@ -24,12 +24,12 @@
 //! * [`poll`]: waiting on several of those at once (`epoll`).
 //! * [`pty`]: pseudo-terminals: a program started on one as the leader
 //!   of its own session, and ending that whole session.
-//! * [`net`]: `/dev/popcorn-net`: NICs, the kernel's blackhole rules and
+//! * [`net`]: `/dev/aetherion-net`: NICs, the kernel's blackhole rules and
 //!   raw-frame lanes.
 //! * [`caps`]: the kernel capabilities this process holds
-//!   (`PR_POPCORN_CAPS`): list, drop, scope its children.
-//! * [`snapshot`]: PopcornFS directory snapshots and rollback.
-//! * [`bus`]: `/dev/popcorn-bus`: call typed intents by name, serve
+//!   (`PR_AETHERION_CAPS`): list, drop, scope its children.
+//! * [`snapshot`]: AetherionFS directory snapshots and rollback.
+//! * [`bus`]: `/dev/aetherion-bus`: call typed intents by name, serve
 //!   `app.*` intents of one's own.
 //!
 //! ## Unsafe policy
@@ -43,8 +43,8 @@
 //! write, and the `setsid` + `TIOCSCTTY` hook a child runs between `fork`
 //! and `exec`.
 //!
-//! Popcorn's own interfaces are written from its ABI documents
-//! (`docs/abi/*.md` in the pinned kernel), never by linking a Popcorn
+//! Aetherion's own interfaces are written from its ABI documents
+//! (`docs/abi/*.md` in the pinned kernel), never by linking an Aetherion
 //! crate.
 
 #![deny(unsafe_code)]

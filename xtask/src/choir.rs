@@ -8,10 +8,10 @@
 //!    workspace crate; every binary named `*-angel` has a manifest.
 //! 2. No crate or program is named in the Unix `*d` style: a crate or binary
 //!    name ending in `d` must be an ordinary word listed in [`WORDS_ENDING_IN_D`].
-//! 3. Nothing git would commit (outside `kernel/popcorn`, which is
-//!    Popcorn's) uses the retired vocabulary: [`RETIRED_WORD`] in any case,
-//!    or one of [`RETIRED_NAMES`] as a word of its own (the old `*d` names
-//!    and the crates the Kingdom renamed).
+//! 3. Nothing git would commit (outside `kernel/aetherion`, which is
+//!    Aetherion's) uses the retired vocabulary: one of [`RETIRED_WORDS`] in
+//!    any case, or one of [`RETIRED_NAMES`] as a word of its own (the old
+//!    `*d` names and the crates the Kingdom renamed).
 //!
 //! This file is the one place that spells the retired terms.
 
@@ -21,8 +21,12 @@ use std::process::Command;
 
 use crate::{Result, root};
 
-/// The retired word for a long-running background program (any case).
-const RETIRED_WORD: &str = "daemon";
+/// Retired words, matched anywhere in any case: the Unix word for a
+/// long-running background program, and the kernel's name before Aetherion
+/// v4.0.0 (the same repository, `Zero19-85/Aetherion`, renamed with its
+/// crates, devices and formats; its v3.x tags and issues #1-#22 predate the
+/// rename).
+const RETIRED_WORDS: &[&str] = &["daemon", "popcorn"];
 /// Retired names, matched as whole words (between characters that are not
 /// ASCII letters or digits): the old `*d` programs and their constants, and
 /// the crates renamed into the Kingdom (now `dominion-init`, `cherub-blake3`,
@@ -105,8 +109,9 @@ fn word_byte(b: u8) -> bool {
 pub fn retired_terms(text: &str) -> Vec<(usize, &'static str)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
-        if line.to_ascii_lowercase().contains(RETIRED_WORD) {
-            out.push((i + 1, RETIRED_WORD));
+        let lower = line.to_ascii_lowercase();
+        for word in RETIRED_WORDS.iter().filter(|w| lower.contains(*w)) {
+            out.push((i + 1, *word));
         }
         let bytes = line.as_bytes();
         let mut found: Vec<(usize, usize, &'static str)> = Vec::new();
@@ -149,7 +154,7 @@ fn check_vocabulary(problems: &mut Vec<String>) -> Result<usize> {
     }
     let this = "xtask/src/choir.rs";
     let mut scanned = 0;
-    for f in files.iter().filter(|f| f.as_str() != this && !f.starts_with("kernel/popcorn")) {
+    for f in files.iter().filter(|f| f.as_str() != this && !f.starts_with("kernel/aetherion")) {
         let p = root().join(f);
         if !Path::new(&p).is_file() {
             continue;
@@ -183,7 +188,9 @@ mod tests {
     #[test]
     fn retired_terms_are_found_as_words() {
         let hit = |t: &str| retired_terms(t).into_iter().map(|(_, w)| w).collect::<Vec<_>>();
-        assert_eq!(hit("the network Daemon"), [RETIRED_WORD]);
+        assert_eq!(hit("the network Daemon"), ["daemon"]);
+        assert_eq!(hit("mounted PopcornFS on /dev/popcorn-net"), ["popcorn"]);
+        assert!(hit("Aetherion v4.0.0, AetherionFS, /dev/aetherion-net").is_empty());
         assert_eq!(hit("restarts netd."), ["netd"]);
         assert_eq!(hit("fake_netd()"), ["netd"]);
         assert_eq!(hit("pub const FSD: Program"), ["FSD"]);

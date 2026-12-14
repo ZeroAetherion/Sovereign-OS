@@ -1,13 +1,20 @@
 //! The Nine-Choir Sovereign Kingdom: three Spheres of three Choirs, ranked
-//! 1 (nearest the throne) to 9, across Popcorn (Ring 0) and Sovereign OS
+//! 1 (nearest the throne) to 9, across Aetherion (Ring 0) and Sovereign OS
 //! (Ring 3).
 //!
-//! The map is a naming convention. On the Ring-0 side it names Popcorn
-//! crates as they are (the kernel is a pinned, read-only dependency and is
-//! never renamed from here); on the Ring-3 side it names Sovereign OS
-//! programs, and the ones still planned ([`Choir::planned`]).
+//! The map is a naming convention shared with the kernel. Aetherion names
+//! its crates after ranks 1-6 (`seraph-*` ... `power-*`, with
+//! [`KERNEL`] uniting them); the Ring-0 side lists them as they are (the
+//! kernel is a pinned, read-only dependency and is never renamed from
+//! here). The Ring-3 side names Sovereign OS programs, with the same
+//! prefixes where a rank has one ([`Choir::crate_prefix`]), and the ones
+//! still planned ([`Choir::planned`]). Ranks 7-9 are Ring 3's alone.
 
 use std::fmt;
+
+/// The kernel crate that unites ranks 1-6, the only one named after the
+/// project.
+pub const KERNEL: &str = "aetherion-kernel";
 
 /// A third of the Kingdom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -149,32 +156,61 @@ impl Choir {
     /// What it does, in a few words.
     pub const fn role(self) -> &'static str {
         match self {
-            Self::Seraphim => "the throne's fire: the framekernel itself",
-            Self::Cherubim => "guardians of integrity and keys",
+            Self::Seraphim => "the throne's fire: the framekernel and the silicon",
+            Self::Cherubim => "guard the gates: memory, capabilities, keys, file truth",
             Self::Ophanim => "the wheels that keep the record",
             Self::Dominions => "govern and orchestrate",
             Self::Virtues => "make foreign software run",
-            Self::Powers => "stand against harm: security and sandboxing",
+            Self::Powers => "stand against harm: DMA, extension, network, sandbox",
             Self::Principalities => "rule the realms the machine is used for",
             Self::Archangels => "lead the four subsystems",
             Self::Angels => "messengers: the workers that carry it out",
         }
     }
 
-    /// Its members in Popcorn (Ring 0), by crate.
+    /// The crate-name prefix of its members, in both rings: Aetherion names
+    /// each kernel crate after its rank (`seraph-frame`, `dominion-bus`),
+    /// and Sovereign OS does the same (`cherub-blake3`, `dominion-init`).
+    /// Ranks 7-9 have none: they are Ring 3's alone, named for an
+    /// Archangel (`gabriel-net-angel`) or by brand (`sovereign-void`).
+    pub const fn crate_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::Seraphim => Some("seraph"),
+            Self::Cherubim => Some("cherub"),
+            Self::Ophanim => Some("ophanim"),
+            Self::Dominions => Some("dominion"),
+            Self::Virtues => Some("virtue"),
+            Self::Powers => Some("power"),
+            Self::Principalities | Self::Archangels | Self::Angels => None,
+        }
+    }
+
+    /// Its members in Aetherion (Ring 0), by crate: every kernel crate
+    /// whose prefix is [`crate_prefix`](Self::crate_prefix). Ranks 7-9 have
+    /// none.
     pub const fn ring0(self) -> &'static str {
         match self {
-            Self::Seraphim => "popcorn-frame (the only crate touching raw hardware: traps, paging), popcorn-kernel",
-            Self::Cherubim => "popcorn-crypto (BLAKE3, SHA-2/3, ML-KEM, ML-DSA), popcorn-attest (TPM measurements)",
-            Self::Ophanim => "popcorn-agent audit logs, popcorn-bus audited dispatch, popcorn-snap sealed checkpoints",
-            Self::Dominions => "popcorn-agent (processes, threads, budgets, scheduling), popcorn-mm",
-            Self::Virtues => "popcorn-linux-abi, popcorn-win32-rs, popcorn-adapt, popcorn-hv",
-            Self::Powers => {
-                "popcorn-cap (capabilities), popcorn-iommu (DMA firewall), popcorn-ext (sandboxed extensions)"
+            Self::Seraphim => {
+                "seraph-frame (the only crate touching raw hardware), seraph-hal, seraph-console, \
+                 seraph-hv, seraph-nvme, seraph-gpu, seraph-usb"
             }
-            Self::Principalities => "popcorn-bus intent namespaces (app.*, sys.*)",
-            Self::Archangels => "the subsystem stacks: popcorn-net-mesh, popcorn-fs, popcorn-gpu, popcorn-npu",
-            Self::Angels => "drivers and rings: popcorn-nvme, popcorn-usb, popcorn-ring, popcorn-console, popcorn-hal",
+            Self::Cherubim => {
+                "cherub-mm (memory), cherub-cap (capabilities), cherub-crypto (BLAKE3, SHA-2/3, ML-KEM, \
+                 ML-DSA), cherub-fs (AetherionFS)"
+            }
+            Self::Ophanim => {
+                "ophanim-attest (TPM measurements), ophanim-snap (checkpoints), ophanim-agent (agent \
+                 audit, processes, the scheduler)"
+            }
+            Self::Dominions => {
+                "dominion-npu (accelerators), dominion-kv (KV-cache governor), dominion-ring, \
+                 dominion-bus (the intent bus)"
+            }
+            Self::Virtues => "virtue-linux (the Linux personality), virtue-win32, virtue-adapt (soft-start)",
+            Self::Powers => "power-iommu (DMA firewall), power-ext (sandboxed extensions), power-net-mesh",
+            Self::Principalities => "none: the realms are Ring 3's (their app.* intents ride the Dominions' bus)",
+            Self::Archangels => "none: the four subsystems are Ring 3's",
+            Self::Angels => "none: the workers are Ring 3's",
         }
     }
 
@@ -328,19 +364,43 @@ mod tests {
         assert!(PRINCIPALITIES.iter().filter_map(|p| p.program).all(|p| planned.contains(&p)));
     }
 
-    /// Every Popcorn crate the map names exists in the pinned kernel.
+    /// The map names Aetherion's crates as they are: every crate it names
+    /// exists in the pinned kernel, and every kernel crate but
+    /// [`KERNEL`](super::KERNEL) is named under the Choir its prefix names.
     #[test]
-    fn ring0_names_are_popcorn_crates() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/popcorn/crates");
+    fn ring0_is_aetherions_crates_by_prefix() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/aetherion/crates");
         if !crates.is_dir() {
             return; // submodule not checked out
         }
+        let words = |c: Choir| -> Vec<String> {
+            c.ring0()
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
+                .filter(|w| w.contains('-'))
+                .map(str::to_owned)
+                .collect()
+        };
         for c in Choir::ALL {
-            for word in c.ring0().split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')) {
-                if word.starts_with("popcorn-") {
-                    assert!(crates.join(word).is_dir(), "{c}: {word} is not a Popcorn crate");
+            for word in words(c) {
+                if Choir::ALL.iter().filter_map(|c| c.crate_prefix()).any(|p| word.starts_with(&format!("{p}-"))) {
+                    assert!(crates.join(&word).is_dir(), "{c}: {word} is not an Aetherion crate");
+                    assert!(word.starts_with(&format!("{}-", c.crate_prefix().unwrap_or("?"))), "{c}: {word}");
                 }
             }
         }
+        let mut n = 0;
+        for entry in std::fs::read_dir(&crates).expect("kernel crates") {
+            let name = entry.expect("entry").file_name().into_string().expect("utf-8");
+            if name == super::KERNEL {
+                continue;
+            }
+            let choir = Choir::ALL
+                .into_iter()
+                .find(|c| c.crate_prefix().is_some_and(|p| name.starts_with(&format!("{p}-"))))
+                .unwrap_or_else(|| panic!("{name}: no Choir prefix"));
+            assert!(words(choir).contains(&name), "{name} is missing from {choir}");
+            n += 1;
+        }
+        assert!(n >= 24, "only {n} kernel crates");
     }
 }

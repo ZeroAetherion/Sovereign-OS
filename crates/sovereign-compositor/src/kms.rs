@@ -2,7 +2,7 @@
 //! `DIRTYFB` with the damage.
 //!
 //! The mode is probed, never assumed: the first connected connector's
-//! preferred mode (on bare metal Popcorn's GOP device has exactly one, the
+//! preferred mode (on bare metal Aetherion's GOP device has exactly one, the
 //! firmware framebuffer's). On the GOP device the kernel copies the named
 //! rectangles to the real framebuffer inside `DIRTYFB`, so drawing into
 //! the dumb buffer never tears; `drm::Card::dirty` keeps every call within

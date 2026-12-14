@@ -29,7 +29,7 @@ fn invalid(what: &str) -> io::Error {
 ///
 /// Why handing out `&mut [u32]` is sound here (and only here):
 /// * A dumb buffer belongs to *this process's* DRM client. GEM handles are
-///   per open file, Popcorn has no PRIME or flink export, and the SDK never
+///   per open file, Aetherion has no PRIME or flink export, and the SDK never
 ///   exposes the card's file descriptor, so no other process can map it.
 ///   The kernel never writes a dumb buffer: scanout and `DIRTYFB` only read
 ///   it, and only during an ioctl that this process issues with the mapping

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! A minimal QMP client: types text on the guest's USB keyboard
 //! (`send-key`), the way a person would, moves and clicks the USB mouse
-//! (`input-send-event`) and takes screenshots (`screendump`). Popcorn reads
+//! (`input-send-event`) and takes screenshots (`screendump`). Aetherion reads
 //! no serial input, so this is how the smoke test and the headless console
 //! reach the guest.
 

@@ -4,7 +4,7 @@
 //! connects to the compositor (no window until asked), serves
 //! `app.fs.open` and `app.fs.save` (`PUBLIC`: any program may ask the user
 //! for a path) and `app.fs.browse` (granted to its parent, the shell,
-//! which calls it for the Apps menu's Files entry) on `/dev/popcorn-bus`.
+//! which calls it for the Apps menu's Files entry) on `/dev/aetherion-bus`.
 //! A dialog answers with the chosen path (result 0, the path as data) or
 //! `-ECANCELED`; the caller opens the path with its own rights.
 //!

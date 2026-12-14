@@ -117,7 +117,7 @@ impl App {
 /// The Welcome window's text.
 pub const WELCOME: [&str; 11] = [
     "Welcome to Sovereign OS",
-    "A pure-Rust desktop on the Popcorn kernel.",
+    "A pure-Rust desktop on the Aetherion kernel.",
     "",
     "Drag a window by its title bar. The Apps",
     "button (bottom left) opens the apps and the",

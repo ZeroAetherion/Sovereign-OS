@@ -8,7 +8,7 @@
 //! 3. One epoll loop: the program's output goes to the screen, keys to the
 //!    pty; the window is committed once the compositor took the last frame.
 //! 4. Ends when the window closes or the compositor goes (then it ends the
-//!    program's whole session itself: Popcorn sends no `SIGHUP` when a pty
+//!    program's whole session itself: Aetherion sends no `SIGHUP` when a pty
 //!    master closes), or when the program ends (then it closes the window).
 //!
 //! It logs its lifecycle to stdout; what is typed and shown never is.
@@ -102,7 +102,7 @@ fn run() -> Result<(), String> {
         }
         End::Closed | End::Disconnected => {
             let why = if matches!(end, End::Closed) { "window closed" } else { "the compositor closed the connection" };
-            // No SIGHUP comes from closing the master (Popcorn #7): end the
+            // No SIGHUP comes from closing the master (Aetherion #7): end the
             // session before letting go of the pty.
             let ended = child.terminate(GRACE).map_err(|e| format!("end the session: {e}"))?;
             log!("{why}: ended session {} ({} signal(s); {SHELL} {})", child.id(), ended.signalled, ended.exit);
@@ -131,7 +131,7 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
                 return Ok(End::Closed);
             }
             if let Some((cols, rows, width, height)) = term.take_resize() {
-                // Programs read it with TIOCGWINSZ (`stty size`); Popcorn
+                // Programs read it with TIOCGWINSZ (`stty size`); Aetherion
                 // sends no SIGWINCH.
                 pty.resize(WinSize { cols, rows, width, height }).map_err(|e| format!("resize the pty: {e}"))?;
                 log!("resized to {cols}x{rows} cells");

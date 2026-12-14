@@ -1,10 +1,10 @@
-//! Linux evdev input events, as Popcorn serves them from a USB HID boot
+//! Linux evdev input events, as Aetherion serves them from a USB HID boot
 //! keyboard (`/dev/input/event0`) and mouse (`/dev/input/event1`).
 //!
 //! Reading needs READ on the process's `Object::Input` capability, which
-//! Popcorn grants when an xHCI controller is up.
+//! Aetherion grants when an xHCI controller is up.
 //!
-//! What Popcorn (v3.1.1 and later) reports:
+//! What Aetherion (v3.1.1 and later) reports:
 //! * keyboard: `EV_KEY` codes 1..=248, press (1) and release (0) only: there
 //!   are **no repeat events** (value 2), so key repeat is user space's job;
 //!   plus `EV_MSC`/`MSC_SCAN`;

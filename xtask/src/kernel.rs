@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Build the Popcorn kernel from the pinned, read-only `kernel/popcorn`.
+//! Build the Aetherion kernel from the pinned, read-only `kernel/aetherion`.
 //!
-//! Cargo runs with the submodule as its working directory (so Popcorn's own
+//! Cargo runs with the submodule as its working directory (so Aetherion's own
 //! `.cargo/config.toml` supplies the kernel target flags) but `--locked`
 //! (its `Cargo.lock` is never rewritten) and with every output in our
 //! `target/kernel`. Nothing is written inside the submodule.
@@ -9,33 +9,33 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::{Result, cargo, elf, popcorn_dir, root, status};
+use crate::{Result, aetherion_dir, cargo, elf, root, status};
 
 /// Kernel target triple.
 pub const TARGET: &str = "x86_64-unknown-none";
 /// Kernel package / binary.
-pub const BIN: &str = "popcorn-kernel";
+pub const BIN: &str = "aetherion-kernel";
 
-/// The 12-digit commit the kernel reports, as Popcorn's own xtask stamps it.
+/// The 12-digit commit the kernel reports, as Aetherion's own xtask stamps it.
 pub fn commit_stamp() -> &'static str {
-    &crate::guard::POPCORN_COMMIT[..12]
+    &crate::guard::AETHERION_COMMIT[..12]
 }
 
-/// The kernel's release line, e.g. `popcorn     v3.1.2 (d0576be5b48a)`.
+/// The kernel's release line, e.g. `aetherion   v4.0.0 (9b93cc0b116a)`.
 pub fn version_line() -> String {
-    format!("popcorn     {} ({})", crate::guard::POPCORN_TAG, commit_stamp())
+    format!("aetherion   {} ({})", crate::guard::AETHERION_TAG, commit_stamp())
 }
 
 /// Build the kernel; returns the ELF.
 pub fn build(release: bool) -> Result<PathBuf> {
     let target_dir = root().join("target").join("kernel");
     let mut cmd = cargo();
-    cmd.current_dir(popcorn_dir())
+    cmd.current_dir(aetherion_dir())
         .args(["build", "--locked", "--package", BIN, "--target", TARGET, "--target-dir"])
         .arg(&target_dir)
-        // Printed by the kernel as `popcorn     v<version> (<commit>)` (v3.1.1+).
+        // Printed by the kernel as `aetherion   v<version> (<commit>)` (v3.1.1+).
         // The submodule is verified pristine first, so never `-dirty`.
-        .env("POPCORN_COMMIT", commit_stamp());
+        .env("AETHERION_COMMIT", commit_stamp());
     if release {
         cmd.arg("--release");
     }

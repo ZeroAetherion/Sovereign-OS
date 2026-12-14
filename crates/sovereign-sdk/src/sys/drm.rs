@@ -6,7 +6,7 @@
 //! fills (`GETRESOURCES`, `GETCONNECTOR`) or reads (`SETCRTC`, `DIRTYFB`)
 //! are Rust `Vec`s/slices owned by the function for the whole call; their
 //! pointers and element counts go into the argument together, and the
-//! kernel writes at most `count` elements (Linux and Popcorn both copy an
+//! kernel writes at most `count` elements (Linux and Aetherion both copy an
 //! array only if it fits whole: the two-call protocol).
 
 use std::io;
@@ -238,7 +238,7 @@ const MAP_DUMB: Opcode = rw::<MapDumb>(0xb3);
 const DESTROY_DUMB: Opcode = rw::<DestroyDumb>(0xb4);
 const ADDFB2: Opcode = rw::<FbCmd2>(0xb8);
 
-/// Most clip rectangles one `DIRTYFB` may carry (Popcorn's limit).
+/// Most clip rectangles one `DIRTYFB` may carry (Aetherion's limit).
 pub(crate) const MAX_CLIPS: usize = 256;
 
 fn err(e: rustix::io::Errno) -> io::Error {

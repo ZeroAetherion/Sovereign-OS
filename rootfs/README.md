@@ -1,6 +1,6 @@
 # rootfs/
 
-Static files copied into the PopcornFS root volume by `cargo xtask build`
+Static files copied into the AetherionFS root volume by `cargo xtask build`
 (`target/sovereign/rootfs.img`), at the same path relative to this directory.
 This README is not copied. Binaries (`/sbin/init`, `/bin/sovereign-sh`,
 `/bin/sh`, the Angels, `/bin/angelctl`) and empty directories (`/root`,

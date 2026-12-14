@@ -1,11 +1,11 @@
-//! `sovereign-sh`: interactive shell on Popcorn's console.
+//! `sovereign-sh`: interactive shell on Aetherion's console.
 //!
 //! * `sovereign-sh`: interactive (prompt, motd, the ready line).
 //! * `sovereign-sh -c LINE`: run one line and exit with its status.
 //! * `sovereign-sh FILE`: run a script line by line.
 //!
 //! Input arrives through the kernel's line discipline (canonical mode:
-//! Popcorn echoes and edits the line), so a line is read whole. End of
+//! Aetherion echoes and edits the line), so a line is read whole. End of
 //! file (`^D`, or no keyboard attached) leaves the shell; `dominion-init`
 //! starts a new one.
 

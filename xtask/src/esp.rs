@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Adapted from Popcorn v3.1.1 (`e94f209`; unchanged since v3.1.0), `xtask/src/usb.rs`,
-// Copyright (C) 2026 Bobby "Zero" Spicer and The Popcorn Project Developers.
-// Copied verbatim from the pinned kernel/popcorn submodule; keep in step with
-// upstream rather than diverging (see docs/popcorn-upstream-issues.md).
+// Adapted from Aetherion v4.0.0 (`9b93cc0`), `xtask/src/usb.rs`,
+// Copyright (C) 2026 Bobby "Zero" Spicer and The Aetherion Project Developers.
+// Copied verbatim from the pinned kernel/aetherion submodule; keep in step with
+// upstream rather than diverging (see docs/aetherion-upstream-issues.md).
 //
 //! Raw bootable USB images: a GPT disk with one EFI System Partition
 //! formatted FAT32, written byte for byte by this module (no mtools, mkfs,
@@ -372,7 +372,7 @@ fn fat32(sectors: u64, hidden: u64, serial: u32, root: &Dir) -> Result<Vec<u8>> 
     // Boot sector.
     let mut bs = [0u8; 512];
     bs[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
-    bs[3..11].copy_from_slice(b"POPCORN ");
+    bs[3..11].copy_from_slice(b"AETHERIO");
     bs[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
     bs[13] = SECTORS_PER_CLUSTER as u8;
     bs[14..16].copy_from_slice(&(RESERVED_SECTORS as u16).to_le_bytes());
@@ -389,7 +389,7 @@ fn fat32(sectors: u64, hidden: u64, serial: u32, root: &Dir) -> Result<Vec<u8>> 
     bs[64] = 0x80;
     bs[66] = 0x29;
     bs[67..71].copy_from_slice(&serial.to_le_bytes());
-    bs[71..82].copy_from_slice(b"POPCORN    ");
+    bs[71..82].copy_from_slice(b"AETHERION  ");
     bs[82..90].copy_from_slice(b"FAT32   ");
     bs[510] = 0x55;
     bs[511] = 0xAA;
@@ -604,8 +604,8 @@ mod tests {
         assert_eq!(short_name("BOOTX64.EFI", &mut used).unwrap(), (*b"BOOTX64 EFI", false));
         assert_eq!(short_name("boot", &mut used).unwrap(), (*b"BOOT       ", true));
         assert_eq!(short_name("limine.conf", &mut used).unwrap(), (*b"LIMINE~1CON", true));
-        assert_eq!(short_name("popcorn-kernel", &mut used).unwrap(), (*b"POPCOR~1   ", true));
-        assert_eq!(short_name("popcorn-kernel.old", &mut used).unwrap(), (*b"POPCOR~1OLD", true));
+        assert_eq!(short_name("aetherion-kernel", &mut used).unwrap(), (*b"AETHER~1   ", true));
+        assert_eq!(short_name("aetherion-kernel.old", &mut used).unwrap(), (*b"AETHER~1OLD", true));
         assert_eq!(short_name("Boot", &mut used).unwrap(), (*b"BOOT~1     ", true), "BOOT is taken");
         // Reference values from an independent implementation of the spec's rotate-add.
         assert_eq!(lfn_checksum(b"FOO     BAR"), 0x53);
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(e[0][0], 0x41);
         assert_eq!(e[0][11], ATTR_LFN);
         // 14 characters need two entries, last part first.
-        let e = lfn_entries("popcorn-kernel", b"POPCOR~1   ").unwrap();
+        let e = lfn_entries("aetherion-kernel", b"AETHER~1   ").unwrap();
         assert_eq!((e.len(), e[0][0], e[1][0]), (2, 0x42, 0x01));
     }
 
@@ -629,7 +629,7 @@ mod tests {
         let mut files: Vec<(&str, Vec<u8>)> = vec![
             ("EFI/BOOT/BOOTX64.EFI", efi.clone()),
             ("boot/limine/limine.conf", conf.clone()),
-            ("boot/popcorn-kernel", kernel.clone()),
+            ("boot/aetherion-kernel", kernel.clone()),
         ];
         files.extend(many.iter().map(|(p, d)| (p.as_str(), d.clone())));
         let img = build_image(&files, 64).unwrap();
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(read_file(fs, "EFI/BOOT/BOOTX64.EFI").unwrap(), efi);
         assert_eq!(read_file(fs, "efi/boot/bootx64.efi").unwrap(), efi);
         assert_eq!(read_file(fs, "boot/limine/limine.conf").unwrap(), conf);
-        assert_eq!(read_file(fs, "boot/popcorn-kernel").unwrap(), kernel);
+        assert_eq!(read_file(fs, "boot/aetherion-kernel").unwrap(), kernel);
         for (p, d) in &many {
             assert_eq!(&read_file(fs, p).unwrap(), d, "{p}");
         }
@@ -678,7 +678,7 @@ mod tests {
     #[test]
     fn grows_for_big_payloads() {
         let big = vec![0xA5u8; 70 << 20];
-        let img = build_image(&[("boot/popcorn-kernel", big)], 64).unwrap();
+        let img = build_image(&[("boot/aetherion-kernel", big)], 64).unwrap();
         assert_eq!(img.len(), 128 << 20);
     }
 }

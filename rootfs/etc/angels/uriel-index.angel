@@ -1,5 +1,5 @@
 # Uriel's index Angel: the deterministic BLAKE3 + keyword index of the RAM
-# root, served as app.fs.search / app.fs.status on /dev/popcorn-bus. Each
+# root, served as app.fs.search / app.fs.status on /dev/aetherion-bus. Each
 # scan is a Scribe pass. It keeps the volume READ-only and the app
 # namespace. dominion-init starts it before the first session and restarts
 # it with back-off.

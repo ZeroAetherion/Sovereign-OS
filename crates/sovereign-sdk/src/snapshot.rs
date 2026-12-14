@@ -1,4 +1,4 @@
-//! PopcornFS directory snapshots (Popcorn v3.2.0+): the `'P'` ioctls on a
+//! AetherionFS directory snapshots (Aetherion v3.2.0+): the `'P'` ioctls on a
 //! directory of the root volume.
 //!
 //! A snapshot belongs to the directory it was taken of (its *scope*):
@@ -15,7 +15,7 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::fs::{Mode, OFlags, open};
 
-use crate::sys::popcorn as sys;
+use crate::sys::aetherion as sys;
 
 /// A snapshot just taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,8 +112,8 @@ mod tests {
 
     #[test]
     fn not_on_other_file_systems() {
-        // A host directory is not PopcornFS: ENOTTY (or another refusal).
-        if std::fs::read_to_string("/proc/version").is_ok_and(|v| !v.contains("popcorn")) {
+        // A host directory is not AetherionFS: ENOTTY (or another refusal).
+        if std::fs::read_to_string("/proc/version").is_ok_and(|v| !v.contains("aetherion")) {
             let d = Dir::open("/tmp").expect("open /tmp");
             assert!(d.create().is_err());
             assert_eq!(d.path(), "/tmp");

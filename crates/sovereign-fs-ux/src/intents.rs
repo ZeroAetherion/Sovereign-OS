@@ -1,4 +1,4 @@
-//! The `app.fs.*` intents on `/dev/popcorn-bus`, their schemas and the
+//! The `app.fs.*` intents on `/dev/aetherion-bus`, their schemas and the
 //! encoding of their replies. Servers register them with these specs;
 //! callers build their fields with the helpers here.
 //!
@@ -249,7 +249,7 @@ mod tests {
         let c =
             Command::Call { tag: 1, name: SAVE.into(), fields: dialog_fields("Save as", Some("/tmp"), Some("a.txt")) };
         assert!(c.encode().is_ok());
-        assert!(Command::Call { tag: 1, name: SEARCH.into(), fields: search_fields("popcorn", 5) }.encode().is_ok());
+        assert!(Command::Call { tag: 1, name: SEARCH.into(), fields: search_fields("aetherion", 5) }.encode().is_ok());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The console terminal: Popcorn wires fds 0, 1 and 2 of every process to it.
+//! The console terminal: Aetherion wires fds 0, 1 and 2 of every process to it.
 //!
 //! Output reaches the serial port (COM1) and the framebuffer console. Input
 //! comes only from a USB HID boot keyboard (on an xHCI root port or behind
@@ -11,11 +11,11 @@
 //! `^X` (`ECHOCTL`). `TIOCGWINSZ` reports the framebuffer console's grid.
 //!
 //! `^C` ends every process of the terminal's *foreground process group*
-//! (real groups since Popcorn v3.2.1: a child inherits its parent's). A
+//! (real groups since Aetherion v3.2.1: a child inherits its parent's). A
 //! shell starts each foreground child in its own group (`setpgid` before
 //! the child's `exec`, e.g. `CommandExt::process_group(0)`), hands the
 //! terminal to it with [`give_to`] and never to its own group; once that
-//! child is reaped, `^C` reaches nobody again (Popcorn never reuses a pid).
+//! child is reaped, `^C` reaches nobody again (Aetherion never reuses a pid).
 
 use std::io;
 
@@ -38,7 +38,7 @@ pub fn size() -> Option<(u16, u16)> {
     (w.ws_col > 0 && w.ws_row > 0).then_some((w.ws_col, w.ws_row))
 }
 
-/// ANSI sequence that clears the screen and homes the cursor (the Popcorn
+/// ANSI sequence that clears the screen and homes the cursor (the Aetherion
 /// framebuffer console and any serial terminal understand it).
 pub const CLEAR: &str = "\x1b[2J\x1b[H";
 

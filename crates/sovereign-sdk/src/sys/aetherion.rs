@@ -1,8 +1,8 @@
-//! Popcorn's authority interfaces (v3.2.0+), written from the ABI document
-//! (`docs/abi/popcorn-bus.md` in the pinned kernel) alone; no Popcorn crate
+//! Aetherion's authority interfaces (v3.2.0+), written from the ABI document
+//! (`docs/abi/aetherion-bus.md` in the pinned kernel) alone; no Aetherion crate
 //! is linked:
 //!
-//! * `prctl(PR_POPCORN_CAPS, op, a, b)`: rustix has no generic `prctl`, so
+//! * `prctl(PR_AETHERION_CAPS, op, a, b)`: rustix has no generic `prctl`, so
 //!   it is issued here as a raw x86-64 `syscall` (the Linux system call
 //!   ABI; no libc);
 //! * the `'P'` directory-snapshot ioctls on a directory descriptor.
@@ -12,8 +12,8 @@ use std::os::fd::BorrowedFd;
 
 use rustix::ioctl::{Getter, Opcode, Setter, Updater, ioctl, opcode};
 
-/// `PR_POPCORN_CAPS`.
-pub(crate) const PR_POPCORN_CAPS: usize = 0x5043_0001;
+/// `PR_AETHERION_CAPS`.
+pub(crate) const PR_AETHERION_CAPS: usize = 0x5043_0001;
 /// Bytes of one `LIST` entry.
 pub(crate) const CAP_ENTRY: usize = 16;
 /// Most entries `LIST` is asked for.
@@ -37,7 +37,7 @@ fn prctl(option: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> io::Resul
     // SAFETY: the x86-64 Linux system call ABI: number in rax, arguments in
     // rdi, rsi, rdx, r10, r8; the kernel clobbers rcx and r11 and returns
     // in rax. No stack is used. The block may read or write memory (no
-    // `nomem`/`readonly`): `PR_POPCORN_CAPS LIST` writes at most `a4`
+    // `nomem`/`readonly`): `PR_AETHERION_CAPS LIST` writes at most `a4`
     // entries to the buffer `a3` points to, which the one caller
     // (`caps_list`) owns, sizes for that many entries and keeps alive and
     // unborrowed across this call. Every other op takes plain integers.
@@ -68,24 +68,24 @@ fn prctl(_: usize, _: usize, _: usize, _: usize, _: usize) -> io::Result<usize> 
 /// capabilities the process holds.
 pub(crate) fn caps_list() -> io::Result<(Vec<[u8; CAP_ENTRY]>, usize)> {
     let mut buf = vec![[0u8; CAP_ENTRY]; MAX_CAPS];
-    let held = prctl(PR_POPCORN_CAPS, 1, buf.as_mut_ptr() as usize, MAX_CAPS, 0)?;
+    let held = prctl(PR_AETHERION_CAPS, 1, buf.as_mut_ptr() as usize, MAX_CAPS, 0)?;
     buf.truncate(held.min(MAX_CAPS));
     Ok((buf, held))
 }
 
 /// `RESTRICT(kind, keep)`.
 pub(crate) fn caps_restrict(kind: u32, keep: u32) -> io::Result<()> {
-    prctl(PR_POPCORN_CAPS, 2, kind as usize, keep as usize, 0).map(|_| ())
+    prctl(PR_AETHERION_CAPS, 2, kind as usize, keep as usize, 0).map(|_| ())
 }
 
 /// `SET_CHILD_SCOPE(kind, mask)` (`kind` 0: every kind).
 pub(crate) fn caps_set_child_scope(kind: u32, mask: u32) -> io::Result<()> {
-    prctl(PR_POPCORN_CAPS, 3, kind as usize, mask as usize, 0).map(|_| ())
+    prctl(PR_AETHERION_CAPS, 3, kind as usize, mask as usize, 0).map(|_| ())
 }
 
 /// `GET_CHILD_SCOPE(kind)`.
 pub(crate) fn caps_child_scope(kind: u32) -> io::Result<u32> {
-    prctl(PR_POPCORN_CAPS, 4, kind as usize, 0, 0).map(|m| m as u32)
+    prctl(PR_AETHERION_CAPS, 4, kind as usize, 0, 0).map(|m| m as u32)
 }
 
 /// `SNAP_CREATE` on directory `dir`: the 40-byte record (id, digest).
@@ -149,8 +149,8 @@ mod tests {
 
     #[test]
     fn caps_on_a_kernel_without_them() {
-        // Linux has no PR_POPCORN_CAPS: EINVAL, never a crash.
-        if std::fs::read_to_string("/proc/version").is_ok_and(|v| !v.contains("popcorn")) {
+        // Linux has no PR_AETHERION_CAPS: EINVAL, never a crash.
+        if std::fs::read_to_string("/proc/version").is_ok_and(|v| !v.contains("aetherion")) {
             assert!(caps_list().is_err());
         }
     }

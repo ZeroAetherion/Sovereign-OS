@@ -1,6 +1,6 @@
-//! `/dev/popcorn-net` (Popcorn v3.2.0+): the ioctls and a raw lane's three
-//! shared mappings, written from the ABI document (`docs/abi/popcorn-net.md`
-//! in the pinned kernel) alone; no Popcorn crate is linked.
+//! `/dev/aetherion-net` (Aetherion v3.2.0+): the ioctls and a raw lane's three
+//! shared mappings, written from the ABI document (`docs/abi/aetherion-net.md`
+//! in the pinned kernel) alone; no Aetherion crate is linked.
 //!
 //! Lane memory is shared with the kernel, which writes the completion queue
 //! and the receive slots while this process runs. None of it ever becomes a

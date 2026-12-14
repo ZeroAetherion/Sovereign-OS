@@ -1,9 +1,9 @@
-//! `dominion-init`: PID 1 of Sovereign OS on the Popcorn kernel, installed
+//! `dominion-init`: PID 1 of Sovereign OS on the Aetherion kernel, installed
 //! as `/sbin/init` (the path the kernel starts). It is the Dominions (rank 4
 //! of the Nine-Choir Kingdom, `sovereign_choir::Choir::Dominions`): it
 //! orchestrates the session and, under the four Archangels, the Angels.
 //!
-//! 1. Banner and root-volume checks (the kernel already mounted PopcornFS).
+//! 1. Banner and root-volume checks (the kernel already mounted AetherionFS).
 //! 2. Read the Angel manifests (`/etc/angels/*.angel`), start the Angels
 //!    under their Archangels (`gabriel-net`, `uriel-index`) and keep them
 //!    running; publish what is supervised in `/run/angels/status`
@@ -127,7 +127,9 @@ fn check_root() {
         .unwrap_or_else(|| "RAM unknown".into());
     match writable {
         Ok(()) => {
-            log!("root: PopcornFS mounted by the kernel (NVMe, or the boot module in RAM), writable; /proc ok ({mem})")
+            log!(
+                "root: AetherionFS mounted by the kernel (NVMe, or the boot module in RAM), writable; /proc ok ({mem})"
+            )
         }
         Err(e) => log!("warning: root volume not writable ({e}); {mem}"),
     }
@@ -273,7 +275,7 @@ fn wait_for(pid: u32, angels: &mut [Angel]) -> process::Exit {
                     );
                     publish(angels);
                 }
-                // Anything else cannot happen on Popcorn: orphans are kernel-reaped.
+                // Anything else cannot happen on Aetherion: orphans are kernel-reaped.
             }
             Ok(None) => {
                 log!("pid {pid} vanished without an exit status");

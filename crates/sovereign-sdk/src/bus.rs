@@ -1,7 +1,7 @@
-//! `/dev/popcorn-bus` (Popcorn v3.2.0+): typed *intents* called by name,
+//! `/dev/aetherion-bus` (Aetherion v3.2.0+): typed *intents* called by name,
 //! the kernel's or ones a process serves under `app.*`.
 //!
-//! Written from the pinned kernel's `docs/abi/popcorn-bus.md`, section 3.
+//! Written from the pinned kernel's `docs/abi/aetherion-bus.md`, section 3.
 //! A `write` carries exactly one command record and a `read` returns
 //! exactly one event record; records are little-endian, 8-byte aligned and
 //! self-delimiting (a 16-byte header with `op`, `len`, `tag`).
@@ -30,7 +30,7 @@ use rustix::io::Errno;
 use crate::poll::{Pollable, sealed};
 
 /// The device.
-pub const PATH: &str = "/dev/popcorn-bus";
+pub const PATH: &str = "/dev/aetherion-bus";
 /// Largest record, header included.
 pub const MAX_RECORD: usize = 73_728;
 /// Most fields in a call or a schema.
@@ -766,7 +766,7 @@ impl Reply {
     }
 }
 
-/// An open description of `/dev/popcorn-bus` (non-blocking). Events read
+/// An open description of `/dev/aetherion-bus` (non-blocking). Events read
 /// while [`Bus::call`] waits for its reply are kept for [`Bus::recv`].
 pub struct Bus {
     fd: OwnedFd,
@@ -1000,9 +1000,9 @@ mod tests {
         assert_eq!(e.raw_os_error(), Some(13));
     }
 
-    /// Without Popcorn the device is not there.
+    /// Without Aetherion the device is not there.
     #[test]
-    fn open_off_popcorn() {
+    fn open_off_aetherion() {
         if std::path::Path::new(PATH).exists() {
             return;
         }

@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-sh"
-description = "Sovereign OS bring-up and recovery shell: pipelines, redirection, variables and built-in tools on Popcorn's console and USB HID keyboard."
+description = "Sovereign OS bring-up and recovery shell: pipelines, redirection, variables and built-in tools on Aetherion's console and USB HID keyboard."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

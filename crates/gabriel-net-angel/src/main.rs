@@ -10,9 +10,9 @@ use std::io::{self, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use gabriel_net_angel::aetherion::{self, AetherionLink};
 use gabriel_net_angel::link::{FrameLink, NoLink};
 use gabriel_net_angel::policy::Policy;
-use gabriel_net_angel::popcorn::{self, PopcornLink};
 use gabriel_net_angel::server::Server;
 use gabriel_net_angel::stack::Stack;
 use sovereign_sdk::net::{NetDevice, NicInfo};
@@ -73,7 +73,7 @@ fn serve() -> io::Result<()> {
             return run(&mut server, |_| None);
         }
     };
-    let link = match PopcornLink::open(&dev, &nic) {
+    let link = match AetherionLink::open(&dev, &nic) {
         Ok(l) => l,
         Err(e) => {
             let why = format!("raw lane on NIC {} ({}): {e}", nic.nic, nic.driver);
@@ -84,7 +84,7 @@ fn serve() -> io::Result<()> {
         }
     };
     say!("using NIC {} ({}): raw lane {} open, asking for a DHCP lease", nic.nic, nic.driver, link.lane().stream());
-    match popcorn::mirror_policy(&dev) {
+    match aetherion::mirror_policy(&dev) {
         Ok((rules, builtin, added)) => {
             say!("kernel blackhole: {rules} rules ({builtin} built-in), {added} added for the net angel's deny list")
         }
@@ -97,14 +97,14 @@ fn serve() -> io::Result<()> {
     run(&mut server, |s| s.stack().and_then(|st| st.link().take_failure()))
 }
 
-/// `/dev/popcorn-net` and the NIC to use, or why there is none.
+/// `/dev/aetherion-net` and the NIC to use, or why there is none.
 fn find_nic() -> Result<(NetDevice, NicInfo), String> {
     let dev = NetDevice::open().map_err(|e| format!("{}: {e}", sovereign_sdk::net::DEVICE))?;
     let nics = dev.nics().map_err(|e| format!("NIC list: {e}"))?;
     for n in &nics {
         say!("found NIC {}: {n}", n.nic);
     }
-    let nic = popcorn::choose(&nics).cloned().ok_or("the kernel drives no NIC")?;
+    let nic = aetherion::choose(&nics).cloned().ok_or("the kernel drives no NIC")?;
     Ok((dev, nic))
 }
 

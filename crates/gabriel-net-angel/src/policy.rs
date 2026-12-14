@@ -1,6 +1,6 @@
 //! What the net angel refuses: the telemetry sinkhole (names) and the deny list
 //! (addresses and ports). A refused name is never sent to a DNS server; a
-//! refused address never gets a SYN. These sit on top of Popcorn's Ring-0
+//! refused address never gets a SYN. These sit on top of Aetherion's Ring-0
 //! blackhole rules, which judge every frame again.
 
 use std::net::Ipv4Addr;
@@ -40,7 +40,7 @@ const SINKHOLE: &[&str] = &[
 const SINKHOLE_LABELS: &[&str] = &["telemetry", "analytics", "crashreports"];
 
 /// Ports no connection may use: OpenTelemetry collectors (OTLP gRPC and
-/// HTTP), matching Popcorn's Ring-0 built-ins.
+/// HTTP), matching Aetherion's Ring-0 built-ins.
 const DENY_PORTS: &[u16] = &[4317, 4318];
 
 /// Address ranges no connection may reach.

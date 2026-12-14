@@ -3,15 +3,15 @@
 //! keyboard and the root volume in RAM.
 //!
 //! * q35 + OVMF (fresh NVRAM copy each run), KVM when usable;
-//! * an IOMMU first (Popcorn attaches xHCI and NVMe only behind one):
+//! * an IOMMU first (Aetherion attaches xHCI and NVMe only behind one):
 //!   Intel VT-d by default, AMD-Vi with `--amd-iommu`;
 //! * the USB image `readonly=on` as `usb-storage` on `qemu-xhci`, booted;
-//!   Limine loads its `/boot/rootfs.img` module, which Popcorn copies into
+//!   Limine loads its `/boot/rootfs.img` module, which Aetherion copies into
 //!   RAM and mounts as the root (writable, volatile);
 //! * `usb-kbd` and `usb-mouse` on root ports of the same xHCI (the
 //!   console's input; evdev `event0` / `event1`);
-//! * no NVMe, or with `--foreign-nvme` one drive that holds no PopcornFS
-//!   (a stand-in for the desktop's Windows disk): Popcorn must leave it
+//! * no NVMe, or with `--foreign-nvme` one drive that holds no AetherionFS
+//!   (a stand-in for the desktop's Windows disk): Aetherion must leave it
 //!   untouched, and `--smoke` checks it is byte-identical afterwards;
 //! * a `virtio-net-pci` NIC (behind the IOMMU) on QEMU's user-mode network:
 //!   DHCP lease 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3, and two
@@ -70,25 +70,14 @@ fn netdev() -> Result<String> {
     ))
 }
 
-/// TODO(PUI-21, Zero19-85/Popcorn#22): Popcorn's `epoll_wait` never sees a descriptor that
-/// another thread adds while it waits, and ignores `EPOLLET`. Servo's tokio
-/// runtime registers each net-angel connection from one worker while another
-/// sleeps in `epoll_wait`, so a page load over the network never completes.
-/// Until a Popcorn release with the fix is pinned, the smoke test holds back
-/// the guest browser's network loads (the test page typed into the address
-/// bar, the headless HTTPS render). The browser still starts from the Apps
-/// menu and headless, renders its start page like the host, and the guest
-/// fetches the test page with `nettest`. Set to `true` with the pin bump.
-pub const GUEST_BROWSER_NET: bool = false;
-
 /// What the kernel prints on entry (version-free since v3.1.1).
-pub const BANNER: &str = "Popcorn Framekernel: Ring 0 Online";
+pub const BANNER: &str = "Aetherion Framekernel: Ring 0 Online";
 /// The RAM root, as the kernel reports it.
-const RAM_ROOT: &str = "popcornfs   mounted module /boot/rootfs.img in RAM (volatile, ";
+const RAM_ROOT: &str = "aetherionfs mounted module /boot/rootfs.img in RAM (volatile, ";
 /// ... and that the module itself is never written.
 const RAM_ROOT_READ_ONLY: &str = "writes stay in RAM, the module is never written";
-/// A drive without PopcornFS is probed and left alone.
-const FOREIGN_UNTOUCHED: &str = "holds no PopcornFS volume (not formatting): not a Popcorn disk, left untouched";
+/// A drive without AetherionFS is probed and left alone.
+const FOREIGN_UNTOUCHED: &str = "holds no AetherionFS volume (not formatting): not an Aetherion disk, left untouched";
 /// The shell's ready line (`sovereign_sh::READY`).
 const SH_READY: &str = "sovereign-sh: ready";
 /// Size of the foreign NVMe drive.
@@ -98,7 +87,7 @@ const FORBIDDEN: &[&str] = &[
     "KERNEL PANIC",
     "DOUBLE PANIC",
     "nested CPU exception",
-    "popcorn-frame: unhandled",
+    "aetherion-frame: unhandled",
     "handler returned from",
     "panicked at",
     "no /sbin/init on the volume",
@@ -135,13 +124,13 @@ struct RunFiles {
     qmp: PathBuf,
 }
 
-/// A deterministic disk that is clearly not PopcornFS: pseudo-random
+/// A deterministic disk that is clearly not AetherionFS: pseudo-random
 /// blocks, a GPT header signature at LBA 1 and an NTFS boot sector at 1 MiB,
 /// like the first partition of a Windows drive.
 fn foreign_disk() -> Vec<u8> {
     let mut d = vec![0u8; FOREIGN_MIB << 20];
     for (i, block) in d.chunks_mut(4096).enumerate() {
-        let h = popcorn_fs::blake3::hash(format!("sovereign foreign nvme block {i}").as_bytes());
+        let h = cherub_fs::blake3::hash(format!("sovereign foreign nvme block {i}").as_bytes());
         for c in block.chunks_mut(32) {
             c.copy_from_slice(h.as_bytes());
         }
@@ -220,7 +209,7 @@ fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
         if !opts.no_kvm {
             eprintln!("xtask: /dev/kvm not usable, using TCG (slow)");
         }
-        // TCG's `max` implements x86-64-v3, Popcorn's floor.
+        // TCG's `max` implements x86-64-v3, Aetherion's floor.
         c.args(["-cpu", "max"]);
     }
     if opts.headless || opts.smoke {
@@ -526,7 +515,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
 }
 
 fn smoke_steps(s: &mut Smoke) -> Result {
-    // Boot -> Popcorn -> RAM root -> dominion-init (pid 1) -> the desktop.
+    // Boot -> Aetherion -> RAM root -> dominion-init (pid 1) -> the desktop.
     s.wait_for(
         0,
         &[
@@ -546,7 +535,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     if s.log.since(console_from).contains("command not found") {
         return Err("text typed on the desktop ran in the console shell".into());
     }
-    s.step("uname -sr", &[line("Linux 6.6.0-popcorn")])?;
+    s.step("uname -sr", &[line("Linux 6.6.0-aetherion")])?;
     // TIOCGWINSZ is the framebuffer console's grid (PUI-5).
     let (cols, rows) = console_grid(&s.log.text()).ok_or("log lacks the `console CxR cells` boot line")?;
     s.step("stty size", &[line(&format!("{rows} {cols}"))])?;
@@ -627,8 +616,8 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // approvals, snapshot and rollback, the audit chain, key redaction,
     // inspecting this machine's /proc.
     let from = s.log.len();
-    // Tier 3 must be a real PopcornFS directory snapshot ('P' ioctls),
-    // never the copy fallback (the selftest refuses it on Popcorn too).
+    // Tier 3 must be a real AetherionFS directory snapshot ('P' ioctls),
+    // never the copy fallback (the selftest refuses it on Aetherion too).
     s.step("sovereign-ai --selftest", &[text("sovereign-ai: selftest ok: "), text("tier 3 kernel snapshot+rollback")])?;
     let summary = s.log.since(from);
     let summary = summary.lines().find(|l| l.contains("selftest ok: ")).unwrap_or("").trim().to_string();
@@ -665,9 +654,9 @@ fn smoke_steps(s: &mut Smoke) -> Result {
 /// Sovereign Browser on the guest without a window. First the guest
 /// fetches the test page from both test servers through the net angel (`nettest`,
 /// by checksum). Then the browser renders headless: its start page, and
-/// (once PUI-21 is fixed) the test page over HTTPS, TLS 1.3 in the
-/// browser's process against the TEST-ONLY CA, through the net angel. Each frame
-/// must be the one the pinned binary renders on the host, byte for byte.
+/// the test page over HTTPS (TLS 1.3 in the browser's process against the
+/// TEST-ONLY CA, through the net angel). Each frame must be the one the
+/// pinned binary renders on the host, byte for byte.
 fn browser_steps(s: &mut Smoke) -> Result {
     let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
     let sum = format!("{} bytes, fnv1a {:016x}", page.len(), tls_serve::fnv1a(&page));
@@ -681,10 +670,6 @@ fn browser_steps(s: &mut Smoke) -> Result {
     )?;
     let screen = (1280, 800);
     headless(s, screen, "sovereign:start", "")?;
-    if !GUEST_BROWSER_NET {
-        println!("xtask: smoke  TODO(PUI-21): the guest browser's network loads are held back");
-        return Ok(());
-    }
     let dir = web::GUEST_CA_DIR;
     s.step(
         &format!("nettest test-ca {dir} {}", tls_serve::ADDR),
@@ -722,7 +707,7 @@ fn headless(s: &mut Smoke, screen: (u32, u32), address: &str, options: &str) -> 
 }
 
 /// Live networking: `gabriel-net-angel` (Gabriel's network Angel) on a raw lane of
-/// `/dev/popcorn-net` over the virtio NIC and QEMU's user-mode network.
+/// `/dev/aetherion-net` over the virtio NIC and QEMU's user-mode network.
 fn net_steps(s: &mut Smoke) -> Result {
     s.step("nettest status --wait 30", &[line("nettest: lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3")])?;
     // A real DNS answer from QEMU's resolver at 10.0.2.3.
@@ -984,13 +969,13 @@ mod tests {
 
     #[test]
     fn grid_from_the_boot_line() {
-        let log = "  popcorn     v3.1.2 (d0576be5b48a)\r\n  framebuffer 2560x1440 32bpp (r8@16 g8@8 b8@0), console 320x90 cells\r\n";
+        let log = "  aetherion   v3.1.2 (d0576be5b48a)\r\n  framebuffer 2560x1440 32bpp (r8@16 g8@8 b8@0), console 320x90 cells\r\n";
         assert_eq!(console_grid(log), Some((320, 90)));
         assert_eq!(console_grid("no framebuffer"), None);
     }
 
     #[test]
-    fn foreign_disk_is_deterministic_and_not_popcornfs() {
+    fn foreign_disk_is_deterministic_and_not_aetherionfs() {
         let d = foreign_disk();
         assert_eq!(d.len(), FOREIGN_MIB << 20);
         assert_eq!(&d[512..520], b"EFI PART");

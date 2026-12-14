@@ -1,9 +1,9 @@
 //! The Nine-Choir Sovereign Kingdom: how Sovereign OS (and its map of
-//! Popcorn) names and organises what runs.
+//! Aetherion) names and organises what runs.
 //!
 //! * [`kingdom`]: three [`Sphere`]s of three [`Choir`]s, ranked 1 to 9
 //!   (Seraphim, Cherubim, Ophanim, Dominions, Virtues, Powers,
-//!   Principalities, Archangels, Angels), each with its Ring-0 (Popcorn) and
+//!   Principalities, Archangels, Angels), each with its Ring-0 (Aetherion) and
 //!   Ring-3 (Sovereign OS) members; the Principalities rule the four realms
 //!   of the Workload Decks ([`PrincipalitySpec`], [`Realm`]).
 //! * Four **Archangels** ([`Archangel`]) are the subsystems: Michael
@@ -32,7 +32,7 @@ use std::path::Path;
 pub mod kingdom;
 pub mod status;
 
-pub use kingdom::{Choir, PRINCIPALITIES, PrincipalitySpec, Realm, Sphere};
+pub use kingdom::{Choir, KERNEL, PRINCIPALITIES, PrincipalitySpec, Realm, Sphere};
 
 /// Where the manifests live on the root volume.
 pub const MANIFEST_DIR: &str = "/etc/angels";
@@ -92,12 +92,12 @@ impl Archangel {
     pub const fn domain(self) -> &'static str {
         match self {
             Self::Michael => {
-                "security: attestation (popcorn-attest), capability policy (popcorn-cap), \
+                "security: attestation (ophanim-attest), capability policy (cherub-cap), \
                  the assistant's Tier-2/Tier-3 approval gates"
             }
             Self::Gabriel => {
                 "networking: TCP/IP over a raw lane, DHCP, DNS sinkhole and deny list (TLS stays in \
-                 programs), popcorn-bus intent traffic"
+                 programs), dominion-bus intent traffic"
             }
             Self::Raphael => "system health: /proc and /sys telemetry, crash recovery (restart back-off), diagnostics",
             Self::Uriel => {

@@ -11,8 +11,8 @@
 //! CPU usage is the busy share of the ticks between two samples
 //! (`sovereign_sdk::sysinfo::CpuTimes::usage`); until there are two, or
 //! when no tick passed, it reads `--`. A process's share is its user +
-//! system ticks over the ticks one CPU had in that time. Popcorn reports
-//! `irq`, `softirq` and `steal` as 0 (Popcorn #9): they take part in the
+//! system ticks over the ticks one CPU had in that time. Aetherion reports
+//! `irq`, `softirq` and `steal` as 0 (Aetherion #9): they take part in the
 //! sums like every field and are not shown.
 //!
 //! The pointer: a click on a column heading sorts the table by it, the
@@ -519,7 +519,7 @@ mod tests {
         m
     }
 
-    /// Popcorn v3.1.2 files: `irq`, `softirq`, `steal` are 0.
+    /// Aetherion v3.1.2 files: `irq`, `softirq`, `steal` are 0.
     fn sample(cpu: &str, procs: &[&str]) -> Sample {
         Sample {
             cpu: parse_cpu_stat(cpu),

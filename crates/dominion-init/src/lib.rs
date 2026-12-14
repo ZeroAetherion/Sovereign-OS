@@ -2,7 +2,7 @@
 //! Kingdom), kept free of system calls so it is host tested: the two
 //! sessions, restart back-off, and what an exit means.
 //!
-//! The Popcorn kernel mounts the root PopcornFS volume (NVMe namespace 1,
+//! The Aetherion kernel mounts the root AetherionFS volume (NVMe namespace 1,
 //! or else the `rootfs.img` Limine module copied into RAM, writable and
 //! volatile) before it starts `/sbin/init`, and synthesizes `/proc`, `/sys` and
 //! `/dev`; there is no `mount(2)`. So PID 1 verifies the root instead of
@@ -11,7 +11,7 @@
 //! Init runs exactly one *session* on the console at a time: the desktop
 //! (`sovereign-compositor`) or the console shell (`sovereign-sh`), so the
 //! keyboard has one owner. While the compositor grabs it, the kernel keeps
-//! typed text from the console terminal (PUI-7, fixed in Popcorn v3.1.2),
+//! typed text from the console terminal (PUI-7, fixed in Aetherion v3.1.2),
 //! so a console session after the desktop starts with no stale input. The
 //! session asks for what comes next with its
 //! exit code ([`sovereign_sdk::session`]): 200 power off, 201 restart,

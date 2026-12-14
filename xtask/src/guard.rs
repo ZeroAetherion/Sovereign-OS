@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/popcorn` is pinned to v3.4.1 (`c85f0ca`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to v4.0.0 (`9b93cc0`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -22,12 +22,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Result, popcorn_dir, root};
+use crate::{Result, aetherion_dir, root};
 
-/// The Popcorn release Sovereign OS builds on.
-pub const POPCORN_TAG: &str = "v3.4.1";
+/// The Aetherion release Sovereign OS builds on.
+pub const AETHERION_TAG: &str = "v4.0.0";
 /// Its commit.
-pub const POPCORN_COMMIT: &str = "c85f0caa7a92f2dafc4118d6de37dd7322cc1a07";
+pub const AETHERION_COMMIT: &str = "9b93cc0b116aca2dd987a5f598047362cd1741ef";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 /// The crate that embeds the Spleen fonts, and its licence expression.
@@ -43,14 +43,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 
 /// Guardrail 1: the pinned submodule, untouched.
 pub fn check_submodule() -> Result {
-    let dir = popcorn_dir();
+    let dir = aetherion_dir();
     if !dir.join("Cargo.toml").exists() {
-        return Err("kernel/popcorn is empty: run `git submodule update --init`".into());
+        return Err("kernel/aetherion is empty: run `git submodule update --init`".into());
     }
     let head = git(&dir, &["rev-parse", "HEAD"])?;
-    if head != POPCORN_COMMIT {
+    if head != AETHERION_COMMIT {
         return Err(format!(
-            "kernel/popcorn is at {head}, not Popcorn {POPCORN_TAG} ({POPCORN_COMMIT}); \
+            "kernel/aetherion is at {head}, not Aetherion {AETHERION_TAG} ({AETHERION_COMMIT}); \
              run `git submodule update` (never move the pin outside a reviewed commit)"
         ));
     }
@@ -58,9 +58,9 @@ pub fn check_submodule() -> Result {
     if !dirty.is_empty() {
         let first: Vec<&str> = dirty.lines().take(5).collect();
         return Err(format!(
-            "kernel/popcorn is read-only but has changes or stray files:\n  {}\n\
-             Restore it (`git -C kernel/popcorn checkout . && git -C kernel/popcorn clean -fdx`) and file \
-             kernel issues in docs/popcorn-upstream-issues.md instead.",
+            "kernel/aetherion is read-only but has changes or stray files:\n  {}\n\
+             Restore it (`git -C kernel/aetherion checkout . && git -C kernel/aetherion clean -fdx`) and file \
+             kernel issues in docs/aetherion-upstream-issues.md instead.",
             first.join("\n  ")
         ));
     }
@@ -181,7 +181,7 @@ fn check_crates() -> Result {
     }
     let xtask = fs::read_to_string(root().join("xtask/Cargo.toml")).map_err(|e| e.to_string())?;
     if !xtask.contains("license = \"GPL-2.0-only\"") {
-        problems.push("xtask: licence must be GPL-2.0-only (it links popcorn-fs)".into());
+        problems.push("xtask: licence must be GPL-2.0-only (it links cherub-fs)".into());
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("guardrail violations:\n  {}", problems.join("\n  "))) }
 }
@@ -196,7 +196,7 @@ pub fn check() -> Result {
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
     println!(
-        "xtask: check  kernel/popcorn pinned at {POPCORN_TAG} and pristine; unsafe/licence guardrails ok; \
+        "xtask: check  kernel/aetherion pinned at {AETHERION_TAG} and pristine; unsafe/licence guardrails ok; \
          {packages} user-space packages: permissive licences, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
          Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",

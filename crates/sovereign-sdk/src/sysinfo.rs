@@ -1,10 +1,10 @@
-//! System information: `uname(2)` and parsers for Popcorn's `/proc` files.
+//! System information: `uname(2)` and parsers for Aetherion's `/proc` files.
 //!
 //! The parsers are pure functions over the file text so they are host
 //! tested; the `read_*` helpers read the live files.
 //!
 //! CPU usage comes from two samples of `/proc/stat` ([`CpuTimes::usage`]):
-//! the busy share of the ticks that passed between them. Popcorn (v3.1.2)
+//! the busy share of the ticks that passed between them. Aetherion (v3.1.2)
 //! reports `irq`, `softirq` and `steal` as 0 (it does not account them
 //! separately: interrupt time is part of `system`), so they add nothing to
 //! either side and need no special case; a kernel that does count them
@@ -16,11 +16,11 @@ use std::time::Duration;
 /// `uname(2)` fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Uname {
-    /// Kernel name (`Linux` on Popcorn's personality).
+    /// Kernel name (`Linux` on Aetherion's personality).
     pub sysname: String,
     /// Host name.
     pub nodename: String,
-    /// Kernel release (`6.6.0-popcorn`).
+    /// Kernel release (`6.6.0-aetherion`).
     pub release: String,
     /// Kernel version string.
     pub version: String,
@@ -95,7 +95,7 @@ pub struct ProcStat {
     pub state: char,
     /// Parent process id.
     pub ppid: u32,
-    /// Process group (on Popcorn, the process itself).
+    /// Process group (on Aetherion, the process itself).
     pub pgrp: u32,
     /// Session id: the pid of the session's leader.
     pub session: u32,
@@ -173,11 +173,11 @@ pub struct CpuTimes {
     pub idle: u64,
     /// `iowait`.
     pub iowait: u64,
-    /// `irq` (always 0 on Popcorn).
+    /// `irq` (always 0 on Aetherion).
     pub irq: u64,
-    /// `softirq` (always 0 on Popcorn).
+    /// `softirq` (always 0 on Aetherion).
     pub softirq: u64,
-    /// `steal` (always 0 on Popcorn).
+    /// `steal` (always 0 on Aetherion).
     pub steal: u64,
 }
 
@@ -350,7 +350,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        // Popcorn v3.1.2's line: session, tty, CPU ticks, threads, RSS.
+        // Aetherion v3.1.2's line: session, tty, CPU ticks, threads, RSS.
         let line = "7 (sovereign-sh) R 5 7 7 34816 9 4194304 0 0 0 0 12 3 40 5 20 0 1 0 250 1048576 37 \
                     18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
         let p = parse_stat(line).expect("parses");
@@ -364,15 +364,15 @@ mod tests {
         assert_eq!(parse_stat("nonsense"), None);
     }
 
-    /// Popcorn v3.1.2's `/proc/stat`: `irq`, `softirq` and `steal` are 0.
-    const POPCORN_STAT: &str = "cpu  300 0 100 1600 0 0 0 0 0 0\n\
+    /// Aetherion v3.1.2's `/proc/stat`: `irq`, `softirq` and `steal` are 0.
+    const AETHERION_STAT: &str = "cpu  300 0 100 1600 0 0 0 0 0 0\n\
                                 cpu0 200 0 50 750 0 0 0 0 0 0\n\
                                 cpu1 100 0 50 850 0 0 0 0 0 0\n\
                                 intr 0\nctxt 1234\nbtime 0\nprocesses 9\nprocs_running 1\nprocs_blocked 0\n";
 
     #[test]
     fn cpu_stat_and_usage() {
-        let s = parse_cpu_stat(POPCORN_STAT).expect("parses");
+        let s = parse_cpu_stat(AETHERION_STAT).expect("parses");
         assert_eq!(s.cpus.len(), 2);
         assert_eq!(s.all.total(), 2000);
         assert_eq!(s.all.busy(), 400);

@@ -671,7 +671,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
-    // Popcorn v3.1.2): no echo on the console, no line for the shell to run.
+    // Aetherion v3.1.2): no echo on the console, no line for the shell to run.
     let from = s.log.len();
     println!("xtask: smoke  Ctrl+Alt+Backspace");
     ds.chord(s, &["ctrl", "alt", "backspace"], &[keys::LEFTCTRL, keys::LEFTALT, keys::BACKSPACE])?;
@@ -712,7 +712,7 @@ fn terminal_shell_pid(log: &str) -> Option<u32> {
 /// Pointer events reach clients (Welcome's buttons light up, press and
 /// open the Terminal; the Monitor sorts on a click), a terminal runs
 /// `sovereign-sh` on a pty and closes when it exits, and closing a
-/// terminal window ends the program's whole session (Popcorn sends no
+/// terminal window ends the program's whole session (Aetherion sends no
 /// `SIGHUP`, PUI-6), grandchildren included. A snapped terminal fills its
 /// half (`sovereign-wire` v3 `Configure`) and its pty takes the new size.
 /// Returns the `stty size` line the snapped terminal's shell wrote to
@@ -894,8 +894,7 @@ fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
     ds.expect_screen(s, "browser-start")?;
 
-    // TODO(PUI-21): a page load over the network never completes on Popcorn.
-    let title = if super::GUEST_BROWSER_NET { browser_load(s, ds, &typed, &test)? } else { web::TITLE.to_string() };
+    let title = browser_load(s, ds, &typed, &test)?;
     let close = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?.close;
     let from = s.log.len();
     ds.click_on(s, close)?;
@@ -976,7 +975,7 @@ fn find_expected(query: &str) -> Result<String> {
 }
 
 /// The file manager: Files from the Apps menu lists the demo home as the
-/// reference does; F5 snapshots it (a PopcornFS directory snapshot); a
+/// reference does; F5 snapshots it (an AetherionFS directory snapshot); a
 /// deleted file comes back with a rollback from the snapshot panel; a
 /// terminal's `fstest open` asks for a file over `app.fs.open`, the dialog
 /// chooses one and `fstest` gets the path (checked from the console).
@@ -1535,11 +1534,11 @@ mod tests {
 
     #[test]
     fn profile_line() {
-        let log = "x\r\nsovereign-compositor: workspace profile: cpu: QEMU Virtual CPU | threads: 4 | memory: 3900 MiB | display: simpledrm 1280x800 60 Hz | nic: virtio-net 52:54:00:12:34:56 up | root: PopcornFS in RAM | kernel: 6.6.0-popcorn\r\n";
+        let log = "x\r\nsovereign-compositor: workspace profile: cpu: QEMU Virtual CPU | threads: 4 | memory: 3900 MiB | display: simpledrm 1280x800 60 Hz | nic: virtio-net 52:54:00:12:34:56 up | root: AetherionFS in RAM | kernel: 6.6.0-aetherion\r\n";
         let p = parse_profile(log).expect("profile");
         assert_eq!(
             (p.cpu.as_str(), p.threads, p.mem_mib, p.kernel.as_str()),
-            ("QEMU Virtual CPU", 4, 3900, "6.6.0-popcorn")
+            ("QEMU Virtual CPU", 4, 3900, "6.6.0-aetherion")
         );
         assert_eq!(p.nic_line(), "virtio-net link up");
         assert!(parse_profile("nothing").is_none());

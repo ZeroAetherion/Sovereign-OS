@@ -8,7 +8,7 @@
 //!   key.
 //! - OAuth 2.0 authorization code with PKCE ([`OAuthClient`], e.g.
 //!   [`OAuthClient::google`] for Gemini): with no loopback listener on
-//!   Popcorn (TCP is `gabriel-net-angel`'s), the browser lands on the
+//!   Aetherion (TCP is `gabriel-net-angel`'s), the browser lands on the
 //!   registered redirect address and the person types that address (or
 //!   just its `code`) back; [`code_from`] checks its `state`. Tokens are
 //!   refreshed with [`OAuthClient::refresh`].

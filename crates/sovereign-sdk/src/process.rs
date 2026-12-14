@@ -1,6 +1,6 @@
 //! Child processes: exit statuses and reaping.
 //!
-//! On Popcorn, orphans are reaped by the kernel (nobody re-parents them to
+//! On Aetherion, orphans are reaped by the kernel (nobody re-parents them to
 //! PID 1), so a supervisor only ever sees its own children.
 
 use std::fmt;
@@ -109,7 +109,7 @@ pub fn try_reap_any() -> crate::Result<Reap> {
     }
 }
 
-/// Send `SIGTERM` to process `pid` (Popcorn applies the default action: it
+/// Send `SIGTERM` to process `pid` (Aetherion applies the default action: it
 /// ends the process).
 pub fn terminate(pid: u32) -> crate::Result<()> {
     let raw = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;

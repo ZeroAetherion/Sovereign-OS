@@ -2,7 +2,7 @@
 //! Sovereign OS host build runner (`cargo xtask ...`).
 //!
 //! Host-only: never shipped on an image. GPL-2.0-only because it links
-//! Popcorn's `popcorn-fs` and carries Popcorn's image writer (`esp.rs`).
+//! Aetherion's `cherub-fs` and carries Aetherion's image writer (`esp.rs`).
 
 mod ai_mock;
 mod browser;
@@ -34,13 +34,13 @@ const USAGE: &str = "\
 cargo xtask <command> [options]
 
 commands:
-  build          guardrails, Popcorn kernel (pinned submodule), dominion-init,
+  build          guardrails, Aetherion kernel (pinned submodule), dominion-init,
                  sovereign-sh, sovereign-compositor, sovereign-shell, sovereign-terminal,
                  sovereign-monitor, the Angels (gabriel-net-angel, uriel-index-angel)
                  and angelctl, sovereign-ai, sovereign-files, drmtest (static
-                 x86_64-unknown-linux-musl), PopcornFS root
+                 x86_64-unknown-linux-musl), AetherionFS root
                  volume target/sovereign/rootfs.img, USB image
-  check          guardrails only: pinned + clean kernel/popcorn, forbid(unsafe_code),
+  check          guardrails only: pinned + clean kernel/aetherion, forbid(unsafe_code),
                  SDK SAFETY comments, licences, dependency gate (permissive licences,
                  no C-compiling crates such as cc, ring, aws-lc-sys), Angel manifests
                  and the Nine-Choir Kingdom naming convention
@@ -67,7 +67,7 @@ options:
   --headless     (qemu) no window: serial console in this terminal
   --smoke        (qemu) headless automated smoke test (exit status = verdict)
   --amd-iommu    (qemu) emulate AMD-Vi like the reference desktop (default VT-d)
-  --foreign-nvme (qemu) also attach an NVMe drive without PopcornFS (a stand-in
+  --foreign-nvme (qemu) also attach an NVMe drive without AetherionFS (a stand-in
                  for a Windows disk); --smoke checks it is never written
   --no-kvm       (qemu) force TCG
   --memory SIZE  (qemu) guest RAM (default 2G)
@@ -171,8 +171,8 @@ pub fn out_dir() -> PathBuf {
 }
 
 /// The pinned kernel submodule.
-pub fn popcorn_dir() -> PathBuf {
-    root().join("kernel").join("popcorn")
+pub fn aetherion_dir() -> PathBuf {
+    root().join("kernel").join("aetherion")
 }
 
 /// A `cargo` command with the outer `cargo xtask` invocation's build
@@ -256,7 +256,7 @@ fn ci(opts: &Opts) -> Result {
     )?;
     test()?;
     let art = build(opts)?;
-    // Intel: no NVMe at all. AMD (the reference desktop): plus a non-Popcorn
+    // Intel: no NVMe at all. AMD (the reference desktop): plus a non-Aetherion
     // NVMe drive that must come out byte-identical.
     for amd in [false, true] {
         let o = Opts {

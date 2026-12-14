@@ -1,4 +1,4 @@
-# Gabriel's network Angel: smoltcp TCP/IP on a raw lane of /dev/popcorn-net
+# Gabriel's network Angel: smoltcp TCP/IP on a raw lane of /dev/aetherion-net
 # (the first NIC with link up; offline without one), DHCPv4, DNS with the
 # telemetry sinkhole and the deny list mirrored into the kernel's blackhole.
 # Programs reach it at @sovereign/net-1 through sovereign-net; TLS stays in

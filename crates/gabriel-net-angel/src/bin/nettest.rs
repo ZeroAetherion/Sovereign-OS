@@ -9,7 +9,7 @@
 //! nettest http HOST PORT PATH            plain HTTP GET (body size and checksum)
 //! nettest https HOST PORT NAME PATH      HTTP GET over TLS 1.3, certificate checked for NAME
 //!                                        against the TEST-ONLY CA (sovereign-net testing)
-//! nettest policy                         the kernel's blackhole rules (/dev/popcorn-net)
+//! nettest policy                         the kernel's blackhole rules (/dev/aetherion-net)
 //! nettest test-ca DIR ADDR               write the TEST-ONLY CA (DIR/ca.pem) and a hosts file
 //!                                        (DIR/hosts) naming its server at ADDR, for other programs
 //! ```

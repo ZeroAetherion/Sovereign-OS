@@ -5,7 +5,7 @@
 //! It covers a Tier-1 round (two inspections and one refused read, all
 //! results in one message, the thinking block sent back unchanged), a
 //! Tier-2 write approved, a Tier-3 delete approved (snapshot first: the
-//! kernel's directory snapshot on PopcornFS, required there; copies
+//! kernel's directory snapshot on AetherionFS, required there; copies
 //! elsewhere) and rolled
 //! back, a denied write, an HTTP error, the audit chain (verified,
 //! then a tampered copy refused) and the secret: only in the `x-api-key`
@@ -328,13 +328,13 @@ fn run_in(root: &Path) -> Result<String, String> {
     fs::write(&tampered, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
     check(audit::verify(&tampered).is_err(), "audit log with an entry removed refused")?;
 
-    // Which snapshot Tier 3 got: the kernel's on PopcornFS, copies
-    // elsewhere. On Popcorn (capability scopes answer: v3.2.0 or later) a
+    // Which snapshot Tier 3 got: the kernel's on AetherionFS, copies
+    // elsewhere. On Aetherion (capability scopes answer: v3.2.0 or later) a
     // copy is a failure: the `'P'` snapshot ioctl must have succeeded.
     let snap = entries.iter().find(|e| e.kind == "snapshot").map(|e| e.detail.as_str()).unwrap_or_default();
     let how = if snap.contains(": kernel snapshot ") { "kernel" } else { "copy" };
     if how != "kernel" && sovereign_sdk::caps::supported() {
-        return Err(format!("tier 3 fell back to copying files on Popcorn: {snap}"));
+        return Err(format!("tier 3 fell back to copying files on Aetherion: {snap}"));
     }
     let signed = sign_ins(&mut engine, &mock)?;
     let entries = audit::verify(&audit_path)?;

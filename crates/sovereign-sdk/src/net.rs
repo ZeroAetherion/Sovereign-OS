@@ -1,7 +1,7 @@
-//! `/dev/popcorn-net` (Popcorn v3.2.0+): NIC information, raw Ethernet
+//! `/dev/aetherion-net` (Aetherion v3.2.0+): NIC information, raw Ethernet
 //! lanes for a user-space TCP/IP stack, and the kernel's blackhole policy.
 //!
-//! Written from Popcorn's `docs/abi/popcorn-net.md` (no Popcorn crate is
+//! Written from Aetherion's `docs/abi/aetherion-net.md` (no Aetherion crate is
 //! linked). A [`RawLane`] sends and receives whole Ethernet II frames
 //! (IPv4 and ARP only; the kernel refuses anything else with `EPERM`)
 //! through shared rings; the kernel computes no checksums and answers no
@@ -20,7 +20,7 @@ use rustix::fs::{Mode, OFlags, open};
 use crate::sys::net as sys;
 
 /// The device.
-pub const DEVICE: &str = "/dev/popcorn-net";
+pub const DEVICE: &str = "/dev/aetherion-net";
 
 /// `STATUS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +224,7 @@ impl Rule {
     }
 }
 
-/// `/dev/popcorn-net`, opened.
+/// `/dev/aetherion-net`, opened.
 #[derive(Debug)]
 pub struct NetDevice {
     fd: OwnedFd,

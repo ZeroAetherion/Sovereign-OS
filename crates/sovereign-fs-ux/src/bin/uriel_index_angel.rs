@@ -4,7 +4,7 @@
 //! Scans the RAM root under [`Policy`] (never `/proc`, `/sys`, `/dev`,
 //! `/boot`, the assistant's keys or state, or secrets-named files), then
 //! serves `app.fs.search` and `app.fs.status` (`PUBLIC`) on
-//! `/dev/popcorn-bus` and rescans every [`RESCAN`] (incremental: only new
+//! `/dev/aetherion-bus` and rescans every [`RESCAN`] (incremental: only new
 //! or changed files are read; quiet: a rescan logs a line only when the
 //! number of unreadable entries changed). Each scan is a numbered *Scribe*
 //! pass (`Scribe pass N: indexed ...`). It keeps only what it needs of the

@@ -2,8 +2,8 @@
 //! allocate CPU-drawn *dumb buffers*, show one, and tell the kernel which
 //! rectangles changed (`DIRTYFB`).
 //!
-//! On Popcorn this drives VirtIO-GPU under QEMU or, on bare metal (any GPU
-//! Popcorn has no driver for, e.g. NVIDIA), the firmware framebuffer as a
+//! On Aetherion this drives VirtIO-GPU under QEMU or, on bare metal (any GPU
+//! Aetherion has no driver for, e.g. NVIDIA), the firmware framebuffer as a
 //! `simpledrm`-style device with one fixed mode. On the GOP device a page
 //! flip copies the whole screen while `DIRTYFB` copies only the rectangles
 //! named, so a compositor keeps one buffer on screen and calls
@@ -236,7 +236,7 @@ pub struct Card {
 
 impl Card {
     /// Open `path` (e.g. [`CARD0`]) read-write and non-blocking. The first
-    /// process that does so on Popcorn becomes DRM master.
+    /// process that does so on Aetherion becomes DRM master.
     pub fn open(path: &str) -> crate::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
@@ -471,7 +471,7 @@ mod tests {
         let tall = [Rect::new(5, 0, 2, 480), Rect::new(600, 10, 3, 3), Rect::new(10, 400, 3, 3)];
         let out = coalesce(&tall, 640, 480, 2);
         assert!(out.len() <= 2 && covers(&tall, &out, 640, 480));
-        // Popcorn's real limit.
+        // Aetherion's real limit.
         let many: Vec<Rect> = (0..300).map(|i| Rect::new(i, i, 1, 1)).collect();
         let out = coalesce(&many, 2560, 1440, MAX_DIRTY_RECTS);
         assert!(out.len() <= MAX_DIRTY_RECTS && covers(&many, &out, 2560, 1440));

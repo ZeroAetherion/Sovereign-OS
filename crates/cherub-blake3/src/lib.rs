@@ -4,7 +4,7 @@
 //! Sovereign OS needs BLAKE3 in user space (`sovereign-fs-ux`'s index, the
 //! assistant's hash-checked citations) without C: the `blake3` crate builds
 //! its SIMD kernels with `cc`, which `cargo xtask check` refuses, and
-//! xtask's copy comes from Popcorn's GPL `popcorn-fs`. This one is written
+//! xtask's copy comes from Aetherion's GPL `cherub-fs`. This one is written
 //! from the BLAKE3 specification (one compression function, 1 KiB chunks,
 //! a binary tree of parents) and checked against the official test vectors
 //! (`tests/vectors.rs`). It is scalar: no SIMD, no threads.

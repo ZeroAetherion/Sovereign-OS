@@ -14,7 +14,7 @@
 //! program, not an Angel: the compositor supervises it. Its Tier-2/Tier-3
 //! approval gates are Michael's ([`tools::GATE`]); its hash-chained audit
 //! trail is the Ophanim's record ([`audit::CHOIR`], rank 3); its network
-//! traffic (through `gabriel-net-angel`) and its `/dev/popcorn-bus` intents
+//! traffic (through `gabriel-net-angel`) and its `/dev/aetherion-bus` intents
 //! (`app.fs.search`, answered by Uriel's `uriel-index-angel`) are Gabriel's
 //! domain; each deck is a realm of the Principalities ([`decks::DeckId::realm`]);
 //! each piece of work is labelled with a worker: a Scout inspects (Tier 1),

@@ -3,7 +3,7 @@
 //!
 //! Two ways, chosen per snapshot:
 //!
-//! * **Kernel** (Popcorn v3.2.0+, [`sovereign_sdk::snapshot`]): a PopcornFS
+//! * **Kernel** (Aetherion v3.2.0+, [`sovereign_sdk::snapshot`]): an AetherionFS
 //!   snapshot of the *scope*, the directory that holds every path the
 //!   action touches. It is O(1) and checked by the kernel's content digest
 //!   on rollback, which rewinds that whole directory (later changes inside
@@ -401,7 +401,7 @@ mod tests {
         assert!(!new.exists(), "what did not exist is removed");
         assert!(s.rollback("snap-9").is_err());
         assert!(s.rollback("../etc").is_err());
-        // Kernel snapshots allowed, but this is not PopcornFS: it copies.
+        // Kernel snapshots allowed, but this is not AetherionFS: it copies.
         let mut again = Snapshots::new(&base.join("snaps"), &[]).expect("reopen");
         let (id, r) = again.take(&[file.to_str().expect("utf8")]).expect("fallback");
         assert_eq!((id.as_str(), r.is_kernel()), ("snap-2", false));

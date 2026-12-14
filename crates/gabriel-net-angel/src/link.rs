@@ -1,7 +1,7 @@
 //! The network link: whole Ethernet II frames in and out.
 //!
-//! [`FrameLink`] is all the net angel needs from a NIC. On Popcorn (v3.2.0+) it is
-//! a raw lane of `/dev/popcorn-net` ([`crate::popcorn::PopcornLink`]);
+//! [`FrameLink`] is all the net angel needs from a NIC. On Aetherion (v3.2.0+) it is
+//! a raw lane of `/dev/aetherion-net` ([`crate::aetherion::AetherionLink`]);
 //! without one the net angel serves offline ([`NoLink`]). Tests and `--selftest` use
 //! [`crate::mock::SimLink`], a simulated wire.
 
@@ -75,7 +75,7 @@ pub fn arp_sender(frame: &[u8]) -> Option<(Ipv4Addr, [u8; 6])> {
     Some((Ipv4Addr::new(frame[28], frame[29], frame[30], frame[31]), mac))
 }
 
-/// No NIC (no `/dev/popcorn-net`, no Net capability, no NIC, or its raw
+/// No NIC (no `/dev/aetherion-net`, no Net capability, no NIC, or its raw
 /// lane taken): the net angel answers every request `Offline`.
 #[derive(Debug, Default)]
 pub struct NoLink;

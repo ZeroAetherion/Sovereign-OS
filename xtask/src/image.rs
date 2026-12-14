@@ -3,11 +3,11 @@
 //!
 //! A raw GPT disk *file* with one FAT32 EFI System Partition:
 //! `/EFI/BOOT/BOOTX64.EFI` (Limine), `/boot/limine/limine.conf`,
-//! `/boot/popcorn-kernel` and `/boot/rootfs.img`, the PopcornFS root volume
-//! that Limine loads as a module (`module_path:`). With no PopcornFS volume
-//! on any NVMe drive, Popcorn v3.1.1 copies the module into RAM and mounts
+//! `/boot/aetherion-kernel` and `/boot/rootfs.img`, the AetherionFS root volume
+//! that Limine loads as a module (`module_path:`). With no AetherionFS volume
+//! on any NVMe drive, Aetherion v3.1.1 copies the module into RAM and mounts
 //! the copy as the root: writable, volatile, and the module bytes are never
-//! written. Nothing on the stick is ever written at run time (Popcorn
+//! written. Nothing on the stick is ever written at run time (Aetherion
 //! drives no USB storage), and QEMU attaches it `readonly=on`.
 //!
 //! Disk safety (guardrail 4): this module only ever creates a regular file.
@@ -92,7 +92,7 @@ pub fn check_output(path: &Path, mounts: &str, target_dir: &Path, force: bool) -
 /// Check that `conf` (boot/limine.conf) boots the kernel with the root
 /// volume module, inside one entry.
 pub fn check_conf(conf: &str) -> Result {
-    let kernel = "path: boot():/boot/popcorn-kernel";
+    let kernel = "path: boot():/boot/aetherion-kernel";
     let module = format!("module_path: boot():/{ROOTFS_MODULE}");
     let mut in_entry_with_kernel = false;
     for line in conf.lines().map(str::trim) {
@@ -109,7 +109,7 @@ pub fn check_conf(conf: &str) -> Result {
 
 /// The image's digest, hex.
 pub fn blake3_hex(bytes: &[u8]) -> String {
-    popcorn_fs::blake3::hash(bytes).as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    cherub_fs::blake3::hash(bytes).as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Assemble the image for `kernel` + `rootfs` and write it to `out`
@@ -129,7 +129,7 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool) -> Result<Pa
     let files = [
         ("EFI/BOOT/BOOTX64.EFI", limine::bootx64()?),
         ("boot/limine/limine.conf", conf),
-        ("boot/popcorn-kernel", read(kernel)?),
+        ("boot/aetherion-kernel", read(kernel)?),
         (ROOTFS_MODULE, read(rootfs)?),
     ];
     let bytes = esp::build_image(&files, MIN_MIB)?;
@@ -161,7 +161,7 @@ pub fn print_flash_instructions(out: &Path) {
          \x20          \\\\wsl.localhost\\<distro>{}\n\
          \x20 Linux:   sudo dd if={} of=/dev/<the USB stick> bs=4M conv=fsync   (double-check the device!)\n\
          The root volume runs from RAM (volatile: /tmp and /var start empty at every boot); the stick and any\n\
-         NVMe drive without PopcornFS (e.g. Windows) are never written.",
+         NVMe drive without AetherionFS (e.g. Windows) are never written.",
         shown.display().to_string().replace('/', "\\"),
         shown.display()
     );
@@ -197,9 +197,9 @@ proc /proc proc rw 0 0
     fn limine_conf_ships_the_root_module() {
         let conf = fs::read_to_string(root().join("boot").join("limine.conf")).expect("boot/limine.conf");
         assert_eq!(check_conf(&conf), Ok(()));
-        let no_module = "/A\n    protocol: limine\n    path: boot():/boot/popcorn-kernel\n";
+        let no_module = "/A\n    protocol: limine\n    path: boot():/boot/aetherion-kernel\n";
         assert!(check_conf(no_module).is_err());
-        let other_entry = "/A\n    path: boot():/boot/popcorn-kernel\n/B\n    module_path: boot():/boot/rootfs.img\n";
+        let other_entry = "/A\n    path: boot():/boot/aetherion-kernel\n/B\n    module_path: boot():/boot/rootfs.img\n";
         assert!(check_conf(other_entry).is_err());
     }
 

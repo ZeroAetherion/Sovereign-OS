@@ -1,8 +1,8 @@
 //! Power off / restart, and how a console program asks PID 1 for them.
 //!
-//! On Popcorn, `reboot(2)` needs the process's `Object::Power` capability
+//! On Aetherion, `reboot(2)` needs the process's `Object::Power` capability
 //! (granted to processes that may write the volume); the kernel commits the
-//! PopcornFS volume first, then restarts or powers off via ACPI `\_S5_`.
+//! AetherionFS volume first, then restarts or powers off via ACPI `\_S5_`.
 //!
 //! Protocol: a supervised console program (the shell) exits with
 //! [`PowerAction::exit_code`]; `dominion-init` maps it back with

@@ -379,11 +379,12 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("docs/deep")).expect("mkdir");
         fs::create_dir_all(root.join("etc/sovereign-ai")).expect("mkdir");
-        fs::write(root.join("docs/readme.txt"), "Sovereign OS\nThe kernel is Popcorn.\npopcorn again\n").expect("w");
+        fs::write(root.join("docs/readme.txt"), "Sovereign OS\nThe kernel is Aetherion.\naetherion again\n")
+            .expect("w");
         fs::write(root.join("docs/deep/kernel-notes.md"), "notes about schedulers\n").expect("w");
         fs::write(root.join("docs/blob.bin"), [0u8, 1, 2, 3, 0, 9]).expect("w");
-        fs::write(root.join("etc/sovereign-ai/keys"), "claude sk-ant-secret popcorn\n").expect("w");
-        fs::write(root.join("docs/big.txt"), "popcorn ".repeat(2000)).expect("w");
+        fs::write(root.join("etc/sovereign-ai/keys"), "claude sk-ant-secret aetherion\n").expect("w");
+        fs::write(root.join("docs/big.txt"), "aetherion ".repeat(2000)).expect("w");
         let mut p = Policy::for_root(root.to_str().expect("utf8"));
         p.max_text_bytes = 4096;
         (root, p)
@@ -412,12 +413,12 @@ mod tests {
         assert_eq!(st.text, 2, "readme and notes; big.txt is past the text limit, blob is binary");
         assert!(ix.get(&format!("{r}/etc/sovereign-ai/keys")).is_none());
 
-        let hits = ix.search("popcorn", 10);
+        let hits = ix.search("aetherion", 10);
         assert_eq!(hits.len(), 1, "{hits:?}");
         let h = &hits[0];
         assert_eq!(h.path, format!("{r}/docs/readme.txt"));
-        assert_eq!((h.line, h.snippet.as_str(), h.stale), (2, "The kernel is Popcorn.", false));
-        assert_eq!(h.hash, Some(cherub_blake3::hash(b"Sovereign OS\nThe kernel is Popcorn.\npopcorn again\n")));
+        assert_eq!((h.line, h.snippet.as_str(), h.stale), (2, "The kernel is Aetherion.", false));
+        assert_eq!(h.hash, Some(cherub_blake3::hash(b"Sovereign OS\nThe kernel is Aetherion.\naetherion again\n")));
 
         // Name matches rank first; the last word is a prefix.
         let hits = ix.search("kern", 10);
@@ -426,7 +427,7 @@ mod tests {
             ["kernel-notes.md", "readme.txt"]
         );
         assert_eq!(hits[0].line, 0, "name-only hit: no line");
-        assert_eq!(ix.search("kernel popc", 10).len(), 1, "every word must match");
+        assert_eq!(ix.search("kernel aeth", 10).len(), 1, "every word must match");
         assert!(ix.search("", 10).is_empty() && ix.search("zzz", 10).is_empty());
         let big = &ix.search("big", 10)[0];
         assert!(big.hash.is_some() && big.line == 0, "hashed, but past the text limit: {big:?}");
@@ -437,7 +438,7 @@ mod tests {
         fs::write(root.join("docs/readme.txt"), "changed text, longer than before\n").expect("w");
         let after = ix.scan();
         assert_eq!(after.hashed, 1);
-        assert!(ix.search("popcorn", 10).is_empty());
+        assert!(ix.search("aetherion", 10).is_empty());
         assert_eq!(ix.search("changed", 10).len(), 1);
 
         // A file changed after the scan is reported stale.

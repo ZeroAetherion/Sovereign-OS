@@ -18,7 +18,7 @@
 //! (`TIOCSWINSZ`), which programs read with `stty size`.
 //!
 //! The binary (`src/main.rs`) runs the program and the loop. When the
-//! window closes, Popcorn sends the program no `SIGHUP` (closing a pty
+//! window closes, Aetherion sends the program no `SIGHUP` (closing a pty
 //! master only ends the slave side), so the binary ends the program's
 //! whole session itself (`sovereign_sdk::pty::Child::terminate`) and reaps
 //! it before it exits; when the program ends, the window closes.

@@ -1,4 +1,4 @@
-//! The real NIC: a raw lane of Popcorn's `/dev/popcorn-net` (v3.2.0+),
+//! The real NIC: a raw lane of Aetherion's `/dev/aetherion-net` (v3.2.0+),
 //! through `sovereign_sdk::net`.
 //!
 //! The kernel carries IPv4 and ARP frames only (the stack is built without
@@ -17,14 +17,14 @@ use crate::policy;
 
 /// A raw lane as the net angel's link.
 #[derive(Debug)]
-pub struct PopcornLink {
+pub struct AetherionLink {
     lane: RawLane,
     nic: NicInfo,
     /// The first lane failure (a corrupt ring), reported once.
     broken: Option<String>,
 }
 
-impl PopcornLink {
+impl AetherionLink {
     /// Open a raw lane on `nic`.
     pub fn open(dev: &NetDevice, nic: &NicInfo) -> io::Result<Self> {
         Ok(Self { lane: dev.open_raw(nic.nic)?, nic: nic.clone(), broken: None })
@@ -46,7 +46,7 @@ impl PopcornLink {
     }
 }
 
-impl FrameLink for PopcornLink {
+impl FrameLink for AetherionLink {
     fn mac(&self) -> [u8; 6] {
         self.lane.mac()
     }

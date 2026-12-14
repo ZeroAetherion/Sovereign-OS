@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Build Sovereign OS user space: static ELF64 for Popcorn's Linux personality.
+//! Build Sovereign OS user space: static ELF64 for Aetherion's Linux personality.
 
 use std::fs;
 use std::path::PathBuf;

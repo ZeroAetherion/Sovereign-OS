@@ -1,7 +1,7 @@
 //! `/bin/angelctl`: the Nine-Choir Sovereign Kingdom on a running system.
 //!
 //! ```text
-//! angelctl choir           the Kingdom: 3 Spheres, 9 Choirs, Ring 0 (Popcorn) and Ring 3 (Sovereign OS)
+//! angelctl choir           the Kingdom: 3 Spheres, 9 Choirs, Ring 0 (Aetherion) and Ring 3 (Sovereign OS)
 //! angelctl list            the four Archangels, their domains and the Angels the manifests declare
 //! angelctl status          what init supervises: state, pid, starts, time up, last exit
 //! angelctl inspect NAME    one Angel (gabriel-net or gabriel-net-angel), Archangel (gabriel) or Choir (powers)
@@ -126,7 +126,10 @@ fn choir_details(c: Choir, specs: &[AngelSpec]) -> Vec<(&'static str, String)> {
 
 fn choir() -> Result<(), String> {
     let specs = manifests();
-    println!("The Sovereign Kingdom: ring 0 = Popcorn, ring 3 = Sovereign OS");
+    println!(
+        "The Sovereign Kingdom: ring 0 = Aetherion ({}, ranks 1-6), ring 3 = Sovereign OS",
+        sovereign_choir::KERNEL
+    );
     for sphere in Sphere::ALL {
         println!("{sphere}");
         for c in sphere.choirs() {

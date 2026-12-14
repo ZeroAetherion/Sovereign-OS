@@ -107,7 +107,7 @@ mod tests {
         assert_eq!(t, "CPU 100%  RAM 999.0/999.0G");
         assert!(t.chars().count() <= desktop::TRAY_CHARS as usize);
 
-        // Popcorn's /proc/stat (irq, softirq, steal = 0) a second apart.
+        // Aetherion's /proc/stat (irq, softirq, steal = 0) a second apart.
         let mut tm = Telemetry::default();
         let a = parse_cpu_stat("cpu 100 0 50 850 0 0 0 0\n").expect("parses");
         let b = parse_cpu_stat("cpu 130 0 70 900 0 0 0 0\n").expect("parses");

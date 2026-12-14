@@ -162,7 +162,7 @@ impl<L: FrameLink> Stack<L> {
     }
 
     /// Tell the link the leased address and, once ARP has shown it, the
-    /// gateway's MAC (Popcorn's `SET_IPV4`).
+    /// gateway's MAC (Aetherion's `SET_IPV4`).
     fn announce(&mut self) {
         let Some(lease) = &self.lease else { return };
         let want = (lease.address.address(), lease.gateway.and_then(|g| self.device.arp_mac(g)));

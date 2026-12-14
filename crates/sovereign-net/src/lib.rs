@@ -1,6 +1,6 @@
 //! Sovereign OS networking for programs.
 //!
-//! Popcorn has no `AF_INET` sockets: the TCP/IP stack is `gabriel-net-angel`,
+//! Aetherion has no `AF_INET` sockets: the TCP/IP stack is `gabriel-net-angel`,
 //! Gabriel's network Angel (smoltcp, in user space), which owns the network
 //! link. Programs reach it over a private `AF_UNIX` socket with this crate:
 //!

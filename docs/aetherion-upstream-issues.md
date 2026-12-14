@@ -1,8 +1,8 @@
-# Popcorn upstream issues
+# Aetherion upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.4.1 (`c85f0ca`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.0.0 (`9b93cc0`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
-recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
+recorded here and filed on `Zero19-85/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
 release we were pinned to), why Sovereign OS needs it, the proposed change, how
 to accept it, and what changed on the Sovereign side.
@@ -13,6 +13,15 @@ installed as `/sbin/init`), `gabriel-net-angel` the TCP/IP stack,
 `uriel-index-angel` the file index and `cherub-blake3` user space's BLAKE3.
 Issues filed on GitHub before that date use the names those programs had
 then.
+
+Aetherion is the kernel's name since v4.0.0: the same repository
+(`Zero19-85/Aetherion`; GitHub redirects the old address), whose v3.x tags
+and issues #1-#22 predate the rename. v4.0.0 also named every kernel crate
+after its Nine-Choir rank (1-6). Entries below use today's names for
+crates, devices and paths (`virtue-linux`, `/dev/aetherion-net`,
+AetherionFS, ...); in the release an entry was found on, the same crate or
+device carried the kernel's former name, and line numbers refer to that
+release.
 
 PUI-1 to PUI-5 were found on v3.1.0 (`c80aedb`), and v3.1.1 fixed four of them.
 PUI-6 to PUI-8 were found on v3.1.1 while planning Phase 2 (the graphical
@@ -27,7 +36,7 @@ networking, the Quick Box and the tiered AI assistant) and are requested for
 test (`sovereign-ai --selftest` on the guest) and was requested for
 **v3.2.0** too. v3.2.0 fixed all four (PUI-11 to PUI-14); the
 consumer-control half of PUI-12 (`KEY_ASSISTANT`) moved to its own
-follow-up issue, PUI-15 (Zero19-85/Popcorn#17). PUI-16 was found on v3.2.0
+follow-up issue, PUI-15 (Zero19-85/Aetherion#17). PUI-16 was found on v3.2.0
 while building Phase 3 milestone 4 (`sovereign-ai` dropping its
 capabilities); it is recorded as an open item and not filed yet.
 v3.2.1 fixed PUI-10 (real process groups) and PUI-15 (`KEY_ASSISTANT`).
@@ -36,77 +45,78 @@ Servo) and are requested for **v3.2.2**. PUI-19 was found by Phase 4
 milestone 2 (the Workload Decks' hardware profile) and is requested for
 **v3.2.2** too. PUI-20 was found by Phase 4 milestone 3 (Sovereign Browser
 on the guest), is unchanged in v3.3.0 and is requested for **v3.3.1**
-(Zero19-85/Popcorn#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
+(Zero19-85/Aetherion#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
 v3.4.0 fixed PUI-17 (`eventfd`/`timerfd`), PUI-18 (fault signals to user
 handlers) and PUI-19 (`/sys` hardware inventory, real `/proc/cpuinfo`);
 v3.4.1 fixed PUI-20 (demand-paged program loading). PUI-21 was found on
 v3.4.1 by the first guest run of Sovereign Browser (a page load over the
-network never completes) and is requested for **v3.4.2**. PUI-16 is still
+network never completes) and was requested for **v3.4.2**, which fixed it;
+v4.0.0 (the rename, see above) is pinned with that fix. PUI-16 is still
 open and not filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
 sealed memfd and `SCM_RIGHTS` over `AF_UNIX` streams. v3.1.1 implements them
-as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
+as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 `/bin/wiretest` re-checks them on every smoke run.
 
 | ID | Title | Priority | Status | Issue |
 |----|-------|----------|--------|-------|
-| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Popcorn#1 |
-| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | Zero19-85/Popcorn#2 |
-| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Fixed in v3.3.0** | Zero19-85/Popcorn#3 |
-| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#4 |
-| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#5 |
-| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | Zero19-85/Popcorn#7 |
-| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#8 |
-| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#9 |
-| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Popcorn#10 |
-| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Fixed in v3.2.1** | Zero19-85/Popcorn#12 |
-| [PUI-11](#pui-11-popcorn-net-carries-only-pcm1-udp-streams) | `/dev/popcorn-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | Zero19-85/Popcorn#13 |
-| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | Zero19-85/Popcorn#14 |
-| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to popcorn-bus intents, capability scopes or PopcornFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Popcorn#15 |
-| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Popcorn#16 |
-| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | Zero19-85/Popcorn#17 |
+| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Aetherion#1 |
+| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | Zero19-85/Aetherion#2 |
+| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Fixed in v3.3.0** | Zero19-85/Aetherion#3 |
+| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Aetherion#4 |
+| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Aetherion#5 |
+| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | Zero19-85/Aetherion#7 |
+| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#8 |
+| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#9 |
+| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#10 |
+| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Fixed in v3.2.1** | Zero19-85/Aetherion#12 |
+| [PUI-11](#pui-11-devaetherion-net-carries-only-pcm1-udp-streams) | `/dev/aetherion-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | Zero19-85/Aetherion#13 |
+| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | Zero19-85/Aetherion#14 |
+| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to dominion-bus intents, capability scopes or AetherionFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Aetherion#15 |
+| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Aetherion#16 |
+| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | Zero19-85/Aetherion#17 |
 | [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
-| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | Zero19-85/Popcorn#18 |
-| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | Zero19-85/Popcorn#19 |
-| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Popcorn#20 |
-| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Popcorn#21 |
-| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Open** | Zero19-85/Popcorn#22 |
+| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | Zero19-85/Aetherion#18 |
+| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | Zero19-85/Aetherion#19 |
+| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Aetherion#20 |
+| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Aetherion#21 |
+| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | Zero19-85/Aetherion#22 |
 
 ---
 
 ## PUI-1: Root volume from a Limine module, writable in RAM
 
-**Priority:** P0. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#1).
+**Priority:** P0. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#1).
 
 **Observed (v3.1.0).**
 - The kernel ignores Limine modules. `boot/limine.conf` loads only
-  `boot():/boot/popcorn-kernel`, and nothing in `popcorn-frame/src/boot/`
+  `boot():/boot/aetherion-kernel`, and nothing in `seraph-frame/src/boot/`
   requests modules.
-- The only root is the first PopcornFS volume on an **NVMe namespace 1**
-  (`popcorn-kernel/src/storage.rs`, `storage::init`). `linux::run_init` then
-  runs `/sbin/init` from it (`popcorn-kernel/src/linux.rs:648`).
-- `popcorn-usb` enumerates USB mass storage but has no class driver, so the
+- The only root is the first AetherionFS volume on an **NVMe namespace 1**
+  (`aetherion-kernel/src/storage.rs`, `storage::init`). `linux::run_init` then
+  runs `/sbin/init` from it (`aetherion-kernel/src/linux.rs:648`).
+- `seraph-usb` enumerates USB mass storage but has no class driver, so the
   boot stick itself cannot hold the root either.
 - On the reference desktop (9800X3D) the only NVMe drive is the Windows
-  drive. Popcorn correctly leaves it untouched ("holds no PopcornFS volume ...
+  drive. Aetherion correctly leaves it untouched ("holds no AetherionFS volume ...
   never written"), and so boots without `/sbin/init`.
 
 **Why Sovereign OS needs it.** The Phase 1 exit gate is: read-only Limine
-UEFI USB -> Popcorn -> `dominion-init` -> `sovereign-sh` on the 9800X3D.
+UEFI USB -> Aetherion -> `dominion-init` -> `sovereign-sh` on the 9800X3D.
 Guardrail 4 forbids writing any host NVMe drive in Phases 1-5, so the root
 volume has to come from the USB stick.
 
 **Proposed change.**
-1. `popcorn-frame`: add the Limine module request. Expose each module's path
+1. `seraph-frame`: add the Limine module request. Expose each module's path
    string and its bytes as an owned, read-only view (or copy it into owned
    frames).
-2. `storage::init`: if **no NVMe controller holds a valid PopcornFS volume**
+2. `storage::init`: if **no NVMe controller holds a valid AetherionFS volume**
    and a module whose path ends in `.pfs` or `rootfs.img` exists:
-   - copy it into a heap- or frame-backed `popcorn_fs::MemDisk` (the type
-     already exists in `popcorn-fs/src/block.rs`);
+   - copy it into a heap- or frame-backed `cherub_fs::MemDisk` (the type
+     already exists in `cherub-fs/src/block.rs`);
    - mount that copy as the root volume.
 3. **The RAM volume must be writable in memory, and volatile.** Writes,
    commits and snapshots go to the in-RAM copy only, so `/tmp`, `/var`, the
@@ -114,12 +124,12 @@ volume has to come from the USB stick.
    Everything is discarded at power-off or reboot:
    - the USB stick and the module bytes are never written back;
    - a `reboot`/`poweroff` "commit" targets the RAM copy only.
-4. Log it clearly, e.g. `popcornfs   mounted module /boot/sovereign-rootfs.img
+4. Log it clearly, e.g. `aetherionfs mounted module /boot/sovereign-rootfs.img
    in RAM (volatile, N MiB)`, and show it on the inventory screen.
 5. Keep all existing rules:
    - an NVMe volume, when present, still wins;
    - nothing is ever formatted at boot;
-   - non-Popcorn drives are never written;
+   - non-Aetherion drives are never written;
    - the volume key stays per boot without a TPM.
 
 **Acceptance.**
@@ -128,13 +138,13 @@ volume has to come from the USB stick.
 - A file written under `/tmp` can be read back during that boot.
 - After a reboot, that file is gone and the module bytes on the ESP are
   unchanged (same BLAKE3).
-- Zero-leak accounting across 3 runs, as Popcorn's other self-tests require.
+- Zero-leak accounting across 3 runs, as Aetherion's other self-tests require.
 
-**Fixed in v3.1.1.** With no PopcornFS volume on NVMe, a Limine module whose
+**Fixed in v3.1.1.** With no AetherionFS volume on NVMe, a Limine module whose
 path ends in `.pfs` or `rootfs.img` is copied into owned frames and mounted
-as the root, writable and volatile. The kernel logs `popcornfs   mounted module
+as the root, writable and volatile. The kernel logs `aetherionfs mounted module
 /boot/rootfs.img in RAM (volatile, N MiB)` and `writes stay in RAM, the module
-is never written`. An NVMe volume still wins, and a drive without PopcornFS is
+is never written`. An NVMe volume still wins, and a drive without AetherionFS is
 still never written.
 
 **Sovereign side (done).**
@@ -142,7 +152,7 @@ still never written.
   `boot/limine.conf` has `module_path: boot():/boot/rootfs.img`, and xtask
   refuses to build an image whose config lacks it.
 - The QEMU smoke test boots the stick with no NVMe at all (Intel VT-d) and with
-  a decoy non-PopcornFS NVMe drive (AMD-Vi). It checks:
+  a decoy non-AetherionFS NVMe drive (AMD-Vi). It checks:
   - the RAM-root log lines;
   - that `/tmp` is writable;
   - that the decoy drive is byte-identical after the run.
@@ -152,10 +162,10 @@ still never written.
 
 ## PUI-2: Ctrl+letter never reaches the terminal as a control character
 
-**Priority:** P1. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#2).
+**Priority:** P1. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#2).
 
 **Observed (v3.1.0).**
-- `popcorn_usb::hid::ascii` (`popcorn-usb/src/hid.rs:62`) looks only at
+- `seraph_usb::hid::ascii` (`seraph-usb/src/hid.rs:62`) looks only at
   Shift. `Keyboard::report` passes `ascii(k, shift)` for every press and
   ignores the Ctrl bits (`0x11`) of the modifier byte.
 - So Ctrl+C reaches the console terminal as the text `c`, never `0x03`.
@@ -193,11 +203,11 @@ decoding tests.
 
 ## PUI-3: USB devices behind hubs are not enumerated
 
-**Priority:** P1. **Status: fixed in v3.3.0** (`f40dfd1`, Zero19-85/Popcorn#3 closed): devices behind USB2 hubs are enumerated (route strings, up to five tiers, transaction translators with Multi-TT, hot plug); USB3 hubs are listed only, their USB2 half is enumerated.
+**Priority:** P1. **Status: fixed in v3.3.0** (`f40dfd1`, Zero19-85/Aetherion#3 closed): devices behind USB2 hubs are enumerated (route strings, up to five tiers, transaction translators with Multi-TT, hot plug); USB3 hubs are listed only, their USB2 half is enumerated.
 
 **Observed (v3.1.0, unchanged in v3.1.1 and v3.1.2).** `usb::init` enumerates root ports only. Devices
 behind hubs are not enumerated (hubs are only listed). See CLAUDE.md §3 and
-`popcorn-usb`.
+`seraph-usb`.
 
 **Why.** Desktop front-panel ports, monitor hubs and many keyboards (those
 with a built-in hub) sit behind a hub. On such a port, the Phase 1 console
@@ -215,11 +225,11 @@ HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 
 ## PUI-4: Version strings still say v3.0
 
-**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#4).
+**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#4).
 
 **Observed.** The v3.1.0 tag still reports v3.0 in several places:
-- boot banner `Popcorn v3.0 Framekernel: Ring 0 Online` and `BOOT_COMPLETE`
-  (`popcorn-kernel/src/main.rs:75-79`);
+- boot banner `Aetherion v3.0 Framekernel: Ring 0 Online` and `BOOT_COMPLETE`
+  (`aetherion-kernel/src/main.rs:75-79`);
 - the matching xtask constants;
 - `workspace.package.version = "3.0.0"`;
 - README "Status: v3.0".
@@ -228,25 +238,25 @@ HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 matched verbatim), or make the banner phase/version-neutral.
 
 **Fixed in v3.1.1.**
-- The banner is version-free: `Popcorn Framekernel: Ring 0 Online` and
-  `Popcorn Framekernel: Boot complete`.
-- The release is printed on its own line, `popcorn     v3.1.1 (<commit>)`. The
-  commit comes from `POPCORN_COMMIT` at build time.
+- The banner is version-free: `Aetherion Framekernel: Ring 0 Online` and
+  `Aetherion Framekernel: Boot complete`.
+- The release is printed on its own line, `aetherion   v3.1.1 (<commit>)`. The
+  commit comes from `AETHERION_COMMIT` at build time.
 
 **Sovereign side (done).**
-- `xtask/src/kernel.rs` sets `POPCORN_COMMIT` to the pinned commit.
+- `xtask/src/kernel.rs` sets `AETHERION_COMMIT` to the pinned commit.
 - `xtask/src/qemu.rs` matches the version-free `BANNER`.
-- It also requires `popcorn     v3.1.1 (e94f209a3581)`, built from the guardrail
+- It also requires `aetherion   v3.1.1 (e94f209a3581)`, built from the guardrail
   pin, so a pin bump updates the expectation.
 
 ---
 
 ## PUI-5: `TIOCGWINSZ` always reports 80x25
 
-**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Popcorn#5).
+**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#5).
 
 **Observed.** The console terminal's `TIOCGWINSZ`
-(`popcorn-linux-abi/src/input.rs`) always returns 25 rows x 80 columns,
+(`virtue-linux/src/input.rs`) always returns 25 rows x 80 columns,
 whatever the framebuffer console grid really is (2560x1440 gives a much
 larger grid).
 
@@ -268,10 +278,10 @@ the `console CxR cells` boot line shows it (80x25 on a serial-only boot).
 ## PUI-6: No pseudo-terminals
 
 **Priority:** P0 for the Terminal window. **Status: fixed in v3.1.2**
-(Zero19-85/Popcorn#7).
+(Zero19-85/Aetherion#7).
 
 **Observed (v3.1.1).**
-- The device table (`popcorn-linux-abi/src/vfs.rs:87`) has `/dev/tty` and
+- The device table (`virtue-linux/src/vfs.rs:87`) has `/dev/tty` and
   `/dev/console`, but no `/dev/ptmx` and no `/dev/pts`.
 - The only terminal is the console (`input.rs:163`, `Input::tty`).
 - `TIOCSCTTY` is a no-op.
@@ -322,7 +332,7 @@ hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
   `setsid` + `TIOCSCTTY` in a `pre_exec` hook. That hook is the one new
   `unsafe` block, in `sys/pty.rs`; it makes two raw syscalls and does not
   allocate.
-- Popcorn refuses `kill(-pgid)` (`EPERM`; every process is its own group).
+- Aetherion refuses `kill(-pgid)` (`EPERM`; every process is its own group).
   So `Child::terminate` first signals the leader's group, then signals
   each process whose `/proc/<pid>/stat` session is the child's. `ESRCH`
   counts as already gone. After a grace period it sends `SIGKILL` and
@@ -337,11 +347,11 @@ hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
 
 ## PUI-7: `EVIOCGRAB` does not stop console text
 
-**Priority:** P1. **Status: fixed in v3.1.2** (Zero19-85/Popcorn#8).
+**Priority:** P1. **Status: fixed in v3.1.2** (Zero19-85/Aetherion#8).
 
 **Observed (v3.1.1).** A grab gives the grabber the keyboard's evdev events
 exclusively (`input.rs:304`). However, `linux::input`
-(`popcorn-kernel/src/linux.rs:619`) still hands every report's text to the
+(`aetherion-kernel/src/linux.rs:619`) still hands every report's text to the
 console terminal (`tty_input`), including `ISIG`.
 
 So text typed into a graphical window piles up in the console's line buffer.
@@ -377,7 +387,7 @@ released or its description closes (its process dying included).
 ## PUI-8: CPU time is never accounted
 
 **Priority:** P1 for the System Monitor (Phase 2 milestone 4). **Status:
-fixed in v3.1.2** (Zero19-85/Popcorn#9).
+fixed in v3.1.2** (Zero19-85/Aetherion#9).
 
 **Observed (v3.1.1).** These all report zeros or constants:
 - `/proc/stat` is `cpu  0 0 0 ...`, with no `cpuN` lines and `btime 0`
@@ -417,7 +427,7 @@ is the rest.
 - Usage is the share of busy ticks between two samples: Δ(total − idle −
   iowait) / Δtotal.
 - `irq`, `softirq` and `steal` count as busy time on a kernel that reports
-  them. Popcorn reports 0, so they add nothing. They are never shown.
+  them. Aetherion reports 0, so they add nothing. They are never shown.
 - No tick between two samples, or only one sample, means no reading: `--`,
   never 0 % and never a division by zero.
 - The compositor's bar tray samples once a second and shows `CPU 12%  RAM
@@ -430,14 +440,14 @@ is the rest.
 ## PUI-9: The console keeps drawing over a GOP client during a log drain
 
 **Priority:** P1 for the desktop (the compositor's screen gets the boot log
-drawn over it). **Status: fixed in v3.1.2** (Zero19-85/Popcorn#10).
+drawn over it). **Status: fixed in v3.1.2** (Zero19-85/Aetherion#10).
 
 **Observed (v3.1.1).** On the GOP fallback, a client's `SETCRTC` sets
 `gpu::GOP_ACTIVE`, and the console is meant to stop drawing on the
 framebuffer. But the decision is taken once per write:
-`console::Outputs::current()` (`popcorn-kernel/src/console.rs:28`) reads
+`console::Outputs::current()` (`aetherion-kernel/src/console.rs:28`) reads
 `GOP_ACTIVE` and captures the framebuffer *before* `LogPipe::write` pumps.
-`LogPipe::pump` (`popcorn-console/src/lib.rs:161`) keeps the drain token and
+`LogPipe::pump` (`seraph-console/src/lib.rs:161`) keeps the drain token and
 loops while other writers append bytes, all through that same sink. A drain
 that began before the client took the screen therefore draws every later
 line onto the framebuffer, the client's own log lines included, and each
@@ -464,7 +474,7 @@ test of the sink with the flag flipped mid-drain covers it.
   can't paint over its first frame.
 - While hidden, the console keeps its text grid up to date and repaints
   it in full when the client releases the screen.
-- Popcorn's desktop self-test holds a scanout while two CPUs drain a
+- Aetherion's desktop self-test holds a scanout while two CPUs drain a
   backlog, and checks that the client's picture stays pixel for pixel.
 
 **Sovereign side (done).** The compositor's start-up repaints
@@ -477,12 +487,12 @@ frame, find any console pixel over the desktop.
 
 ## PUI-10: Process groups are single processes: `kill(-pgid)` returns `EPERM`
 
-**Priority:** P2 (Sovereign works around it). **Status: fixed in v3.2.1** (Zero19-85/Popcorn#12).
+**Priority:** P2 (Sovereign works around it). **Status: fixed in v3.2.1** (Zero19-85/Aetherion#12).
 
 **Observed (v3.1.2, `d0576be`).** The Linux personality has sessions but
 no process groups beyond the process itself:
 - `kill(pid, sig)` with `pid <= 0` fails with `EPERM`
-  (`crates/popcorn-linux-abi/src/syscalls.rs:634`): `kill(-pgid)` (a
+  (`crates/virtue-linux/src/syscalls.rs:634`): `kill(-pgid)` (a
   group), `kill(0)` (the caller's group) and `kill(-1)` (everything
   permitted) all fail, so does `killpg`.
 - `getpgrp()` is the caller's pid, and so is `getpgid(pid)` for *any*
@@ -497,10 +507,10 @@ no process groups beyond the process itself:
 
 Seen in Sovereign Phase 2 milestone 4: `sovereign-terminal` starts
 `sovereign-sh` as a session leader on a pty (`setsid` + `TIOCSCTTY`). Closing
-the window must end everything the shell started, and Popcorn sends no
+the window must end everything the shell started, and Aetherion sends no
 `SIGHUP` when the master closes (PUI-6). On Linux that is one
 `kill(-sid, SIGTERM)`, because the leader's group is the session's first
-group and its children inherit it. On Popcorn it fails with `EPERM`.
+group and its children inherit it. On Aetherion it fails with `EPERM`.
 
 **Proposed change.** Real process groups:
 - each process has a `pgid`, inherited at `fork`/`clone`, set by
@@ -521,7 +531,7 @@ foreground group is a parent and its child ends both.
 **Sovereign side (worked around, Phase 2 milestone 4).**
 `sovereign_sdk::pty::Child::terminate` signals the session's group first
 (`kill_process_group`; `Ok` counts, `ESRCH` means already gone, any other
-error such as Popcorn's `EPERM` falls through), then sweeps `/proc` for every
+error such as Aetherion's `EPERM` falls through), then sweeps `/proc` for every
 live process whose `session` (field 6) is the child's and signals each one:
 `SIGTERM`, a grace period, then `SIGKILL`. The smoke test checks that
 closing a terminal ends a `sh -c 'sleep 600'` and its `sleep`, and that
@@ -548,19 +558,19 @@ whole foreground group; `SIG_IGN` is honoured.
 
 ---
 
-## PUI-11: `/dev/popcorn-net` carries only PCM1 UDP streams
+## PUI-11: `/dev/aetherion-net` carries only PCM1 UDP streams
 
 **Priority:** **P0** for Phase 3 milestone 3 (live networking); no
-workaround. **Status: fixed in v3.2.0** (`03c970c`, Zero19-85/Popcorn#13).
+workaround. **Status: fixed in v3.2.0** (`03c970c`, Zero19-85/Aetherion#13).
 
 **Observed (v3.1.2, `d0576be`).** User programs have no general network path:
 - the personality has no `AF_INET`/`AF_INET6`/`AF_PACKET` sockets; the only
-  path is `/dev/popcorn-net` (`crates/popcorn-linux-abi/src/netdev.rs`);
-- `OPEN` (`popcorn_net_open`, `netdev.rs:96`) names a fixed remote
+  path is `/dev/aetherion-net` (`crates/virtue-linux/src/netdev.rs`);
+- `OPEN` (`aetherion_net_open`, `netdev.rs:96`) names a fixed remote
   `ip:port`; every `OP_SEND` payload gets a PCM1 header and kernel-built
-  UDP/IPv4/Ethernet headers (`popcorn-net-mesh/src/mesh.rs:622-640`);
+  UDP/IPv4/Ethernet headers (`power-net-mesh/src/mesh.rs:622-640`);
 - each NIC's address is hard-coded to `10.77.0.(i + 1)`
-  (`popcorn-kernel/src/net.rs:177`); there is no ARP (a peer that is not a
+  (`aetherion-kernel/src/net.rs:177`); there is no ARP (a peer that is not a
   local NIC gets the broadcast MAC, `mesh.rs:498`);
 - receive (`mesh.rs` `collect_rx`) delivers only valid PCM1 UDP frames for
   the stream's exact ports and remote: ARP, DHCP, DNS and all TCP are
@@ -571,11 +581,11 @@ workaround. **Status: fixed in v3.2.0** (`03c970c`, Zero19-85/Popcorn#13).
 So no frame a user-space stack (smoltcp) builds can leave the machine and
 no reply can come back: DHCP, DNS, TCP and TLS cannot be built.
 
-**Proposed change.** (1) A raw-frame lane mode on `/dev/popcorn-net` (a
-`mode` byte in today's reserved, must-be-zero tail of `popcorn_net_open`;
+**Proposed change.** (1) A raw-frame lane mode on `/dev/aetherion-net` (a
+`mode` byte in today's reserved, must-be-zero tail of `aetherion_net_open`;
 one raw lane per NIC): `OP_SEND` takes a whole Ethernet II frame, which
 the kernel copies, checks (source MAC = the NIC's, parses ARP/IPv4 +
-TCP/UDP/ICMP), judges with the blackhole policy and the `popcorn-ext`
+TCP/UDP/ICMP), judges with the blackhole policy and the `power-ext`
 filter hook before DMA (blocked: `-EPERM`, audited `NetBlocked`); every
 accepted frame no PCM1 stream claims completes to the raw lane zero-copy as
 today's receive entries; a lane ioctl for MAC, link state, speed and MTU;
@@ -602,13 +612,13 @@ the lane. `NIC_INFO` (MAC, link, MTU, speed, driver), `SET_IPV4` (the
 address and gateway MAC user space leased), and Ring-3 block rules
 (`POLICY_ADD`/`DEL`/`LIST`, up to 32) under a delegated `NetPolicy`
 capability; the five built-in rules stay. The kernel answers no ARP and
-computes no checksums. ABI: `docs/abi/popcorn-net.md`.
+computes no checksums. ABI: `docs/abi/aetherion-net.md`.
 
 **Sovereign side.** Phase 3 milestone 2 built `gabriel-net-angel` on a
 `FrameLink` trait, host-tested against an in-memory link, with its own DNS
 sinkhole and IP/port deny list on top of the Ring-0 built-ins. Milestone 3
 runs it on a raw lane: `sovereign-sdk::net` (written from the ABI document,
-not linked to GPL `popcorn-ring`) maps the lane's rings and buffers;
+not linked to GPL `dominion-ring`) maps the lane's rings and buffers;
 smoltcp is built IPv4-only, so the net angel sends no IPv6 frame the kernel
 would refuse; it mirrors its deny nets into the kernel as TCP block rules and
 reports `SET_IPV4` after its DHCP lease. `dominion-init` runs it as one of
@@ -622,11 +632,11 @@ angel's frames.
 ## PUI-12: F13-F24 and the assistant key never reach evdev
 
 **Priority:** P2 (Ctrl+Space works). **Status: fixed in v3.2.0** for
-F13-F24 (`fe5e3dd`, Zero19-85/Popcorn#14); `KEY_ASSISTANT` moved to
-PUI-15 (Zero19-85/Popcorn#17).
+F13-F24 (`fe5e3dd`, Zero19-85/Aetherion#14); `KEY_ASSISTANT` moved to
+PUI-15 (Zero19-85/Aetherion#17).
 
 **Observed (v3.1.2, `d0576be`).**
-- `popcorn_usb::hid::linux_key` (`crates/popcorn-usb/src/hid.rs:38`) maps
+- `seraph_usb::hid::linux_key` (`crates/seraph-usb/src/hid.rs:38`) maps
   keyboard-page usages `0x04..=0x65` and the modifiers only; everything
   else maps to 0 and never reaches `/dev/input/event0`, including `0x66`
   (Power), `0x67` (Keypad =) and `0x68..=0x73` (F13..F24).
@@ -634,7 +644,7 @@ PUI-15 (Zero19-85/Popcorn#17).
   Meta and Shift arrive, F23 is dropped.
 - Dedicated assistant keys report on the consumer-control page (`0x0C`,
   usage `0x1CB` = `KEY_ASSISTANT`, 583) through a report-protocol
-  interface; Popcorn configures boot-protocol keyboards and mice only.
+  interface; Aetherion configures boot-protocol keyboards and mice only.
 
 **Proposed change.** (1) Extend `linux_key` to Linux's `hid_keyboard`
 table past `0x65` (at least `KEY_POWER`, `KEY_KPEQUAL`, `KEY_F13..KEY_F24`
@@ -658,25 +668,25 @@ adds it to the smoke test); `KEY_ASSISTANT` waits for PUI-15.
 
 **Priority:** P1 (Sovereign stands in with user-space checks, not
 kernel-enforced). **Status: fixed in v3.2.0** (`5d7a77a`,
-Zero19-85/Popcorn#15): `/dev/popcorn-bus` (`docs/abi/popcorn-bus.md`; user
-intents live under `app.*`), `prctl(PR_POPCORN_CAPS)`, and the `'P'`
+Zero19-85/Aetherion#15): `/dev/aetherion-bus` (`docs/abi/aetherion-bus.md`; user
+intents live under `app.*`), `prctl(PR_AETHERION_CAPS)`, and the `'P'`
 directory-snapshot ioctls (dropping one needs `WRITE | EXECUTE`; rollback
 answers `EBUSY` while a `MAP_SHARED` file cache exists under the
 directory). There is no `net.status` intent: network status is
-`/dev/popcorn-net` `STATUS`/`NIC_INFO`.
+`/dev/aetherion-net` `STATUS`/`NIC_INFO`.
 
 **Observed (v3.1.2, `d0576be`).**
-- popcorn-bus intents (`sys.status`, `agent.query`,
+- dominion-bus intents (`sys.status`, `agent.query`,
   `file.snapshot.create`/`rollback`, `net.status`, ...) are reachable only
-  by kernel agents: `popcorn-linux-abi` never references `popcorn_bus`, and
+  by kernel agents: `virtue-linux` never references `dominion_bus`, and
   the personality's device table (`vfs.rs:94-104`) has no bus device.
 - Each Linux process holds attenuated capabilities chosen at spawn
   (`linux.rs` ~853) but cannot list or attenuate them, or start a child
   with fewer rights than its own.
-- PopcornFS has O(1) snapshots and `restore_subtree`, but a user program
+- AetherionFS has O(1) snapshots and `restore_subtree`, but a user program
   cannot create, roll back, list or drop one (NVMe volume or RAM root).
 
-**Proposed change.** (1) `/dev/popcorn-bus` (gated by delegated
+**Proposed change.** (1) `/dev/aetherion-bus` (gated by delegated
 `Object::Namespace`/`Object::Intent` capabilities): send an intent and read
 the reply; register an intent in a namespace held WRITE and answer
 invocations; all audited. (2) Process capability scopes: list, attenuate
@@ -700,12 +710,12 @@ tools onto `app.ai.*` bus intents and Tier 3 onto real snapshots.
 ## PUI-14: No `chmod` family; file modes are not modelled
 
 **Priority:** P2 (worked around). **Status: fixed in v3.2.0** (`dbcc1b1`,
-Zero19-85/Popcorn#16): modes are stored per inode and the `chmod`/`chown`
+Zero19-85/Aetherion#16): modes are stored per inode and the `chmod`/`chown`
 family is implemented, so `std::fs::copy` works.
 
 **Observed (v3.1.2, `d0576be`).** `chmod` (90), `fchmod` (91), `fchmodat`
 (268), `chown` (92), `fchown` (93), `lchown` (94) and `fchownat` (260) are
-not in `popcorn-linux-abi`'s syscall table (`system call 91 not implemented
+not in `virtue-linux`'s syscall table (`system call 91 not implemented
 (ENOSYS)`). Modes are synthesized from the file kind (`vfs.rs` ~226: files
 are always `0o100755`); `open`'s mode and the stored `umask` are ignored.
 Rust's `std::fs::copy` sets the copy's mode with `fchmod` after copying the
@@ -731,11 +741,11 @@ Milestone 4 replaces those copies with the kernel's directory snapshots
 ## PUI-15: The assistant key (consumer-control page)
 
 **Priority:** P3 (Ctrl+Space and Super+Shift+F23 work). **Status: fixed in
-v3.2.1** (Zero19-85/Popcorn#17), split from PUI-12.
+v3.2.1** (Zero19-85/Aetherion#17), split from PUI-12.
 
 **Observed (v3.2.0, `fa8eaaa`).** Dedicated assistant keys report usage
 `0x1CB` on the consumer-control page (`0x0C`) through a report-protocol
-interface; Popcorn configures boot-protocol keyboards and mice only, so
+interface; Aetherion configures boot-protocol keyboards and mice only, so
 `KEY_ASSISTANT` (583) never reaches `/dev/input/event0`.
 
 **Proposed change.** Configure a keyboard's consumer-control interface and
@@ -761,9 +771,9 @@ an assistant/Copilot key.
 **Priority:** P3 (the intents involved are read-only kernel queries).
 **Status: open, not filed yet.**
 
-**Observed (v3.2.0, `fa8eaaa`).** `docs/abi/popcorn-bus.md` section 4:
+**Observed (v3.2.0, `fa8eaaa`).** `docs/abi/aetherion-bus.md` section 4:
 `RESTRICT(kind, keep)` accepts kinds 1..=10 only (`EINVAL` otherwise), and
-`popcorn-linux-abi/src/caps.rs` `Proc::cap_of` maps no slot for kind 16
+`virtue-linux/src/caps.rs` `Proc::cap_of` maps no slot for kind 16
 (`INTENT`). `SET_CHILD_SCOPE(16, mask)` covers only the process's
 *children*. So a process that wants least privilege keeps the `INTENT`
 capabilities it started with: EXECUTE on the kernel intents `sys.status`
@@ -788,21 +798,21 @@ afterwards unless granted), or add an op that drops one capability by the
 capability.
 
 **Sovereign side.** None needed now: `sovereign-ai` never opens
-`/dev/popcorn-bus`, and its tools are enforced in the assistant. Once this
+`/dev/aetherion-bus`, and its tools are enforced in the assistant. Once this
 ships, `drop_capabilities` restricts kind 16 too.
 
 ## PUI-17: No `eventfd` or `timerfd`
 
 **Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
-(`f6114c8`, Zero19-85/Popcorn#18 closed): `eventfd` and `timerfd` are open
+(`f6114c8`, Zero19-85/Aetherion#18 closed): `eventfd` and `timerfd` are open
 file descriptions with epoll/poll readiness.
 
 **Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
 - `eventfd`/`eventfd2` (284/290) and `timerfd_create`/`settime`/`gettime`
-  (283/286/287) are missing from `popcorn-linux-abi/src/syscalls.rs`
+  (283/286/287) are missing from `virtue-linux/src/syscalls.rs`
   (`mod nr`). They fall through to the default arm (`syscalls.rs:874-880`)
   and fail with `ENOSYS`.
-- Nothing in `popcorn-linux-abi` produces such a file.
+- Nothing in `virtue-linux` produces such a file.
 
 **Why Sovereign OS needs it.**
 - mio's Linux `Waker` is an `eventfd` by default. Without it a default
@@ -839,25 +849,25 @@ pipe waker (it works on v3.4.1 too); a later browser release can drop the flag.
 ## PUI-18: Fault signals never reach user handlers
 
 **Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
-(`f6114c8`, Zero19-85/Popcorn#19 closed): `SIGSEGV`, `SIGBUS`, `SIGILL`,
+(`f6114c8`, Zero19-85/Aetherion#19 closed): `SIGSEGV`, `SIGBUS`, `SIGILL`,
 `SIGFPE` and `SIGTRAP` reach user handlers with Linux's `si_code`/`si_addr`
 and the trap registers.
 
 **Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
 - User handlers run only for a Syscall-User-Dispatch `SIGSYS`
-  (`popcorn-linux-abi/src/signals.rs`, module docs).
+  (`virtue-linux/src/signals.rs`, module docs).
 - A user fault that demand paging cannot serve kills the whole process
   (`linux.rs`, `Linux::fault`, from line 1375). Vector 14 becomes
   `SIGSEGV`, 17 `SIGBUS`, 6 `SIGILL`, 0/16/19 `SIGFPE` and 1/3 `SIGTRAP`.
 - Yet `rt_sigaction` accepts an `SA_SIGINFO` handler for these signals,
   so a program believes its handler is installed.
-- `popcorn-frame/src/signal.rs` already builds and validates the
+- `seraph-frame/src/signal.rs` already builds and validates the
   `rt_sigframe`.
 
 **Why Sovereign OS needs it.**
 - SpiderMonkey (Servo's JavaScript engine) turns WebAssembly
   out-of-bounds accesses on guard pages into catchable traps with a
-  `SIGSEGV`/`SIGBUS` handler that moves `RIP` in the `ucontext`. On Popcorn,
+  `SIGSEGV`/`SIGBUS` handler that moves `RIP` in the `ucontext`. On Aetherion,
   one bad access in a page's WebAssembly would kill the whole browser.
 - Rust's std reports stack overflows the same way, from a handler on a
   `sigaltstack`.
@@ -894,20 +904,20 @@ traps reach SpiderMonkey's handler.
 ## PUI-19: No hardware inventory in `/sys` or `/proc/cpuinfo`
 
 **Priority:** P3 (worked around). **Status: fixed in v3.4.0** (`f6114c8`,
-Zero19-85/Popcorn#20 closed): a read-only `/sys` hardware inventory (CPU
+Zero19-85/Aetherion#20 closed): a read-only `/sys` hardware inventory (CPU
 topology and caches, PCI ids, NVMe, DRM, network and input nodes) and a real
 `/proc/cpuinfo` (CPUID identity; AVX family, XSAVE and FSGSBASE masked, as
 Ring 3 has FXSAVE state only).
 
 **Observed (v3.2.1 `460a761`).**
-- `sys_open` (`popcorn-linux-abi/src/procfs.rs`, line 297) serves only
+- `sys_open` (`virtue-linux/src/procfs.rs`, line 297) serves only
   `devices/system/cpu/{online,possible,present,kernel_max}` and
   `kernel/{osrelease,personality}`. There is no `/sys/bus/pci`,
   `/sys/block`, `/sys/class/{nvme,drm,net,input}` or per-CPU
   topology/cache directory.
-- `/proc/cpuinfo` (`procfs.rs`, line 88) reads `vendor_id: Popcorn` and
+- `/proc/cpuinfo` (`procfs.rs`, line 88) reads `vendor_id: Aetherion` and
   `model name: x86-64-v3` with a fixed flag list on every machine.
-- The kernel knows the answers: `popcorn-hal/src/topology.rs`
+- The kernel knows the answers: `seraph-hal/src/topology.rs`
   (`CacheDomain`, line 290; `vcache_domains`, line 343) and the PCI, NVMe,
   GPU, NIC and USB drivers' enumeration.
 
@@ -935,7 +945,7 @@ refused); zero leaks across 3 runs.
 **Sovereign side.** `sovereign_ai::decks::probe_host` reads the brand
 string with CPUID and the thread count from
 `/sys/devices/system/cpu/online`; the compositor adds the display (DRM),
-input names (evdev) and NICs (`/dev/popcorn-net` `NIC_INFO`). With v3.4.0
+input names (evdev) and NICs (`/dev/aetherion-net` `NIC_INFO`). With v3.4.0
 pinned, the PCI ids, the NVMe model and the V-Cache CCD can be read from
 `/sys`; the probes move there in a later milestone.
 
@@ -944,17 +954,17 @@ pinned, the PCI ids, the NVMe model and the V-Cache CCD can be read from
 ## PUI-20: `execve` refuses programs over 64 MiB and loads them eagerly
 
 **Priority:** P1 (blocks Sovereign Browser on the guest). **Status: fixed
-in v3.4.1** (`c85f0ca`, Zero19-85/Popcorn#21 closed): `execve` streams the
+in v3.4.1** (`c85f0ca`, Zero19-85/Aetherion#21 closed): `execve` streams the
 program once (SHA-256 for PCR 9, a BLAKE3 digest per 64 KiB chunk) and pages
 its read-only segments in on demand; programs up to 1 GiB; clean file-backed
 and private pages are counted separately (2 GiB each).
 
 **Observed (v3.2.1 `460a761`; the same lines in v3.3.0 `f40dfd1`).**
-- `read_program` (`popcorn-linux-abi/src/jobs.rs`, line 824) refuses any
+- `read_program` (`virtue-linux/src/jobs.rs`, line 824) refuses any
   file over `MAX_PROGRAM = 64 MiB` (line 825) with `ENOMEM` (line 836),
   and reads the whole file into one kernel-heap `Vec` before parsing it
   (the heap is 450 MiB).
-- `Mm::load_image` / `load_segments` (`popcorn-linux-abi/src/mm.rs`,
+- `Mm::load_image` / `load_segments` (`virtue-linux/src/mm.rs`,
   lines 784 and 795) populate every page that holds file data at load;
   only `.bss` is on demand. Every such page counts against `MAX_PAGES =
   1 << 16` (line 42: 256 MiB populated per address space), and a `fork`
@@ -967,12 +977,12 @@ static musl) is a 107 MB executable: 66 MB `.text`, 25 MB `.rodata`, 8 MB
 `.eh_frame`. Started from the desktop it fails at once:
 `cannot start /bin/sovereign-browser: Out of memory (os error 12)` on a
 2 GiB guest. On a Linux host the same binary peaks at 79 MB resident for
-a page, because Linux maps it on demand; on Popcorn the whole image would
+a page, because Linux maps it on demand; on Aetherion the whole image would
 also be populated at load and charged to the 256 MiB cap, leaving about
 150 MiB for the engine's heap, SWGL's frame buffers and thread stacks.
 
 **Proposed change.**
-1. Load programs from PopcornFS through the file instead of one heap
+1. Load programs from AetherionFS through the file instead of one heap
    copy: parse the headers, then populate file-backed pages on the first
    fault (read-only and executable segments can share the volume's
    cached pages); keep W^X, the overlap checks and the PCR 9 measurement
@@ -997,17 +1007,17 @@ v3.3.0 was pinned, the smoke test held back the guest's browser steps
 (`TODO(PUI-20)` in `xtask/src/qemu.rs`). With v3.4.1 pinned they run: the
 107 MB `/bin/sovereign-browser` starts from the Apps menu and headless on the
 guest, and its start page is compared with the host renders. Its page loads
-over the network then hung on an epoll gap (PUI-21), so those steps are held
-back in turn.
+over the network then hung on an epoll gap (PUI-21), so those steps were held
+back in turn until v3.4.2 fixed it.
 
 ---
 
 ## PUI-21: `epoll` misses descriptors added during a wait and ignores `EPOLLET`
 
 **Priority:** P1 (blocks Sovereign Browser's network on the guest).
-**Status: open** (Zero19-85/Popcorn#22), requested for v3.4.2.
+**Status: fixed in v3.4.2** (`bf77685`, Zero19-85/Aetherion#22, closed); pinned with v4.0.0 (`9b93cc0`).
 
-**Observed (v3.4.1 `c85f0ca`).** `popcorn-linux-abi`'s epoll differs from
+**Observed (v3.4.1 `c85f0ca`).** `virtue-linux`'s epoll differs from
 Linux in three ways:
 1. **No wake-up for interest added during a wait.** `epoll_wait`
    (`syscalls.rs`, line 1803) collects the files of the interest list when
@@ -1028,7 +1038,7 @@ Linux in three ways:
 Measured on v3.4.1 with a static musl test program (rustix, socketpairs; it
 passes all four on a Linux host):
 
-| Check | Linux | Popcorn v3.4.1 |
+| Check | Linux | Aetherion v3.4.1 |
 |---|---|---|
 | A thread waits 3 s on an empty epoll; another adds a socket at 300 ms and writes to its peer at 400 ms | 1 event after ~400 ms | 1 event after 3004 ms (the timeout) |
 | The same with the socket already readable when it is added at 300 ms | 1 event after ~300 ms | 1 event after 3003 ms |
@@ -1045,7 +1055,7 @@ network stack runs on a multi-thread tokio runtime.
 - mio's waker (pipe or eventfd) is registered edge-triggered and never
   drained. Level-triggered, it stays readable after the first wake-up, so
   an idle tokio runtime then spins a whole CPU: 501 of 500 ticks over 5 s on
-  the guest, 0 on Linux. Every tokio program on Popcorn (the browser, any
+  the guest, 0 on Linux. Every tokio program on Aetherion (the browser, any
   future async program) burns a CPU this way.
 - Libraries that close without `DEL` (relying on Linux's cleanup) fail
   with `EEXIST` once descriptor numbers are reused.
@@ -1076,10 +1086,11 @@ network stack runs on a multi-thread tokio runtime.
 - Zero leaks across 3 runs.
 
 **Sovereign side.** No workaround (the kernel is fixed, never bent around).
-Until a Popcorn release with the fix is pinned, the smoke test holds back
-the guest browser's network loads (`GUEST_BROWSER_NET`, `TODO(PUI-21)` in
-`xtask/src/qemu.rs`): the test page typed into the address bar and the
-headless HTTPS render. The 107 MB browser still starts from the Apps menu
-and headless, its start page is compared with the host's render pixel for
-pixel, and the guest fetches the test page with `nettest` (our own
-Angels use level-triggered epoll on one thread and are not affected).
+While v3.4.1 was pinned, the smoke test held back the guest browser's
+network loads (`GUEST_BROWSER_NET`, `TODO(PUI-21)` in `xtask/src/qemu.rs`).
+With v4.0.0 pinned the gate is gone and they run in every smoke test: the
+test page typed into the address bar and fetched over plain HTTP through
+the net angel, compared pixel for pixel, and the headless HTTPS render
+(TLS 1.3 in the browser against the TEST-ONLY CA) with the host render's
+SHA-256 and title (our own Angels use level-triggered epoll on one thread
+and were never affected).

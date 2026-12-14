@@ -1,5 +1,5 @@
 //! Pseudo-terminals: run a program on a terminal this process drives
-//! (`/dev/ptmx` and `/dev/pts/N`, Popcorn v3.1.2 and later).
+//! (`/dev/ptmx` and `/dev/pts/N`, Aetherion v3.1.2 and later).
 //!
 //! [`spawn`] opens a pair, sizes it and starts the program on the slave as
 //! the leader of a new session whose controlling terminal is that slave
@@ -8,8 +8,8 @@
 //! The caller keeps the master ([`Pty`]): what it writes is typed input,
 //! what it reads is the program's output with the echo.
 //!
-//! **Hang-up.** When the master closes, Popcorn ends the slave side (reads
-//! see end of file, writes fail) but sends no `SIGHUP` (Popcorn #7). A
+//! **Hang-up.** When the master closes, Aetherion ends the slave side (reads
+//! see end of file, writes fail) but sends no `SIGHUP` (Aetherion #7). A
 //! program that is not reading its terminal would run on, so whoever closes a [`Pty`]
 //! must end its session first: [`Child::terminate`] signals every process
 //! in the session (`/proc/*/stat` field 6), waits, kills what is left and
@@ -73,7 +73,7 @@ impl Pty {
             return match rustix::io::read(&self.master, &mut *buf) {
                 Ok(n) => Ok(n),
                 Err(Errno::INTR) => continue,
-                // Linux and Popcorn report a master whose slaves all closed
+                // Linux and Aetherion report a master whose slaves all closed
                 // with EIO.
                 Err(Errno::IO) => Ok(0),
                 Err(e) => Err(e.into()),
@@ -202,7 +202,7 @@ fn pid(raw: u32) -> Option<Pid> {
 fn signal_session(sid: u32, sig: Signal) -> usize {
     let mut sent = 0;
     // The leader's process group first (the leader and the jobs it did not
-    // move to other groups). ESRCH: the group has already exited. Popcorn
+    // move to other groups). ESRCH: the group has already exited. Aetherion
     // before v3.2.1 refused group signals (EPERM); the sweep below covers
     // that too.
     if let Some(leader) = pid(sid) {
@@ -210,7 +210,7 @@ fn signal_session(sid: u32, sig: Signal) -> usize {
             Ok(()) => sent += 1,
             // Already exited.
             Err(Errno::SRCH) => {}
-            // EPERM before Popcorn v3.2.1: left to the sweep.
+            // EPERM before Aetherion v3.2.1: left to the sweep.
             Err(_) => {}
         }
     }
@@ -327,7 +327,7 @@ mod tests {
         let sid = child.id();
         assert!(session_members(sid).len() >= 3, "sh and both sleeps");
         let ended = child.terminate(Duration::from_secs(5)).expect("terminate");
-        // Linux: one group signal reaches all three; Popcorn: one each.
+        // Linux: one group signal reaches all three; Aetherion: one each.
         assert!(ended.signalled >= 1, "{ended:?}");
         assert!(!ended.exit.success());
         assert!(session_members(sid).is_empty(), "nothing of the session is left");

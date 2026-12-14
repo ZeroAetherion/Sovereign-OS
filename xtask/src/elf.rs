@@ -10,7 +10,7 @@ const PF_W: u32 = 2;
 const ET_EXEC: u16 = 2;
 const ET_DYN: u16 = 3;
 const EM_X86_64: u16 = 62;
-/// Popcorn's higher-half kernel base.
+/// Aetherion's higher-half kernel base.
 pub const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 
 /// The fields checked here.
@@ -66,7 +66,7 @@ pub fn parse(d: &[u8]) -> Result<Info> {
     Ok(Info { kind, entry, interp, wx_segment })
 }
 
-/// A Popcorn Linux-personality program: static or static-PIE, no
+/// An Aetherion Linux-personality program: static or static-PIE, no
 /// interpreter, strict W^X.
 pub fn check_user(d: &[u8]) -> Result {
     let i = parse(d)?;
@@ -77,12 +77,12 @@ pub fn check_user(d: &[u8]) -> Result {
         return Err("has PT_INTERP (dynamically linked); Sovereign user space is static".into());
     }
     if i.wx_segment {
-        return Err("has a writable + executable segment (Popcorn refuses W+X)".into());
+        return Err("has a writable + executable segment (Aetherion refuses W+X)".into());
     }
     Ok(())
 }
 
-/// The Popcorn kernel: ELF64 executable entered in the higher half.
+/// The Aetherion kernel: ELF64 executable entered in the higher half.
 pub fn check_kernel(d: &[u8]) -> Result {
     let i = parse(d)?;
     if i.kind != ET_EXEC {

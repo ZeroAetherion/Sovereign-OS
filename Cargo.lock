@@ -127,6 +127,25 @@ name = "cherub-blake3"
 version = "0.1.0"
 
 [[package]]
+name = "cherub-cap"
+version = "4.0.0"
+
+[[package]]
+name = "cherub-crypto"
+version = "4.0.0"
+
+[[package]]
+name = "cherub-fs"
+version = "4.0.0"
+dependencies = [
+ "cherub-cap",
+ "cherub-crypto",
+ "dominion-bus",
+ "ophanim-agent",
+ "seraph-frame",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -302,11 +321,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dominion-bus"
+version = "4.0.0"
+dependencies = [
+ "cherub-cap",
+ "dominion-ring",
+ "ophanim-agent",
+ "seraph-frame",
+]
+
+[[package]]
 name = "dominion-init"
 version = "0.1.0"
 dependencies = [
  "sovereign-choir",
  "sovereign-sdk",
+]
+
+[[package]]
+name = "dominion-ring"
+version = "4.0.0"
+dependencies = [
+ "cherub-cap",
+ "ophanim-agent",
+ "seraph-frame",
 ]
 
 [[package]]
@@ -560,6 +598,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "ophanim-agent"
+version = "4.0.0"
+dependencies = [
+ "cherub-cap",
+ "seraph-frame",
+]
+
+[[package]]
 name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -640,56 +686,6 @@ dependencies = [
  "cpubits",
  "cpufeatures",
  "universal-hash",
-]
-
-[[package]]
-name = "popcorn-agent"
-version = "3.4.1"
-dependencies = [
- "popcorn-cap",
- "popcorn-frame",
-]
-
-[[package]]
-name = "popcorn-bus"
-version = "3.4.1"
-dependencies = [
- "popcorn-agent",
- "popcorn-cap",
- "popcorn-frame",
- "popcorn-ring",
-]
-
-[[package]]
-name = "popcorn-cap"
-version = "3.4.1"
-
-[[package]]
-name = "popcorn-crypto"
-version = "3.4.1"
-
-[[package]]
-name = "popcorn-frame"
-version = "3.4.1"
-
-[[package]]
-name = "popcorn-fs"
-version = "3.4.1"
-dependencies = [
- "popcorn-agent",
- "popcorn-bus",
- "popcorn-cap",
- "popcorn-crypto",
- "popcorn-frame",
-]
-
-[[package]]
-name = "popcorn-ring"
-version = "3.4.1"
-dependencies = [
- "popcorn-agent",
- "popcorn-cap",
- "popcorn-frame",
 ]
 
 [[package]]
@@ -895,6 +891,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "seraph-frame"
+version = "4.0.0"
 
 [[package]]
 name = "serde"
@@ -1334,7 +1334,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "popcorn-fs",
+ "cherub-fs",
  "rustls",
  "serde_json",
  "sha2",

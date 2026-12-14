@@ -5,17 +5,17 @@
 //! Every action is a prompt for the assistant, so whatever it runs still
 //! goes through the tiers (inspection at once, every change shown and
 //! approved first). The prompts name this system's tools and facts, not
-//! Windows': Sovereign OS on Popcorn has a RAM root, a software-rendered
+//! Windows': Sovereign OS on Aetherion has a RAM root, a software-rendered
 //! display on simpledrm until GPU acceleration arrives, and no PowerShell.
 //!
-//! [`Profile`] is what the decks are tailored to. Popcorn's `/sys` holds no
+//! [`Profile`] is what the decks are tailored to. Aetherion's `/sys` holds no
 //! PCI, block or DRM inventory (only `devices/system/cpu` and
 //! `kernel/osrelease`), so the profile comes from what a process can ask:
 //! CPUID (the brand string; `/proc/cpuinfo` only says `x86-64-v3`),
 //! `/proc/meminfo`, `/sys/devices/system/cpu/online`, `/proc/mounts`,
 //! `/dev/nvme*` names, and from the compositor, which holds the display
 //! (DRM driver and mode), the input devices (evdev names) and the NICs
-//! (`/dev/popcorn-net` `NIC_INFO`). The assistant itself keeps no device
+//! (`/dev/aetherion-net` `NIC_INFO`). The assistant itself keeps no device
 //! capability, so the compositor probes and hands it the profile
 //! ([`Profile::to_text`] / [`Profile::parse`]).
 //!
@@ -318,7 +318,7 @@ pub fn mem_from_meminfo(text: &str) -> u64 {
         / 1024
 }
 
-/// The root volume from `/proc/mounts`: PopcornFS on Sovereign's normal
+/// The root volume from `/proc/mounts`: AetherionFS on Sovereign's normal
 /// boot is the stick's image copied into RAM (no NVMe namespace holds one).
 pub fn root_from_mounts(text: &str, nvme: &[String]) -> String {
     let fs = text
@@ -328,15 +328,15 @@ pub fn root_from_mounts(text: &str, nvme: &[String]) -> String {
             (f.get(1) == Some(&"/")).then(|| f.get(2).copied().unwrap_or("?").to_string())
         })
         .unwrap_or_else(|| "unknown".into());
-    if fs == "popcornfs" && nvme.is_empty() {
-        "PopcornFS in RAM (discarded at power-off)".into()
+    if fs == "aetherionfs" && nvme.is_empty() {
+        "AetherionFS in RAM (discarded at power-off)".into()
     } else {
         clean(&format!("{fs} (in RAM unless an NVMe volume was found)"))
     }
 }
 
 /// Whether `name` (under `/dev`) is an NVMe namespace: `nvme<N>n<M>`
-/// (not a partition, and not Popcorn's `nvme-lane` bypass device).
+/// (not a partition, and not Aetherion's `nvme-lane` bypass device).
 pub fn is_nvme_namespace(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("nvme") else { return false };
     let Some((ctrl, ns)) = rest.split_once('n') else { return false };
@@ -581,7 +581,7 @@ pub fn actions(id: DeckId, p: &Profile) -> Vec<Action> {
             ));
             out.push(act(
                 "Kernel and uptime",
-                format!("Popcorn {}", p.kernel),
+                format!("Aetherion {}", p.kernel),
                 "Use system_info to report the kernel, uptime and load, and whether anything about them needs attention. Read-only.",
             ));
             out.push(act(
@@ -617,8 +617,8 @@ mod tests {
             nics: vec![Nic { driver: "rtl8125".into(), mac: "a8:a1:59:00:00:01".into(), up: true, mbps: 2500 }],
             inputs: vec!["USB Keyboard".into(), "USB Mouse".into()],
             nvme: vec!["nvme0n1".into()],
-            root: "PopcornFS in RAM (discarded at power-off)".into(),
-            kernel: "6.6.0-popcorn".into(),
+            root: "AetherionFS in RAM (discarded at power-off)".into(),
+            kernel: "6.6.0-aetherion".into(),
         }
     }
 
@@ -645,13 +645,13 @@ mod tests {
         assert_eq!(count_cpus("0-3,6,8-9"), 7);
         assert_eq!(count_cpus("junk"), 0);
         assert_eq!(
-            cpu_from_cpuinfo("processor\t: 0\nvendor_id\t: Popcorn\nmodel name\t: x86-64-v3\n").as_deref(),
+            cpu_from_cpuinfo("processor\t: 0\nvendor_id\t: Aetherion\nmodel name\t: x86-64-v3\n").as_deref(),
             Some("x86-64-v3")
         );
         assert_eq!(mem_from_meminfo("MemTotal:       32654336 kB\nMemFree: 1 kB\n"), 31_889);
-        let mounts = "popcornfs / popcornfs rw 0 0\nproc /proc proc rw 0 0\n";
-        assert_eq!(root_from_mounts(mounts, &[]), "PopcornFS in RAM (discarded at power-off)");
-        assert!(root_from_mounts(mounts, &["nvme0n1".into()]).starts_with("popcornfs"));
+        let mounts = "aetherionfs / aetherionfs rw 0 0\nproc /proc proc rw 0 0\n";
+        assert_eq!(root_from_mounts(mounts, &[]), "AetherionFS in RAM (discarded at power-off)");
+        assert!(root_from_mounts(mounts, &["nvme0n1".into()]).starts_with("aetherionfs"));
         let host = probe_host();
         assert!(host.threads >= 1 && host.mem_mib > 0 && !host.cpu.is_empty(), "{host:?}");
         assert_eq!(gib(1536), "1.5 GiB");

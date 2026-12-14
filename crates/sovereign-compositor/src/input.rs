@@ -1,5 +1,5 @@
 //! Input: evdev events to compositor [`Input`], the US keymap, key repeat
-//! (Popcorn sends press and release only) and the pointer.
+//! (Aetherion sends press and release only) and the pointer.
 
 use sovereign_sdk::evdev::{self, InputEvent};
 

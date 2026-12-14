@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-sdk"
-description = "Sovereign OS SDK: typed, safe wrappers over Popcorn's Linux personality (console, power, processes, system info, evdev, DRM, surfaces, sockets). The only Sovereign crate permitted controlled `unsafe`."
+description = "Sovereign OS SDK: typed, safe wrappers over Aetherion's Linux personality (console, power, processes, system info, evdev, DRM, surfaces, sockets). The only Sovereign crate permitted controlled `unsafe`."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

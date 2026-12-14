@@ -1,7 +1,7 @@
 //! `gabriel-net-angel`: Gabriel's network Angel, the user-space TCP/IP stack of Sovereign OS.
 //!
 //! * [`link::FrameLink`]: whole Ethernet frames in and out of a NIC (on
-//!   Popcorn v3.2.0+: a raw lane of `/dev/popcorn-net`, [`popcorn`];
+//!   Aetherion v3.2.0+: a raw lane of `/dev/aetherion-net`, [`aetherion`];
 //!   without one the net angel serves its socket offline);
 //! * [`stack::Stack`]: smoltcp over the link, DHCPv4, DNS through the
 //!   leased servers, TCP;
@@ -15,10 +15,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aetherion;
 pub mod link;
 pub mod mock;
 pub mod policy;
-pub mod popcorn;
 pub mod server;
 pub mod stack;
 

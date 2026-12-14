@@ -7,8 +7,8 @@
 //! Quick Box; state (history, audit log, snapshots) is under
 //! `/var/lib/sovereign-ai`, on the RAM root: gone at power-off.
 //!
-//! At start it drops every kernel capability it does not need (Popcorn
-//! v3.2.0 `PR_POPCORN_CAPS`): it keeps the volume (files, and EXECUTE for
+//! At start it drops every kernel capability it does not need (Aetherion
+//! v3.2.0 `PR_AETHERION_CAPS`): it keeps the volume (files, and EXECUTE for
 //! Tier-3 directory snapshots) and gives up the GPU, input devices, power,
 //! the network device and its policy (it reaches the network through
 //! `gabriel-net-angel`'s socket), block lanes, attestation and the bus namespace; the

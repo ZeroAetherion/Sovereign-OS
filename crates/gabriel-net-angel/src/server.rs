@@ -446,7 +446,7 @@ fn write_client(s: &mut Session) {
     }
 }
 
-impl Server<crate::popcorn::PopcornLink> {
+impl Server<crate::aetherion::AetherionLink> {
     /// Also wake up when the NIC's lane has completions.
     pub fn watch_lane(&self) -> io::Result<()> {
         if let Some(s) = &self.stack {

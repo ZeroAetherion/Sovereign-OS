@@ -14,9 +14,9 @@
 //!   that rustix only offers as `unsafe` (`ioctl(2)` with a raw opcode);
 //! * [`evdev`]: `EVIOCGRAB` and `EVIOCGBIT`;
 //! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers and surface memfds;
-//! * [`net`]: `/dev/popcorn-net` ioctls and a raw lane's shared rings and
+//! * [`net`]: `/dev/aetherion-net` ioctls and a raw lane's shared rings and
 //!   slots (written by the kernel: copied in and out, never borrowed);
-//! * [`popcorn`]: `prctl(PR_POPCORN_CAPS)` (a raw x86-64 `syscall`:
+//! * [`aetherion`]: `prctl(PR_AETHERION_CAPS)` (a raw x86-64 `syscall`:
 //!   rustix has no generic `prctl`) and the `'P'` directory-snapshot
 //!   ioctls;
 //! * [`pty`]: the hook that runs in a forked child before `exec`
@@ -31,9 +31,9 @@
 //! words out with volatile reads into private memory and never becomes a
 //! Rust reference or slice.
 
+pub(crate) mod aetherion;
 pub(crate) mod drm;
 pub(crate) mod evdev;
 pub(crate) mod map;
 pub(crate) mod net;
-pub(crate) mod popcorn;
 pub(crate) mod pty;

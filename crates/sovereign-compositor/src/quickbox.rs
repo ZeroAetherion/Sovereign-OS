@@ -1123,7 +1123,7 @@ mod tests {
 
     fn profile() -> Profile {
         Profile::parse(
-            "cpu: AMD Ryzen 7 9800X3D 8-Core Processor\nthreads: 16\nmemory: 31890 MiB\ndisplay: simpledrm 2560x1440 60 Hz\nnic: rtl8125 a8:a1:59:00:00:01 up 2500 Mb/s\ninput: USB Keyboard\nroot: PopcornFS in RAM (discarded at power-off)\nkernel: 6.6.0-popcorn",
+            "cpu: AMD Ryzen 7 9800X3D 8-Core Processor\nthreads: 16\nmemory: 31890 MiB\ndisplay: simpledrm 2560x1440 60 Hz\nnic: rtl8125 a8:a1:59:00:00:01 up 2500 Mb/s\ninput: USB Keyboard\nroot: AetherionFS in RAM (discarded at power-off)\nkernel: 6.6.0-aetherion",
         )
     }
 

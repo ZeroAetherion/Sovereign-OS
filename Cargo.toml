@@ -20,9 +20,9 @@ members = [
     "crates/sovereign-fs-ux",
     "xtask",
 ]
-# The pinned Popcorn kernel is its own workspace. Excluding it keeps the
-# `popcorn-fs` path dependency of xtask inside Popcorn's workspace (read-only).
-exclude = ["kernel/popcorn"]
+# The pinned Aetherion kernel is its own workspace. Excluding it keeps the
+# `cherub-fs` path dependency of xtask inside Aetherion's workspace (read-only).
+exclude = ["kernel/aetherion"]
 
 [workspace.package]
 version = "0.1.0"

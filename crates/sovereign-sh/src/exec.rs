@@ -30,7 +30,7 @@ pub struct Shell {
     /// Status of the last pipeline (`$?`).
     pub status: i32,
     /// Hand the console to foreground children so `^C` reaches them
-    /// (off in host tests, where stdin is not Popcorn's console).
+    /// (off in host tests, where stdin is not Aetherion's console).
     pub interactive: bool,
 }
 
@@ -228,7 +228,7 @@ impl Shell {
             Output::File(f) => cmd.stdout(Stdio::from(f)),
         };
         if self.interactive {
-            // Its own process group, joined before its exec (Popcorn
+            // Its own process group, joined before its exec (Aetherion
             // v3.2.1 has real groups: a child inherits ours, and only a
             // live group can take the terminal).
             cmd.process_group(0);

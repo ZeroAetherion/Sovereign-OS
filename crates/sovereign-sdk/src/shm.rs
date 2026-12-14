@@ -12,8 +12,8 @@
 //!   ([`SharedImage::read_row`]): the client keeps writing it, so it is
 //!   never borrowed as a slice.
 //!
-//! Popcorn v3.1.1 implements memfd seals (`F_ADD_SEALS`/`F_GET_SEALS`) as
-//! Linux does, so the same checks hold on the host and on Popcorn.
+//! Aetherion v3.1.1 implements memfd seals (`F_ADD_SEALS`/`F_GET_SEALS`) as
+//! Linux does, so the same checks hold on the host and on Aetherion.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -21,7 +21,7 @@ use crate::sys::map::{Mapping, SharedView};
 
 /// Widest or tallest surface accepted.
 pub const MAX_SIDE: u32 = 8192;
-/// Largest surface accepted, in bytes (Popcorn's largest memfd: 64 MiB).
+/// Largest surface accepted, in bytes (Aetherion's largest memfd: 64 MiB).
 pub const MAX_BYTES: usize = 64 << 20;
 
 /// Bytes of a `stride` x `height` surface of 32-bit pixels, if every

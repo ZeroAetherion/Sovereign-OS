@@ -142,7 +142,7 @@ fn under(path: &str, dir: &str) -> bool {
 /// Where `search_files` looks.
 #[derive(Debug, Clone)]
 pub enum Search {
-    /// `app.fs.search` on `/dev/popcorn-bus` (`uriel-index-angel`).
+    /// `app.fs.search` on `/dev/aetherion-bus` (`uriel-index-angel`).
     Bus,
     /// A fresh index of a tree, built for each search (tests, self-tests).
     Local(Policy),
@@ -558,7 +558,7 @@ fn system_info() -> String {
 }
 
 fn hardware(profile: Option<&crate::decks::Profile>) -> String {
-    // Popcorn's /sys has no PCI, block or DRM inventory: the profile is
+    // Aetherion's /sys has no PCI, block or DRM inventory: the profile is
     // what can be probed (see `decks`).
     match profile {
         Some(p) => format!("{}\n(probed by the desktop at start)", p.to_text()),

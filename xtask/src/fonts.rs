@@ -39,7 +39,7 @@ fn out_dir() -> PathBuf {
 }
 
 fn digest(data: &[u8]) -> String {
-    popcorn_fs::blake3::hash(data).as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    cherub_fs::blake3::hash(data).as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn fetch() -> Result<PathBuf> {

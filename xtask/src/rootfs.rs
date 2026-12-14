@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! The PopcornFS root volume, written on the host with Popcorn's own
-//! `popcorn-fs` (the same copy-on-write tree the kernel mounts from NVMe
+//! The AetherionFS root volume, written on the host with Aetherion's own
+//! `cherub-fs` (the same copy-on-write tree the kernel mounts from NVMe
 //! namespace 1).
 //!
 //! Layout:
 //! * `/sbin/init`          dominion-init
 //! * `/bin/sovereign-sh`   the shell; `/bin/sh` is the same bytes
-//!   (PopcornFS deduplicates the extents)
+//!   (AetherionFS deduplicates the extents)
 //! * `/bin/sovereign-compositor`  the desktop session
 //! * `/bin/sovereign-shell`  the desktop shell (the compositor's first client)
 //! * `/bin/sovereign-terminal`, `/bin/sovereign-monitor`  the Terminal and
 //!   Monitor apps (clients the desktop shell starts)
 //! * `/bin/gabriel-net-angel`  Gabriel's network Angel (init keeps it running,
-//!   `/etc/angels/gabriel-net.angel`; a raw lane of `/dev/popcorn-net`,
+//!   `/etc/angels/gabriel-net.angel`; a raw lane of `/dev/aetherion-net`,
 //!   offline without a NIC)
 //! * `/bin/nettest`        drives the net angel on the running system (smoke test)
 //! * `/bin/uriel-index-angel`  Uriel's file index Angel
@@ -31,12 +31,12 @@ use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use popcorn_fs::{BLOCK_SIZE, BlockDevice, IoError, PopcornFs};
+use cherub_fs::{AetherionFs, BLOCK_SIZE, BlockDevice, IoError};
 
 use crate::user::Binaries;
 use crate::{Result, root};
 
-/// Smallest volume size. PopcornFS needs room for copy-on-write commits.
+/// Smallest volume size. AetherionFS needs room for copy-on-write commits.
 pub const MIN_SIZE_MIB: u64 = 64;
 /// Free space kept on the volume beyond its files (the root is writable:
 /// the assistant's state, the user's files, snapshots).
@@ -52,7 +52,7 @@ pub fn size_mib(bytes: u64) -> u64 {
 
 const DIRS: &[&str] = &["/bin", "/sbin", "/etc", "/root", "/tmp", "/var", "/var/log", "/run"];
 
-/// A raw image file as a PopcornFS block device.
+/// A raw image file as an AetherionFS block device.
 struct FileDisk {
     file: File,
     blocks: u64,
@@ -170,15 +170,15 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     let mut seed = b"sovereign-os rootfs\0".to_vec();
     for (p, d) in &files {
         seed.extend_from_slice(p.as_bytes());
-        seed.extend_from_slice(popcorn_fs::blake3::hash(d).as_bytes());
+        seed.extend_from_slice(cherub_fs::blake3::hash(d).as_bytes());
     }
     let uuid: [u8; 16] =
-        *popcorn_fs::blake3::hash(&seed).as_bytes().first_chunk().ok_or("blake3 digest shorter than 16 bytes")?;
+        *cherub_fs::blake3::hash(&seed).as_bytes().first_chunk().ok_or("blake3 digest shorter than 16 bytes")?;
 
-    PopcornFs::format(&mut disk, uuid).map_err(|e| format!("format: {e:?}"))?;
+    AetherionFs::format(&mut disk, uuid).map_err(|e| format!("format: {e:?}"))?;
     // The MAC key only authenticates extended attributes; none are written.
-    let mut fs = PopcornFs::mount(disk, [0; 32]).map_err(|e| format!("mount: {e:?}"))?;
-    let fail = |what: &str, e: popcorn_fs::FsError| format!("{what}: {e:?}");
+    let mut fs = AetherionFs::mount(disk, [0; 32]).map_err(|e| format!("mount: {e:?}"))?;
+    let fail = |what: &str, e: cherub_fs::FsError| format!("{what}: {e:?}");
     for d in DIRS {
         fs.mkdir(d).map_err(|e| fail(d, e))?;
     }
@@ -200,7 +200,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     let disk = fs.unmount().map_err(|e| fail("unmount", e))?;
 
     // Read it back through a fresh mount: every file must match.
-    let mut fs = PopcornFs::mount(disk, [0; 32]).map_err(|e| format!("re-mount: {e:?}"))?;
+    let mut fs = AetherionFs::mount(disk, [0; 32]).map_err(|e| format!("re-mount: {e:?}"))?;
     for (path, data) in &files {
         let back = fs.read_file(path).map_err(|e| fail(path, e))?;
         if &back != data {
@@ -210,7 +210,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     fs.unmount().map_err(|e| fail("unmount", e))?;
 
     println!(
-        "xtask: rootfs {} ({size_mib} MiB PopcornFS, {} of {} blocks used, {} files verified)",
+        "xtask: rootfs {} ({size_mib} MiB AetherionFS, {} of {} blocks used, {} files verified)",
         img.display(),
         info.used_blocks,
         info.total_blocks,

@@ -1,5 +1,5 @@
-//! The kernel capabilities this process holds (Popcorn v3.2.0+,
-//! `prctl(PR_POPCORN_CAPS)`): list them, drop rights for good, and choose
+//! The kernel capabilities this process holds (Aetherion v3.2.0+,
+//! `prctl(PR_AETHERION_CAPS)`): list them, drop rights for good, and choose
 //! what processes forked from here may hold.
 //!
 //! On any other kernel every call fails (`EINVAL`): [`supported`] says
@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io;
 
-use crate::sys::popcorn as sys;
+use crate::sys::aetherion as sys;
 
 /// READ right.
 pub const READ: u8 = 1;
@@ -17,7 +17,7 @@ pub const WRITE: u8 = 2;
 /// EXECUTE right.
 pub const EXECUTE: u8 = 4;
 
-/// A capability kind (`docs/abi/popcorn-bus.md`, section 2).
+/// A capability kind (`docs/abi/aetherion-bus.md`, section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// Files; EXECUTE: directory snapshots.
@@ -28,15 +28,15 @@ pub enum Kind {
     Ntsync,
     /// `/dev/nvme-lane`.
     BlockLane,
-    /// `/dev/popcorn-attest`.
+    /// `/dev/aetherion-attest`.
     Attest,
     /// `/dev/input/event*`.
     Input,
     /// `reboot`.
     Power,
-    /// `/dev/popcorn-net`.
+    /// `/dev/aetherion-net`.
     Net,
-    /// `/dev/popcorn-net` policy ioctls.
+    /// `/dev/aetherion-net` policy ioctls.
     NetPolicy,
     /// Registering `app.*` bus intents.
     AppNamespace,

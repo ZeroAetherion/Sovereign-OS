@@ -1,4 +1,4 @@
-//! `drmtest`: display and input bring-up on Popcorn.
+//! `drmtest`: display and input bring-up on Aetherion.
 //!
 //! 1. Opens `/dev/dri/card0`, finds the connected output, creates two dumb
 //!    buffers with the colour bars and shows the first (mode setting).

@@ -8,7 +8,7 @@
 //!   came with them as opaque [`Incoming`] values (at most [`MAX_FDS`] per
 //!   call: the kernel closes the excess).
 //!
-//! Popcorn v3.1.1 limits (as on Linux, or tighter): a stream direction
+//! Aetherion v3.1.1 limits (as on Linux, or tighter): a stream direction
 //! holds 256 KiB, a send takes what fits, and a read never merges bytes
 //! across a later segment that carries descriptors, so a descriptor
 //! arrives with the first byte it was sent with. Writes to a closed peer
