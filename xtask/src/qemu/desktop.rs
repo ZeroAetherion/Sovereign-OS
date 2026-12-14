@@ -667,10 +667,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
 
     let snapped_size = apps_steps(s, &mut ds)?;
     files_steps(s, &mut ds)?;
-    // TODO(PUI-20): held back until Popcorn can exec the browser.
-    if super::GUEST_BROWSER {
-        browser_steps(s, &mut ds)?;
-    }
+    browser_steps(s, &mut ds)?;
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -897,24 +894,9 @@ fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
     ds.expect_screen(s, "browser-start")?;
 
-    // Ctrl+L, the address, Enter: Servo fetches it through netd.
-    let from = s.log.len();
-    println!("xtask: smoke  browser: Ctrl+L {typed} Enter");
-    // KEY_L = 38 (Linux input codes).
-    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
-    ds.type_text(s, &format!("{typed}\n"))?;
-    let url = format!("http://{typed}");
-    s.wait_for(
-        from,
-        &[text(&format!("sovereign-browser: load {url}")), text(&format!("sovereign-browser: shown {url} ("))],
-        Duration::from_secs(60),
-        "the test page over the network",
-    )?;
-    ds.m.browser_show(&test)?;
-    ds.expect_screen(s, "browser-test")?;
-
-    let title = if test.title.is_empty() { web::TITLE } else { test.title.as_str() };
-    let close = ds.d().window_titled(title).ok_or("the browser window is gone from the model")?.close;
+    // TODO(PUI-21): a page load over the network never completes on Popcorn.
+    let title = if super::GUEST_BROWSER_NET { browser_load(s, ds, &typed, &test)? } else { web::TITLE.to_string() };
+    let close = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?.close;
     let from = s.log.len();
     ds.click_on(s, close)?;
     s.wait_for(
@@ -925,6 +907,33 @@ fn browser_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     )?;
     ds.expect_screen(s, "browser-closed")?;
     Ok(())
+}
+
+/// The test page typed into the address bar and fetched over plain HTTP
+/// through netd; returns the window's title.
+fn browser_load(s: &mut Smoke, ds: &mut Session, typed: &str, test: &web::Shot) -> Result<String> {
+    // Ctrl+L, the address, Enter: Servo fetches it through netd. Ctrl+L
+    // puts the caret after the shown address (it selects nothing), so
+    // Backspace clears it first.
+    let from = s.log.len();
+    let shown = "sovereign:start";
+    println!("xtask: smoke  browser: Ctrl+L, {} x Backspace, {typed} Enter", shown.len());
+    // KEY_L = 38 (Linux input codes).
+    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
+    for _ in 0..shown.len() {
+        ds.chord(s, &["backspace"], &[keys::BACKSPACE])?;
+    }
+    ds.type_text(s, &format!("{typed}\n"))?;
+    let url = format!("http://{typed}");
+    s.wait_for(
+        from,
+        &[text(&format!("sovereign-browser: load {url}")), text(&format!("sovereign-browser: shown {url} ("))],
+        Duration::from_secs(60),
+        "the test page over the network",
+    )?;
+    ds.m.browser_show(test)?;
+    ds.expect_screen(s, "browser-test")?;
+    Ok(if test.title.is_empty() { web::TITLE.to_string() } else { test.title.clone() })
 }
 
 /// What `/find` looks for: in two of the demo home's files.

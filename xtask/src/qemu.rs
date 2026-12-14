@@ -70,15 +70,16 @@ fn netdev() -> Result<String> {
     ))
 }
 
-/// TODO(PUI-20): Popcorn refuses to `execve` a program over 64 MiB and
-/// populates every file page at load (Zero19-85/Popcorn#21), so Sovereign
-/// Browser (107 MB) cannot start on the guest. Until a Popcorn release
-/// with the fix is pinned, the smoke test holds back the guest's browser
-/// steps (the desktop window and the headless HTTPS render) and checks
-/// the rest: the host renders of the pinned binary, its install on the
-/// image, and the test pages fetched by the guest through netd from
-/// `web-serve` and `tls-serve`. Set to `true` with the pin bump.
-pub const GUEST_BROWSER: bool = false;
+/// TODO(PUI-21): Popcorn's `epoll_wait` never sees a descriptor that
+/// another thread adds while it waits, and ignores `EPOLLET`. Servo's tokio
+/// runtime registers each netd connection from one worker while another
+/// sleeps in `epoll_wait`, so a page load over the network never completes.
+/// Until a Popcorn release with the fix is pinned, the smoke test holds back
+/// the guest browser's network loads (the test page typed into the address
+/// bar, the headless HTTPS render). The browser still starts from the Apps
+/// menu and headless, renders its start page like the host, and the guest
+/// fetches the test page with `nettest`. Set to `true` with the pin bump.
+pub const GUEST_BROWSER_NET: bool = false;
 
 /// What the kernel prints on entry (version-free since v3.1.1).
 pub const BANNER: &str = "Popcorn Framekernel: Ring 0 Online";
@@ -615,11 +616,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // are the kernel's.
     s.step("sovereign-netd --selftest", &[text("sovereign-netd: selftest ok: lease 10.0.2.15/24")])?;
     net_steps(s)?;
-    if GUEST_BROWSER {
-        browser_steps(s)?;
-    } else {
-        browser_held_back(s)?;
-    }
+    browser_steps(s)?;
     // The assistant end to end against a scripted provider: tiers,
     // approvals, snapshot and rollback, the audit chain, key redaction,
     // inspecting this machine's /proc.
@@ -659,21 +656,46 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     Ok(())
 }
 
-/// Sovereign Browser without a window: Servo fetches the test page over
-/// HTTPS (TLS 1.3 in the browser's process, checked against the TEST-ONLY
-/// CA) through netd and renders it; the frame must be the one the pinned
-/// binary renders on the host, byte for byte.
+/// Sovereign Browser on the guest without a window. First the guest
+/// fetches the test page from both test servers through netd (`nettest`,
+/// by checksum). Then the browser renders headless: its start page, and
+/// (once PUI-21 is fixed) the test page over HTTPS, TLS 1.3 in the
+/// browser's process against the TEST-ONLY CA, through netd. Each frame
+/// must be the one the pinned binary renders on the host, byte for byte.
 fn browser_steps(s: &mut Smoke) -> Result {
+    let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
+    let sum = format!("{} bytes, fnv1a {:016x}", page.len(), tls_serve::fnv1a(&page));
+    s.step(
+        &format!("nettest http {} {} {}", web_serve::ADDR, web_serve::PORT, web_serve::TEST_PATH),
+        &[text(&format!(": 200, {sum}"))],
+    )?;
+    s.step(
+        &format!("nettest https {} 443 {} {}", tls_serve::ADDR, sovereign_net::testing::HOST, web_serve::HTTPS_PATH),
+        &[text(&format!("TLS 1.3 verified, 200, {sum}"))],
+    )?;
+    let screen = (1280, 800);
+    headless(s, screen, "sovereign:start", "")?;
+    if !GUEST_BROWSER_NET {
+        println!("xtask: smoke  TODO(PUI-21): the guest browser's network loads are held back");
+        return Ok(());
+    }
     let dir = web::GUEST_CA_DIR;
     s.step(
         &format!("nettest test-ca {dir} {}", tls_serve::ADDR),
         &[text(&format!("nettest: test CA in {dir}/ca.pem"))],
     )?;
-    let screen = (1280, 800);
-    let address = web::https_address();
-    let want = web::render(screen, std::slice::from_ref(&address))?;
+    headless(s, screen, &web::https_address(), &format!("--ca {dir}/ca.pem --hosts {dir}/hosts "))
+}
+
+/// `sovereign-browser --headless` on the guest renders `address` exactly as
+/// the pinned binary does on the host.
+fn headless(s: &mut Smoke, screen: (u32, u32), address: &str, options: &str) -> Result {
+    let want = web::render(screen, &[address.to_string()])?;
+    if address != "sovereign:start" && want.title != "Network test - Sovereign Browser" {
+        return Err(format!("host render of {address}: title {:?}", want.title));
+    }
     let line = format!(
-        "sovereign-browser --headless --screen {}x{} --ca {dir}/ca.pem --hosts {dir}/hosts --out /tmp/browser.ppm {address}",
+        "sovereign-browser --headless --screen {}x{} {options}--out /tmp/browser.ppm {address}",
         screen.0, screen.1
     );
     let from = s.log.len();
@@ -686,46 +708,10 @@ fn browser_steps(s: &mut Smoke) -> Result {
             text(&format!(" sha256 {} title {:?}", want.sha256, want.title)),
         ],
         Duration::from_secs(120),
-        "the browser's headless HTTPS render",
+        "the browser's headless render",
     )
     .map_err(|e| format!("{e} (expected sha256 {}, title {:?})", want.sha256, want.title))?;
-    println!("xtask: smoke  browser: {address} over TLS 1.3 rendered as on the host (sha256 {})", &want.sha256[..16]);
-    Ok(())
-}
-
-/// What runs while the guest's browser steps are held back (PUI-20): the
-/// pinned binary renders the start page and the test page (over plain
-/// HTTP from `web-serve` and over HTTPS from `tls-serve`) on the host, and
-/// the guest fetches the same page from both servers through netd.
-fn browser_held_back(s: &mut Smoke) -> Result {
-    println!("xtask: smoke  TODO(PUI-20): the guest's browser steps are held back (Zero19-85/Popcorn#21)");
-    let screen = (1280, 800);
-    let start = web::render(screen, &["sovereign:start".into()])?;
-    let plain = web::render(screen, &["sovereign:start".into(), web::plain_address()])?;
-    let https = web::render(screen, &[web::https_address()])?;
-    for (what, shot) in [("plain HTTP", &plain), ("HTTPS", &https)] {
-        if shot.title != "Network test - Sovereign Browser" {
-            return Err(format!("host render of the test page over {what}: title {:?}", shot.title));
-        }
-    }
-    println!(
-        "xtask: smoke  browser host renders: start {}, {} {}, {} {}",
-        &start.sha256[..16],
-        web::plain_address(),
-        &plain.sha256[..16],
-        web::https_address(),
-        &https.sha256[..16]
-    );
-    let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
-    let sum = format!("{} bytes, fnv1a {:016x}", page.len(), tls_serve::fnv1a(&page));
-    s.step(
-        &format!("nettest http {} {} {}", web_serve::ADDR, web_serve::PORT, web_serve::TEST_PATH),
-        &[text(&format!(": 200, {sum}"))],
-    )?;
-    s.step(
-        &format!("nettest https {} 443 {} {}", tls_serve::ADDR, sovereign_net::testing::HOST, web_serve::HTTPS_PATH),
-        &[text(&format!("TLS 1.3 verified, 200, {sum}"))],
-    )?;
+    println!("xtask: smoke  browser: {address} rendered headless as on the host (sha256 {})", &want.sha256[..16]);
     Ok(())
 }
 

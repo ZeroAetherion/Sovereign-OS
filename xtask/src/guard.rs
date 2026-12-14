@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/popcorn` is pinned to v3.3.0 (`f40dfd1`) and pristine: no
+//! 1. `kernel/popcorn` is pinned to v3.4.1 (`c85f0ca`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -23,9 +23,9 @@ use std::process::Command;
 use crate::{Result, popcorn_dir, root};
 
 /// The Popcorn release Sovereign OS builds on.
-pub const POPCORN_TAG: &str = "v3.3.0";
+pub const POPCORN_TAG: &str = "v3.4.1";
 /// Its commit.
-pub const POPCORN_COMMIT: &str = "f40dfd1aa19944d0ebd83ef7bdad74caadbbffcb";
+pub const POPCORN_COMMIT: &str = "c85f0caa7a92f2dafc4118d6de37dd7322cc1a07";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 /// The crate that embeds the Spleen fonts, and its licence expression.

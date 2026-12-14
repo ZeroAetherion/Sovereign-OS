@@ -1,6 +1,6 @@
 # Popcorn upstream issues
 
-Sovereign OS pins `kernel/popcorn` read-only at **v3.2.1 (`460a761`)** and never
+Sovereign OS pins `kernel/popcorn` read-only at **v3.4.1 (`c85f0ca`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `Zero19-85/Popcorn` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -30,6 +30,12 @@ milestone 2 (the Workload Decks' hardware profile) and is requested for
 **v3.2.2** too. PUI-20 was found by Phase 4 milestone 3 (Sovereign Browser
 on the guest), is unchanged in v3.3.0 and is requested for **v3.3.1**
 (Zero19-85/Popcorn#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
+v3.4.0 fixed PUI-17 (`eventfd`/`timerfd`), PUI-18 (fault signals to user
+handlers) and PUI-19 (`/sys` hardware inventory, real `/proc/cpuinfo`);
+v3.4.1 fixed PUI-20 (demand-paged program loading). PUI-21 was found on
+v3.4.1 by the first guest run of Sovereign Browser (a page load over the
+network never completes) and is requested for **v3.4.2**. PUI-16 is still
+open and not filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -56,10 +62,11 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 | [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Popcorn#16 |
 | [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | Zero19-85/Popcorn#17 |
 | [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
-| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Open** | Zero19-85/Popcorn#18 |
-| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Open** | Zero19-85/Popcorn#19 |
-| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Open** | Zero19-85/Popcorn#20 |
-| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Open** | Zero19-85/Popcorn#21 |
+| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | Zero19-85/Popcorn#18 |
+| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | Zero19-85/Popcorn#19 |
+| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Popcorn#20 |
+| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Popcorn#21 |
+| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Open (not filed)** | — |
 
 ---
 
@@ -779,8 +786,9 @@ ships, `drop_capabilities` restricts kind 16 too.
 
 ## PUI-17: No `eventfd` or `timerfd`
 
-**Priority:** P1 (blocks Sovereign Browser). **Status: open**
-(Zero19-85/Popcorn#18), requested for v3.2.2.
+**Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
+(`f6114c8`, Zero19-85/Popcorn#18 closed): `eventfd` and `timerfd` are open
+file descriptions with epoll/poll readiness.
 
 **Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
 - `eventfd`/`eventfd2` (284/290) and `timerfd_create`/`settime`/`gettime`
@@ -818,12 +826,15 @@ ships, `drop_capabilities` restricts kind 16 too.
 **Sovereign side.** Needed by Phase 4 milestone 3, when Servo runs on the
 guest. Until it ships, the browser is built with
 `--cfg mio_unsupported_force_waker_pipe`. Our own daemons use epoll with pipes and
-sockets and do not need it.
+sockets and do not need it. The pinned browser release v0.1.0 still uses the
+pipe waker (it works on v3.4.1 too); a later browser release can drop the flag.
 
 ## PUI-18: Fault signals never reach user handlers
 
-**Priority:** P1 (blocks Sovereign Browser). **Status: open**
-(Zero19-85/Popcorn#19), requested for v3.2.2.
+**Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
+(`f6114c8`, Zero19-85/Popcorn#19 closed): `SIGSEGV`, `SIGBUS`, `SIGILL`,
+`SIGFPE` and `SIGTRAP` reach user handlers with Linux's `si_code`/`si_addr`
+and the trap registers.
 
 **Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
 - User handlers run only for a Syscall-User-Dispatch `SIGSYS`
@@ -869,12 +880,17 @@ Asynchronous delivery is not requested.
 **Sovereign side.** Needed by Phase 4 milestone 3. If it is late,
 SpiderMonkey would need explicit WebAssembly bounds checks, and an
 out-of-bounds access must not kill the browser. The host spike checks
-whether that configuration is available.
+whether that configuration is available. The pinned browser release v0.1.0
+keeps WebAssembly off; a later browser release can turn it on now that the
+traps reach SpiderMonkey's handler.
 
 ## PUI-19: No hardware inventory in `/sys` or `/proc/cpuinfo`
 
-**Priority:** P3 (worked around). **Status: open**
-(Zero19-85/Popcorn#20), requested for v3.2.2.
+**Priority:** P3 (worked around). **Status: fixed in v3.4.0** (`f6114c8`,
+Zero19-85/Popcorn#20 closed): a read-only `/sys` hardware inventory (CPU
+topology and caches, PCI ids, NVMe, DRM, network and input nodes) and a real
+`/proc/cpuinfo` (CPUID identity; AVX family, XSAVE and FSGSBASE masked, as
+Ring 3 has FXSAVE state only).
 
 **Observed (v3.2.1 `460a761`).**
 - `sys_open` (`popcorn-linux-abi/src/procfs.rs`, line 297) serves only
@@ -912,15 +928,19 @@ refused); zero leaks across 3 runs.
 **Sovereign side.** `sovereign_ai::decks::probe_host` reads the brand
 string with CPUID and the thread count from
 `/sys/devices/system/cpu/online`; the compositor adds the display (DRM),
-input names (evdev) and NICs (`/dev/popcorn-net` `NIC_INFO`). PCI ids, the
-NVMe model and the V-Cache CCD stay unknown until this ships.
+input names (evdev) and NICs (`/dev/popcorn-net` `NIC_INFO`). With v3.4.0
+pinned, the PCI ids, the NVMe model and the V-Cache CCD can be read from
+`/sys`; the probes move there in a later milestone.
 
 ---
 
 ## PUI-20: `execve` refuses programs over 64 MiB and loads them eagerly
 
-**Priority:** P1 (blocks Sovereign Browser on the guest). **Status: open**
-(Zero19-85/Popcorn#21), requested for v3.3.1.
+**Priority:** P1 (blocks Sovereign Browser on the guest). **Status: fixed
+in v3.4.1** (`c85f0ca`, Zero19-85/Popcorn#21 closed): `execve` streams the
+program once (SHA-256 for PCR 9, a BLAKE3 digest per 64 KiB chunk) and pages
+its read-only segments in on demand; programs up to 1 GiB; clean file-backed
+and private pages are counted separately (2 GiB each).
 
 **Observed (v3.2.1 `460a761`; the same lines in v3.3.0 `f40dfd1`).**
 - `read_program` (`popcorn-linux-abi/src/jobs.rs`, line 824) refuses any
@@ -965,8 +985,94 @@ zero leaks across 3 runs.
 **Sovereign side.** No workaround, by decision: the kernel is fixed, the
 browser is not cut down to fit. (Measured for the record: opt-level `s` +
 fat LTO + one codegen unit gives 81 MB, still over the cap; only dropping
-panic unwinding or ICU/`Intl` could get under it, which is rejected.) Until
-a Popcorn release with the fix is pinned, the smoke test holds back the
-guest's browser steps (`TODO(PUI-20)` in `xtask/src/qemu.rs`); the host
-renders, the release verification and the test servers still run.
+panic unwinding or ICU/`Intl` could get under it, which is rejected.) While
+v3.3.0 was pinned, the smoke test held back the guest's browser steps
+(`TODO(PUI-20)` in `xtask/src/qemu.rs`). With v3.4.1 pinned they run: the
+107 MB `/bin/sovereign-browser` starts from the Apps menu and headless on the
+guest, and its start page is compared with the host renders. Its page loads
+over the network then hung on an epoll gap (PUI-21), so those steps are held
+back in turn.
 
+---
+
+## PUI-21: `epoll` misses descriptors added during a wait and ignores `EPOLLET`
+
+**Priority:** P1 (blocks Sovereign Browser's network on the guest).
+**Status: open, not filed yet**; requested for v3.4.2.
+
+**Observed (v3.4.1 `c85f0ca`).** `popcorn-linux-abi`'s epoll differs from
+Linux in three ways:
+1. **No wake-up for interest added during a wait.** `epoll_wait`
+   (`syscalls.rs`, line 1803) collects the files of the interest list when
+   it is called and, if none is ready, blocks on exactly those files
+   (`wait_on`, `files.rs` line 1001). `epoll_ctl` (`syscalls.rs`, line 1769)
+   changes the interest map and wakes no one. A descriptor that another
+   thread adds while the wait is blocked, ready at once or later, is seen
+   only when the wait's timeout runs out or an older descriptor wakes it.
+   With no timeout it is never seen.
+2. **`EPOLLET` is ignored.** The flag (`files.rs`, line 58) is stored and
+   never read: every registration is level-triggered. A descriptor that
+   stays ready is reported by every `epoll_wait`.
+3. **Closing a descriptor keeps its interest.** The interest map is keyed
+   by descriptor number and only `EPOLL_CTL_DEL` removes an entry. After a
+   `close` without `DEL`, a new file that gets the same number cannot be
+   added (`EEXIST`). Linux drops the entry when the file is closed.
+
+Measured on v3.4.1 with a static musl test program (rustix, socketpairs; it
+passes all four on a Linux host):
+
+| Check | Linux | Popcorn v3.4.1 |
+|---|---|---|
+| A thread waits 3 s on an empty epoll; another adds a socket at 300 ms and writes to its peer at 400 ms | 1 event after ~400 ms | 1 event after 3004 ms (the timeout) |
+| The same with the socket already readable when it is added at 300 ms | 1 event after ~300 ms | 1 event after 3003 ms |
+| `EPOLLIN | EPOLLET`, one write, three waits (the third after a second write) | 1, 0, 1 events | 1, 1, 1 |
+| `close` a registered descriptor without `DEL`, add a new one with the same number | `Ok` | `EEXIST` |
+
+**Why Sovereign OS needs it.** tokio (mio) relies on all three: Servo's
+network stack runs on a multi-thread tokio runtime.
+- One worker sleeps in `epoll_wait` (no timeout) holding the I/O driver
+  while another registers each new connection to `sovereign-netd`. netd's
+  reply is never seen, so on the guest Sovereign Browser's first page load
+  over the network hangs until the browser gives up. Small tokio programs
+  often pass only because a pending timer wakes the driver.
+- mio's waker (pipe or eventfd) is registered edge-triggered and never
+  drained. Level-triggered, it stays readable after the first wake-up, so
+  an idle tokio runtime then spins a whole CPU: 501 of 500 ticks over 5 s on
+  the guest, 0 on Linux. Every tokio program on Popcorn (the browser, any
+  future async daemon) burns a CPU this way.
+- Libraries that close without `DEL` (relying on Linux's cleanup) fail
+  with `EEXIST` once descriptor numbers are reused.
+
+**Proposed change.**
+1. Wait on the epoll instance, not on a snapshot of its files: an
+   `epoll_ctl` `ADD`/`MOD` wakes every thread blocked in `epoll_wait` on
+   that instance, which then re-checks the whole interest list; and a file
+   that becomes ready wakes the waiters of every epoll instance that holds
+   it, including entries added after the wait began.
+2. Honour `EPOLLET`: report an edge-triggered entry once per change to "not
+   ready -> ready" or per new data or space (as Linux: each write to a pipe,
+   socket or eventfd is a new edge), and not again while it stays ready.
+   `EPOLLONESHOT` and `EPOLLEXCLUSIVE` keep Linux's meaning.
+3. Remove a file's entries from every epoll instance when its last
+   descriptor is closed (Linux keys entries by open file description).
+
+**How to accept.**
+- Host tests: a wait blocked before an `ADD` is woken by the added
+  descriptor (ready at once and ready later), and by a `MOD` that widens the
+  mask; edge-triggered entries fire once per edge (pipe, `AF_UNIX` stream and
+  datagram, eventfd, timerfd, pty), level-triggered entries keep firing;
+  `close` without `DEL` frees the number for a new `ADD`; a file shared by
+  `dup` or `fork` stays registered until its last descriptor is closed.
+- A QEMU `linux-test` case with the four checks above, plus a tokio-style
+  run: a multi-thread waiter, a socket registered by another thread with no
+  timer pending, an idle runtime using no CPU after a wake-up.
+- Zero leaks across 3 runs.
+
+**Sovereign side.** No workaround (the kernel is fixed, never bent around).
+Until a Popcorn release with the fix is pinned, the smoke test holds back
+the guest browser's network loads (`GUEST_BROWSER_NET`, `TODO(PUI-21)` in
+`xtask/src/qemu.rs`): the test page typed into the address bar and the
+headless HTTPS render. The 107 MB browser still starts from the Apps menu
+and headless, its start page is compared with the host's render pixel for
+pixel, and the guest fetches the test page with `nettest` (our own
+daemons use level-triggered epoll on one thread and are not affected).
