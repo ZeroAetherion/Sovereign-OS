@@ -46,7 +46,7 @@ pub const BUSY_STATUS: &str = "Sovereign AI is working...";
 /// The status line while an action waits.
 pub const APPROVAL_STATUS: &str = "Enter approves this action, Esc denies it.";
 /// The commands, for `/help` and unknown commands.
-pub const HELP: &str = "/key PROVIDER KEY  /use PROVIDER  /local URL MODEL  /new  /rollback SNAPSHOT";
+pub const HELP: &str = "/find WORDS  /key PROVIDER KEY  /use PROVIDER  /local URL MODEL  /new  /rollback SNAPSHOT";
 /// Grey text in an empty field.
 pub const PLACEHOLDER: &str = "Ask Sovereign AI...";
 /// The heading.
@@ -426,6 +426,15 @@ impl Assistant {
         };
         let words: Vec<&str> = cmd.split_whitespace().collect();
         let name = words.first().copied().unwrap_or("");
+        if name == "find" && words.len() >= 2 {
+            // Searches the file index; no model or key involved.
+            let query = words[1..].join(" ");
+            self.items.push(Item::Question(line.to_string()));
+            self.busy = true;
+            self.requests.push(Request::Find(query));
+            self.log.push(format!("quick box: /find of {} words", words.len() - 1));
+            return;
+        }
         let provider = |w: Option<&&str>| w.and_then(|p| ProviderId::from_name(p));
         let req = match (name, words.len()) {
             ("key", 3) => provider(words.get(1)).map(|p| Request::SetKey { provider: p, key: words[2].to_string() }),
@@ -725,6 +734,14 @@ mod tests {
         assert_eq!(a.status(), "local smoke-model   /new starts over");
         a.submit("/frobnicate");
         assert_eq!(a.status(), HELP);
+        a.submit("/find");
+        assert_eq!(a.status(), HELP, "/find needs words");
+        a.submit("/find  orange   marmalade");
+        assert_eq!(a.take_requests(), [Request::Find("orange marmalade".into())]);
+        assert!(a.busy());
+        a.event(Event::Answer("No indexed file matches \"orange marmalade\".".into()));
+        assert!(!a.busy());
+        assert_eq!(a.items()[a.items().len() - 2], Item::Question("/find  orange   marmalade".into()));
         a.submit("/key claude sk-ant-x");
         assert_eq!(a.take_requests(), [Request::SetKey { provider: ProviderId::Claude, key: "sk-ant-x".into() }]);
         let log = a.take_log().join("\n");

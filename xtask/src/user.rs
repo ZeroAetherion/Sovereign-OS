@@ -34,11 +34,18 @@ pub struct Binaries {
     pub nettest: PathBuf,
     /// `/bin/sovereign-ai`.
     pub ai: PathBuf,
+    /// `/bin/sovereign-fsd`.
+    pub fsd: PathBuf,
+    /// `/bin/sovereign-files`.
+    pub files: PathBuf,
+    /// `/bin/fstest`.
+    pub fstest: PathBuf,
 }
 
 /// Build `sovereign-init`, `sovereign-sh`, `sovereign-compositor`,
 /// `sovereign-shell`, `wiretest`, `sovereign-terminal`,
-/// `sovereign-monitor`, `sovereign-netd`, `nettest`, `sovereign-ai` and `drmtest`
+/// `sovereign-monitor`, `sovereign-netd`, `nettest`, `sovereign-ai`,
+/// `sovereign-fsd`, `sovereign-files`, `fstest` and `drmtest`
 /// (release, static musl) and check each
 /// is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
@@ -65,6 +72,8 @@ pub fn build() -> Result<Binaries> {
         "sovereign-netd",
         "--package",
         "sovereign-ai",
+        "--package",
+        "sovereign-fs-ux",
         "--bins",
     ]))?;
     let dir = root().join("target").join(TARGET).join("release");
@@ -80,6 +89,9 @@ pub fn build() -> Result<Binaries> {
         netd: dir.join("sovereign-netd"),
         nettest: dir.join("nettest"),
         ai: dir.join("sovereign-ai"),
+        fsd: dir.join("sovereign-fsd"),
+        files: dir.join("sovereign-files"),
+        fstest: dir.join("fstest"),
     };
     for p in [
         &bins.init,
@@ -93,6 +105,9 @@ pub fn build() -> Result<Binaries> {
         &bins.netd,
         &bins.nettest,
         &bins.ai,
+        &bins.fsd,
+        &bins.files,
+        &bins.fstest,
     ] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         elf::check_user(&data).map_err(|e| format!("{}: {e}", p.display()))?;

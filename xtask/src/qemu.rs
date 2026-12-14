@@ -542,6 +542,9 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-netd"),
             line("nettest"),
             line("sovereign-ai"),
+            line("sovereign-fsd"),
+            line("sovereign-files"),
+            line("fstest"),
             line("wiretest"),
         ],
     )?;
@@ -553,6 +556,18 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // What `stty size` said in the terminal snapped to half the screen: the
     // pty took the resized grid (TIOCSWINSZ).
     s.step("cat /tmp/snap.txt", &[line(&snapped_size)])?;
+    // The path the Open dialog gave `fstest` on the desktop, and the file
+    // index: hits re-hashed by `fstest` (BLAKE3) match the index.
+    s.step("cat /tmp/open.txt", &[line("fstest: open: chose /home/user/notes.txt")])?;
+    s.step(
+        "fstest search marmalade",
+        &[
+            line("fstest: search: 2 hits"),
+            text(" verified /home/user/Documents/recipes.md:3 "),
+            text(" verified /home/user/notes.txt:1 "),
+        ],
+    )?;
+    s.step("fstest status", &[text("fstest: status: "), text(" files, ")])?;
     // What the assistant wrote on the desktop once approved, and its audit
     // log: the hash chain holds, and the approval and the write are in it.
     s.step(&format!("cat {}", ai_mock::NOTE_PATH), &[line(ai_mock::NOTE.trim_end())])?;

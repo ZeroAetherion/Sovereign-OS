@@ -974,9 +974,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sovereign-blake3",
+ "sovereign-fs-ux",
  "sovereign-net",
  "sovereign-sdk",
 ]
+
+[[package]]
+name = "sovereign-blake3"
+version = "0.1.0"
 
 [[package]]
 name = "sovereign-client"
@@ -1002,6 +1008,17 @@ name = "sovereign-drmtest"
 version = "0.1.0"
 dependencies = [
  "sovereign-sdk",
+]
+
+[[package]]
+name = "sovereign-fs-ux"
+version = "0.1.0"
+dependencies = [
+ "sovereign-blake3",
+ "sovereign-client",
+ "sovereign-gfx",
+ "sovereign-sdk",
+ "sovereign-wire",
 ]
 
 [[package]]
@@ -1065,6 +1082,7 @@ name = "sovereign-shell"
 version = "0.1.0"
 dependencies = [
  "sovereign-client",
+ "sovereign-fs-ux",
  "sovereign-gfx",
  "sovereign-sdk",
  "sovereign-wire",
@@ -1312,6 +1330,7 @@ dependencies = [
  "sovereign-ai",
  "sovereign-compositor",
  "sovereign-drmtest",
+ "sovereign-fs-ux",
  "sovereign-gfx",
  "sovereign-monitor",
  "sovereign-net",

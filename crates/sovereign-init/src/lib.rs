@@ -48,8 +48,11 @@ pub const SHELL: Program = Program { name: "sovereign-sh", path: "/bin/sovereign
 /// The network daemon (a service).
 pub const NETD: Program = Program { name: "sovereign-netd", path: "/bin/sovereign-netd", argv0: "sovereign-netd" };
 
+/// The file index (a service).
+pub const FSD: Program = Program { name: "sovereign-fsd", path: "/bin/sovereign-fsd", argv0: "sovereign-fsd" };
+
 /// Services init keeps running beside the session.
-pub const SERVICES: &[Program] = &[NETD];
+pub const SERVICES: &[Program] = &[NETD, FSD];
 
 /// What runs on the console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +89,7 @@ pub const fn first_session(display: bool, compositor: bool) -> Session {
 }
 
 /// Every program init may start (checked at boot).
-pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL, NETD];
+pub const PROGRAMS: &[Program] = &[COMPOSITOR, SHELL, NETD, FSD];
 
 /// One service: its process, if running, and when to start it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

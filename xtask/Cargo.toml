@@ -24,6 +24,8 @@ sovereign-compositor.workspace = true
 sovereign-shell.workspace = true
 sovereign-terminal.workspace = true
 sovereign-monitor.workspace = true
+# The file manager in the reference frames, and the demo home it lists.
+sovereign-fs-ux.workspace = true
 sovereign-wire.workspace = true
 sovereign-gfx.workspace = true
 sovereign-sdk.workspace = true

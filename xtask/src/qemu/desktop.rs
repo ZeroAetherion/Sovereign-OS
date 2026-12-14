@@ -28,6 +28,8 @@ use sovereign_ai::tools::Tier;
 use sovereign_compositor::desktop::{Desktop, Half, MenuItem};
 use sovereign_compositor::input::{Button, Input, keys, us_key};
 use sovereign_compositor::server::{Pixels, Server};
+use sovereign_fs_ux::files::{self as fsux_files, Files};
+use sovereign_fs_ux::fs::{Fs, MemFs};
 use sovereign_gfx::{Image, Rect};
 use sovereign_monitor::{Column as MonitorColumn, Monitor};
 use sovereign_sdk::power::PowerAction;
@@ -87,6 +89,7 @@ enum App {
     Shell(Shell),
     Terminal(Terminal),
     Monitor(Monitor),
+    Files(Box<Files<MemFs>>),
 }
 
 impl App {
@@ -95,6 +98,7 @@ impl App {
             App::Shell(a) => a.take_requests(),
             App::Terminal(a) => a.take_requests(),
             App::Monitor(a) => a.take_requests(),
+            App::Files(a) => a.take_requests(),
         }
     }
 
@@ -103,6 +107,7 @@ impl App {
             App::Shell(a) => a.image(id),
             App::Terminal(a) => a.image(id),
             App::Monitor(a) => a.image(id),
+            App::Files(a) => a.image(id),
         }
     }
 
@@ -111,6 +116,7 @@ impl App {
             App::Shell(a) => a.handle(ev),
             App::Terminal(a) => a.handle(ev),
             App::Monitor(a) => a.handle(ev),
+            App::Files(a) => a.handle(ev),
         }
     }
 }
@@ -147,6 +153,9 @@ impl Model {
             ai_requests: Vec::new(),
         };
         m.connect(App::Shell(Shell::new()));
+        // The shell keeps the file manager running from the start; it has
+        // no window until the Apps menu's Files entry asks for it.
+        m.connect(App::Files(Box::new(Files::new(sovereign_fs_ux::demo::memfs(), sovereign_fs_ux::demo::HOME))));
         m.pump()?;
         Ok(m)
     }
@@ -162,6 +171,33 @@ impl Model {
             Some(App::Shell(s)) => s,
             _ => unreachable!("client 1 is the shell"),
         }
+    }
+
+    /// The file manager.
+    pub fn files(&self) -> &Files<MemFs> {
+        self.clients
+            .iter()
+            .find_map(|c| match &c.app {
+                App::Files(f) => Some(f.as_ref()),
+                _ => None,
+            })
+            .expect("the file manager is client 2")
+    }
+
+    fn files_mut(&mut self) -> &mut Files<MemFs> {
+        self.clients
+            .iter_mut()
+            .find_map(|c| match &mut c.app {
+                App::Files(f) => Some(f.as_mut()),
+                _ => None,
+            })
+            .expect("the file manager is client 2")
+    }
+
+    /// The file manager answers a bus request (an Open dialog for `token`).
+    pub fn open_dialog(&mut self, token: u64, title: &str) -> Result {
+        self.files_mut().dialog(token, false, title, None, None).map_err(|e| format!("model: dialog: {e}"))?;
+        self.pump()
     }
 
     /// The newest monitor.
@@ -246,6 +282,8 @@ impl Model {
                 match app {
                     ShellApp::Terminal => self.connect(App::Terminal(Terminal::new())),
                     ShellApp::Monitor => self.connect(App::Monitor(Monitor::new())),
+                    // The shell asks the running file manager (app.fs.browse).
+                    ShellApp::Files => self.files_mut().browse(None),
                     other => return Err(format!("model: the shell started {other:?}")),
                 }
             }
@@ -295,6 +333,12 @@ impl Model {
         let mut out = vec![self.d.clock_rect(), self.d.tray_rect()];
         for title in [sovereign_terminal::TITLE, sovereign_monitor::TITLE] {
             out.extend(self.d.windows_titled(title).into_iter().filter(|w| !w.minimized).map(|w| w.content));
+        }
+        // The snapshot panel shows the kernel's generations and digests.
+        if let Some(w) = self.d.window_titled(fsux_files::TITLE).filter(|w| !w.minimized) {
+            out.extend(
+                self.files().live_rects(fsux_files::BROWSER).into_iter().map(|r| r.offset(w.content.x, w.content.y)),
+            );
         }
         out
     }
@@ -501,6 +545,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
     ds.expect_screen(s, "closed")?;
 
     let snapped_size = apps_steps(s, &mut ds)?;
+    files_steps(s, &mut ds)?;
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -684,6 +729,145 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     Ok(format!("{rows} {cols}"))
 }
 
+/// What `/find` looks for: in two of the demo home's files.
+const FIND_QUERY: &str = "marmalade";
+
+/// Key codes the file manager uses.
+mod fkeys {
+    pub const F5: u16 = 63;
+    pub const DOWN: u16 = 108;
+    pub const DELETE: u16 = 111;
+}
+
+/// The answer `/find QUERY` must give on the guest: the demo home indexed
+/// here (the same files, so the same lines and hashes).
+fn find_expected(query: &str) -> Result<String> {
+    use sovereign_fs_ux::{demo, index::Index, intents, policy::Policy};
+    let dir = out_dir().join("find-demo");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (rel, text) in demo::FILES {
+        let p = dir.join(demo::HOME.trim_start_matches('/')).join(rel);
+        std::fs::create_dir_all(p.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    let root = dir.to_string_lossy().into_owned();
+    let mut ix = Index::new(Policy::for_root(&root));
+    ix.scan();
+    let (data, _) = intents::format_hits(&ix.search(query, sovereign_ai::engine::FIND_HITS as usize));
+    let hits: Vec<_> = intents::parse_hits(&data)
+        .into_iter()
+        .map(|mut h| {
+            h.path = h.path.trim_start_matches(&root).to_string();
+            h
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    if hits.len() != 2 {
+        return Err(format!("/find {query}: {} demo hits, expected 2", hits.len()));
+    }
+    Ok(intents::find_answer(query, &hits, |_| true))
+}
+
+/// The file manager: Files from the Apps menu lists the demo home as the
+/// reference does; F5 snapshots it (a PopcornFS directory snapshot); a
+/// deleted file comes back with a rollback from the snapshot panel; a
+/// terminal's `fstest open` asks for a file over `app.fs.open`, the dialog
+/// chooses one and `fstest` gets the path (checked from the console).
+fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    use sovereign_fs_ux::files::{Action as FilesAction, BROWSER};
+    let from = s.log.len();
+    from_menu(s, ds, "Files")?;
+    let fw = ds.d().window_titled("Files").ok_or("Files did not open in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of("launch 'Files'"),
+            text("sovereign-files: files window at /home/user"),
+            line_of(&format!("opened 'Files' at {},{}", fw.frame.x, fw.frame.y)),
+        ],
+        STEP,
+        "Files from the Apps menu",
+    )?;
+    ds.expect_screen(s, "files")?;
+
+    let from = s.log.len();
+    println!("xtask: smoke  Files: F5 snapshots /home/user");
+    ds.chord(s, &["f5"], &[fkeys::F5])?;
+    s.wait_for(from, &[text("sovereign-files: snapshot #"), text(" of /home/user")], STEP, "F5 (snapshot)")?;
+    ds.expect_screen(s, "files-snapshot")?;
+
+    // Tab to the list, down to notes.txt (after the two folders), Delete,
+    // Enter confirms.
+    let from = s.log.len();
+    ds.chord(s, &["tab"], &[keys::TAB])?;
+    ds.chord(s, &["down"], &[fkeys::DOWN])?;
+    ds.chord(s, &["down"], &[fkeys::DOWN])?;
+    ds.chord(s, &["delete"], &[fkeys::DELETE])?;
+    ds.expect_screen(s, "files-confirm")?;
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    s.wait_for(from, &[text("sovereign-files: deleted notes.txt")], STEP, "delete notes.txt")?;
+    ds.expect_screen(s, "files-deleted")?;
+
+    // Tab to the snapshot panel; Enter, Enter rolls /home/user back.
+    let from = s.log.len();
+    ds.chord(s, &["tab"], &[keys::TAB])?;
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    s.wait_for(from, &[text("sovereign-files: rolled /home/user back to snapshot #")], STEP, "rollback")?;
+    if !ds.m.files().fs().exists("/home/user/notes.txt") {
+        return Err("the model's rollback did not bring notes.txt back".into());
+    }
+    ds.expect_screen(s, "files-rolled-back")?;
+    println!("xtask: smoke  Files: snapshot, delete, rollback: notes.txt is back");
+
+    // An Open dialog for a terminal's program.
+    let from = s.log.len();
+    from_menu(s, ds, "Terminal")?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal did not open in the model")?;
+    s.wait_for(
+        from,
+        &[line_of(&format!("opened 'Terminal' at {},{}", t.frame.x, t.frame.y))],
+        STEP,
+        "Terminal for fstest",
+    )?;
+    println!("xtask: smoke  terminal: fstest open > /tmp/open.txt");
+    let from = s.log.len();
+    ds.type_text(s, "fstest open > /tmp/open.txt\n")?;
+    ds.m.open_dialog(1, "Open (fstest)")?;
+    let dw = ds.d().window_titled("Open (fstest)").ok_or("the dialog did not open in the model")?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-files: open dialog for pid "),
+            line_of(&format!("opened 'Open (fstest)' at {},{}", dw.frame.x, dw.frame.y)),
+        ],
+        STEP,
+        "the Open dialog",
+    )?;
+    ds.expect_screen(s, "files-open-dialog")?;
+    let from = s.log.len();
+    ds.chord(s, &["down"], &[fkeys::DOWN])?;
+    ds.chord(s, &["down"], &[fkeys::DOWN])?;
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    s.wait_for(from, &[text("sovereign-files: dialog #2 chose /home/user/notes.txt")], STEP, "the dialog's choice")?;
+    let from = s.log.len();
+    ds.type_text(s, "exit\n")?;
+    s.wait_for(from, &[text("ended: exit code 0; closing the window"), line_of("closed 'Terminal'")], STEP, "exit")?;
+    ds.m.end_terminal()?;
+
+    // Close the Files window.
+    let close = ds.d().window_titled("Files").ok_or("Files is gone")?.close;
+    let from = s.log.len();
+    ds.click_on(s, close)?;
+    s.wait_for(from, &[line_of("closed 'Files'")], STEP, "close Files")?;
+    if ds.m.files().button_rect(BROWSER, FilesAction::Up).is_some() {
+        return Err("the model's Files window is still there".into());
+    }
+    ds.expect_screen(s, "files-closed")?;
+    println!("xtask: smoke  Files: an Open dialog over app.fs.open chose /home/user/notes.txt");
+    Ok(())
+}
+
 /// The assistant answered `Hello`: `Ready` for the provider its keys file
 /// (none in the smoke test) chooses, with no key.
 fn ai_ready(s: &mut Smoke, ds: &mut Session) -> Result {
@@ -799,6 +983,26 @@ fn ai_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         ds.m.ai(e)?;
     }
     ds.expect_screen(s, "ai-answer")?;
+
+    // /find: the file index (sovereign-fsd, an init service) over the bus;
+    // every hit's hash is checked again before the answer shows.
+    s.wait_for(0, &[text("sovereign-fsd: serving app.fs.search")], Duration::from_secs(60), "the file index")?;
+    let want = find_expected(FIND_QUERY)?;
+    println!("xtask: smoke  Quick Box: /find {FIND_QUERY}");
+    ds.type_text(s, &format!("/find {FIND_QUERY}"))?;
+    let from = s.log.len();
+    quick_enter(s, ds, &AiRequest::Find(FIND_QUERY.into()))?;
+    s.wait_for(
+        from,
+        &[
+            line_of("quick box: /find of 1 words"),
+            line_of(&format!("quick box: answer of {} characters", want.chars().count())),
+        ],
+        STEP,
+        "/find",
+    )?;
+    ds.m.ai(AiEvent::Answer(want))?;
+    ds.expect_screen(s, "ai-find")?;
 
     let from = s.log.len();
     ds.chord(s, &["esc"], &[keys::ESC])?;
@@ -933,6 +1137,46 @@ mod tests {
         m.input(Input::Motion { dx: r.x + r.w / 2 - px, dy: r.y + r.h / 2 - py }).expect("move");
         m.input(Input::Button { button: Button::Left, pressed: true }).expect("press");
         m.input(Input::Button { button: Button::Left, pressed: false }).expect("release");
+    }
+
+    /// Files from the Apps menu opens the file manager's window (the shell
+    /// asks the resident client); F5, Delete and a rollback work on its
+    /// MemFs; an Open dialog chooses a file; `/find`'s expected answer
+    /// holds both demo files.
+    #[test]
+    fn model_files() {
+        let mut m = Model::new(1280, 800).expect("model");
+        let r = m.d.apps_button();
+        click(&mut m, r);
+        let r = m.d.menu_item_labeled("Files").expect("Files entry");
+        click(&mut m, r);
+        let w = m.d.window_titled("Files").expect("Files opened through the shell");
+        assert!(w.focused);
+        let key = |m: &mut Model, code: u16| {
+            m.input(Input::Key { code, pressed: true }).expect("key");
+            m.input(Input::Key { code, pressed: false }).expect("key");
+        };
+        key(&mut m, fkeys::F5);
+        assert_eq!(m.live_areas().len(), 4, "clock, tray, snapshot rows, status");
+        for code in [keys::TAB, fkeys::DOWN, fkeys::DOWN, fkeys::DELETE, keys::ENTER] {
+            key(&mut m, code);
+        }
+        assert!(!m.files().fs().exists("/home/user/notes.txt"));
+        for code in [keys::TAB, keys::ENTER, keys::ENTER] {
+            key(&mut m, code);
+        }
+        assert!(m.files().fs().exists("/home/user/notes.txt"), "rolled back");
+        m.open_dialog(9, "Open (fstest)").expect("dialog");
+        assert!(m.d.window_titled("Open (fstest)").expect("dialog").focused);
+        for code in [fkeys::DOWN, fkeys::DOWN, keys::ENTER] {
+            key(&mut m, code);
+        }
+        assert!(m.d.window_titled("Open (fstest)").is_none(), "the dialog closed");
+        let log = m.take_log().join("\n");
+        assert!(log.contains("launch 'Files'") && log.contains("closed 'Open (fstest)'"), "{log}");
+        let want = find_expected(FIND_QUERY).expect("find");
+        assert!(want.starts_with("2 files match \"marmalade\":\n/home/user/Documents/recipes.md:3 ["), "{want}");
+        assert!(want.contains("\n/home/user/notes.txt:1 [") && want.matches(" verified]").count() == 2, "{want}");
     }
 
     /// The smoke test's first session on the model: the shell's windows

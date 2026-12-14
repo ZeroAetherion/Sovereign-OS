@@ -122,8 +122,15 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/sovereign-netd".into(), read(&bins.netd)?),
         ("/bin/nettest".into(), read(&bins.nettest)?),
         ("/bin/sovereign-ai".into(), read(&bins.ai)?),
+        ("/bin/sovereign-fsd".into(), read(&bins.fsd)?),
+        ("/bin/sovereign-files".into(), read(&bins.files)?),
+        ("/bin/fstest".into(), read(&bins.fstest)?),
     ];
     files.extend(static_files()?);
+    // The demo home the file manager opens (`/home/user`).
+    for (rel, text) in sovereign_fs_ux::demo::FILES {
+        files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), text.as_bytes().to_vec()));
+    }
     files.extend(extra.iter().cloned());
 
     if let Some(parent) = img.parent() {

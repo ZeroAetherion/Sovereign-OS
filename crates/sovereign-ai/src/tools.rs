@@ -1,7 +1,10 @@
 //! What the model may do, and at which tier.
 //!
 //! * **Tier 1, inspect** (runs at once): `system_info`, `hardware`,
-//!   `list_processes`, `network_status`, `list_dir`, `read_file`.
+//!   `list_processes`, `network_status`, `list_dir`, `read_file`,
+//!   `search_files` (the file index of `sovereign-fsd`: hits carry a BLAKE3
+//!   hash, and an answer may cite a file only as `[[file:PATH@HASH16]]` of
+//!   a hit, checked again before it is shown).
 //! * **Tier 2, confirm** (runs after the person approves a diff):
 //!   `write_file` outside system directories.
 //! * **Tier 3, guarded** (approval, then a snapshot of everything it can
@@ -18,6 +21,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
+use sovereign_fs_ux::index::{self, Index};
+use sovereign_fs_ux::intents::{self, MAX_HITS, MAX_QUERY, WireHit};
+use sovereign_fs_ux::policy::Policy;
 
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
@@ -70,8 +76,8 @@ pub enum Action {
     Inspect {
         /// Which.
         tool: String,
-        /// Its path argument, if any.
-        path: Option<String>,
+        /// Its argument, if any (a path, or a search query).
+        arg: Option<String>,
     },
     /// Create or replace a file.
     Write {
@@ -109,9 +115,23 @@ fn under(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
+/// Where `search_files` looks.
+#[derive(Debug, Clone)]
+pub enum Search {
+    /// `app.fs.search` on `/dev/popcorn-bus` (`sovereign-fsd`).
+    Bus,
+    /// A fresh index of a tree, built for each search (tests, self-tests).
+    Local(Policy),
+}
+
+/// Hits a search returns to the model.
+pub const SEARCH_HITS: u64 = 10;
+
 /// The tools and the places they must not touch.
 #[derive(Debug, Clone)]
 pub struct Tools {
+    /// Where `search_files` looks.
+    pub search: Search,
     /// The AI's own state (history, audit, snapshots): never touched.
     pub state_dir: PathBuf,
     /// The AI's keys: never read.
@@ -157,6 +177,11 @@ pub fn specs() -> Vec<ToolSpec> {
             name: "read_file",
             description: "Tier 1 (read-only). A text file's contents (the first 64 KiB).",
             schema: obj(json!({"path": path}), &["path"]),
+        },
+        ToolSpec {
+            name: "search_files",
+            description: "Tier 1 (read-only). Search this machine's file index (keywords in file names and text; the last word may be a prefix). Each match comes with a citation [[file:PATH@HASH]]: to refer to a file in your answer, copy its citation exactly. Never cite a file any other way; citations are checked against the files before the answer is shown.",
+            schema: obj(json!({"query": {"type": "string", "description": "Words to look for"}}), &["query"]),
         },
         ToolSpec {
             name: "write_file",
@@ -238,6 +263,7 @@ impl Tools {
     /// under `keys_dir`.
     pub fn new(state_dir: &Path, keys_dir: &Path) -> Self {
         Self {
+            search: Search::Bus,
             state_dir: state_dir.to_path_buf(),
             keys_dir: keys_dir.to_path_buf(),
             net_socket: sovereign_net::proto::SOCKET.into(),
@@ -285,8 +311,21 @@ impl Tools {
                 summary: call.name.clone(),
                 diff: String::new(),
                 paths: vec![],
-                action: Action::Inspect { tool: call.name.clone(), path: None },
+                action: Action::Inspect { tool: call.name.clone(), arg: None },
             }),
+            "search_files" => {
+                let q = arg("query").trim().to_string();
+                if q.is_empty() || q.len() > usize::from(MAX_QUERY) {
+                    return Err(format!("query must be 1..={MAX_QUERY} bytes"));
+                }
+                Ok(Plan {
+                    tier: Tier::Inspect,
+                    summary: format!("search_files ({} words)", q.split_whitespace().count()),
+                    diff: String::new(),
+                    paths: vec![],
+                    action: Action::Inspect { tool: call.name.clone(), arg: Some(q) },
+                })
+            }
             "list_dir" | "read_file" => {
                 let path = clean_path(&arg("path"))?;
                 self.readable(&path)?;
@@ -295,7 +334,7 @@ impl Tools {
                     summary: format!("{} {path}", call.name),
                     diff: String::new(),
                     paths: vec![],
-                    action: Action::Inspect { tool: call.name.clone(), path: Some(path) },
+                    action: Action::Inspect { tool: call.name.clone(), arg: Some(path) },
                 })
             }
             "write_file" => {
@@ -361,7 +400,7 @@ impl Tools {
     /// Run a planned action (approved, if it needed approval).
     pub fn run(&self, plan: &Plan) -> Result<String, String> {
         match &plan.action {
-            Action::Inspect { tool, path } => self.inspect(tool, path.as_deref()),
+            Action::Inspect { tool, arg } => self.inspect(tool, arg.as_deref()),
             Action::Write { path, content } => {
                 if let Some(dir) = Path::new(path).parent() {
                     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -378,8 +417,57 @@ impl Tools {
         }
     }
 
+    /// The index's hits for `query` (at most `limit`).
+    pub fn search_hits(&self, query: &str, limit: u64) -> Result<Vec<WireHit>, String> {
+        let limit = limit.clamp(1, MAX_HITS);
+        match &self.search {
+            Search::Bus => {
+                let mut bus = sovereign_sdk::bus::Bus::open().map_err(|e| format!("file index unavailable: {e}"))?;
+                let r = bus
+                    .call(intents::SEARCH, intents::search_fields(query, limit), std::time::Duration::from_secs(10))
+                    .map_err(|e| format!("file index: {e}"))?;
+                r.ok().map_err(|e| format!("file index: {e}"))?;
+                Ok(intents::parse_hits(&r.data))
+            }
+            Search::Local(policy) => {
+                let mut ix = Index::new(policy.clone());
+                ix.scan();
+                let (data, _) = intents::format_hits(&ix.search(query, limit as usize));
+                Ok(intents::parse_hits(&data))
+            }
+        }
+    }
+
+    /// Whether `path` still has a hash starting with `hash` (and may be
+    /// indexed at all).
+    pub fn verify(&self, path: &str, hash: &str) -> bool {
+        let policy = match &self.search {
+            Search::Local(p) => p.clone(),
+            Search::Bus => Policy::for_root(""),
+        };
+        !self.own(path) && index::verify(&policy, path, hash).unwrap_or(false)
+    }
+
+    fn search_text(&self, query: &str) -> Result<String, String> {
+        let hits = self.search_hits(query, SEARCH_HITS)?;
+        if hits.is_empty() {
+            return Ok(format!("No indexed file matches {query:?}."));
+        }
+        let mut out = format!("{} matches for {query:?}:", hits.len());
+        for h in &hits {
+            let at = if h.line > 0 { format!("line {}: {}", h.line, h.snippet) } else { "(file name)".into() };
+            match &h.hash {
+                Some(x) if !h.stale => out.push_str(&format!("\n{} {at}", intents::citation(&h.path, x))),
+                Some(_) => out.push_str(&format!("\n{} {at} (changed since indexed: do not cite)", h.path)),
+                None => out.push_str(&format!("\n{} {at} (too large to hash: do not cite)", h.path)),
+            }
+        }
+        Ok(out)
+    }
+
     fn inspect(&self, tool: &str, path: Option<&str>) -> Result<String, String> {
         let out = match tool {
+            "search_files" => self.search_text(path.unwrap_or(""))?,
             "system_info" => system_info(),
             "hardware" => hardware(),
             "list_processes" => list_processes(),

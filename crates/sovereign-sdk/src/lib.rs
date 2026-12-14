@@ -1,6 +1,6 @@
 //! # sovereign-sdk
 //!
-//! Typed wrappers between Sovereign OS user space and the Popcorn v3.2.0
+//! Typed wrappers between Sovereign OS user space and the Popcorn v3.2.1
 //! kernel's Linux x86-64 personality. Every other Sovereign crate is
 //! `#![forbid(unsafe_code)]` and reaches the kernel only through this crate
 //! (or Rust `std`).
@@ -29,6 +29,8 @@
 //! * [`caps`]: the kernel capabilities this process holds
 //!   (`PR_POPCORN_CAPS`): list, drop, scope its children.
 //! * [`snapshot`]: PopcornFS directory snapshots and rollback.
+//! * [`bus`]: `/dev/popcorn-bus`: call typed intents by name, serve
+//!   `app.*` intents of one's own.
 //!
 //! ## Unsafe policy
 //!
@@ -47,6 +49,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod bus;
 pub mod caps;
 pub mod console;
 pub mod drm;

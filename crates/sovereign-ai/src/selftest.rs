@@ -15,12 +15,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sovereign_fs_ux::policy::Policy;
 
 use crate::audit;
 use crate::engine::{Engine, Event, Outcome};
 use crate::provider::{ProviderId, Settings};
 use crate::secret::{Redactor, Secret};
-use crate::tools::{Tier, Tools};
+use crate::tools::{Search, Tier, Tools};
 use crate::transport::MockTransport;
 
 /// The key the selftest configures (fake).
@@ -121,6 +122,7 @@ fn run_in(root: &Path) -> Result<String, String> {
     let mock = MockTransport::new();
     let mut tools = Tools::new(&state, &keys);
     tools.net_socket = format!("sovereign/net-selftest-absent-{}", std::process::id());
+    tools.search = Search::Local(Policy::for_root(&work.to_string_lossy()));
     let mut engine = Engine::new(settings.build(), Box::new(mock.clone()), tools, redactor.clone(), &state)
         .map_err(|e| format!("engine: {e}"))?;
     let mut events: Vec<Event> = Vec::new();
@@ -209,9 +211,28 @@ fn run_in(root: &Path) -> Result<String, String> {
         "HTTP error redacted",
     )?;
 
+    // 6. Search: the model may cite only what search_files gave it, and
+    //    only while the file still has that hash; /find needs no model.
+    let pantry = w("pantry.txt");
+    fs::write(&pantry, "orange marmalade\nbread\n").map_err(|e| e.to_string())?;
+    let real = sovereign_fs_ux::intents::citation(&pantry, &sovereign_blake3::hash(b"orange marmalade\nbread\n"));
+    let forged = format!("[[file:{}@{}]]", w("notes/todo.txt"), "0".repeat(16));
+    push(&mock, turn("", &[("toolu_7", "search_files", json!({"query": "marmalade"}).to_string())], "tool_use"));
+    push(&mock, turn(&format!("It is in {real}, not {forged}."), &[], "end_turn"));
+    let a = answer(engine.ask("Where did I write about marmalade?", &mut sink), "search")?;
+    check(
+        a == format!("It is in [{pantry}, verified], not [{}, NOT VERIFIED].", w("notes/todo.txt")),
+        &format!("citations checked: {a}"),
+    )?;
+    let found = answer(engine.find("marmalade"), "/find")?;
+    check(found.starts_with("1 file matches \"marmalade\":") && found.contains(" verified]"), "/find verified")?;
+    fs::write(&pantry, "plum jam\n").map_err(|e| e.to_string())?;
+    let found = answer(engine.find("marmalade"), "/find after a change")?;
+    check(found.starts_with("No indexed file"), "/find sees the change")?;
+
     // What went on the wire.
     let sent = mock.sent_text();
-    check(sent.len() == 9, &format!("9 requests sent, not {}", sent.len()))?;
+    check(sent.len() == 11, &format!("11 requests sent, not {}", sent.len()))?;
     for raw in &sent {
         let (head, body) = parse_request(raw)?;
         check(head.starts_with("POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com"), "Claude endpoint")?;
@@ -274,7 +295,13 @@ fn run_in(root: &Path) -> Result<String, String> {
     check(!streamed.contains(KEY), "the key never in the streamed text, even split across pieces")?;
     check(events.iter().all(|e| !format!("{e:?}").contains(KEY)), "the key never in an event")?;
     let tools_run = events.iter().filter(|e| matches!(e, Event::Tool { .. })).count();
-    check(tools_run == 6, &format!("6 tool events, not {tools_run}"))?;
+    check(tools_run == 7, &format!("7 tool events, not {tools_run}"))?;
+    let (_, searched) = parse_request(&sent[10])?;
+    let result = searched["messages"].as_array().and_then(|m| m.last()).ok_or("search messages")?;
+    check(
+        result["content"][0]["content"].as_str().is_some_and(|c| c.contains(&real)),
+        "search_files gave the model the citation",
+    )?;
 
     // History and audit: no key; the chain holds; a tampered copy fails.
     let history = fs::read_to_string(state.join("history.jsonl")).map_err(|e| format!("history: {e}"))?;
@@ -283,7 +310,7 @@ fn run_in(root: &Path) -> Result<String, String> {
     let entries = audit::verify(&audit_path)?;
     let text = fs::read_to_string(&audit_path).map_err(|e| e.to_string())?;
     check(!text.contains(KEY), "the key never in the audit log")?;
-    for kind in ["ask", "tool", "approval", "snapshot", "rollback", "provider"] {
+    for kind in ["ask", "tool", "approval", "snapshot", "rollback", "provider", "citations", "find"] {
         check(entries.iter().any(|e| e.kind == kind), &format!("audit has a {kind} entry"))?;
     }
     let tampered = state.join("audit-tampered.jsonl");
@@ -308,7 +335,7 @@ fn run_in(root: &Path) -> Result<String, String> {
         "rollback used the same snapshot",
     )?;
     Ok(format!(
-        "{} requests, tier 1 (/proc), tier 2 approved, tier 3 {how} snapshot+rollback, denial, HTTP error, {} audit entries chained, key redacted",
+        "{} requests, tier 1 (/proc), tier 2 approved, tier 3 {how} snapshot+rollback, denial, HTTP error, search with checked citations, {} audit entries chained, key redacted",
         sent.len(),
         entries.len()
     ))

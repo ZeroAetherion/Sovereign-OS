@@ -10,10 +10,12 @@
 //! audited; every text that leaves (sink, results, history, audit, errors)
 //! is redacted.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
 use serde_json::Value;
+use sovereign_fs_ux::intents::{self, CITE_HEX};
 
 use crate::audit::Audit;
 use crate::history::History;
@@ -99,7 +101,13 @@ pub struct Engine {
     conversation: Vec<Message>,
     pending: Option<Pending>,
     next_id: u32,
+    /// (path, hash prefix) of every citation `search_files` gave the model
+    /// in this conversation: the only ones an answer may use.
+    cites: BTreeSet<(String, String)>,
 }
+
+/// Hits `/find` shows.
+pub const FIND_HITS: u64 = 8;
 
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -148,6 +156,7 @@ impl Engine {
             conversation: Vec::new(),
             pending: None,
             next_id: 1,
+            cites: BTreeSet::new(),
         })
     }
 
@@ -185,6 +194,7 @@ impl Engine {
             let _ = self.audit.record("approval", &format!("#{} dropped by a reset", p.approval.id));
         }
         self.conversation.clear();
+        self.cites.clear();
         let _ = self.audit.record("reset", "conversation cleared");
     }
 
@@ -193,6 +203,52 @@ impl Engine {
         if let Err(e) = self.audit.record(kind, detail) {
             eprintln!("sovereign-ai: audit log: {e}");
         }
+    }
+
+    /// `/find QUERY`: the file index's hits, each hash checked again. No
+    /// model is involved.
+    pub fn find(&mut self, query: &str) -> Outcome {
+        let query = query.trim();
+        if query.is_empty() {
+            return Outcome::Failed("nothing to find".into());
+        }
+        match self.tools.search_hits(query, FIND_HITS) {
+            Ok(hits) => {
+                let tools = &self.tools;
+                let checked = |h: &intents::WireHit| {
+                    h.hash.as_ref().is_some_and(|x| tools.verify(&h.path, &x.to_hex()[..CITE_HEX]))
+                };
+                let text = intents::find_answer(query, &hits, checked);
+                self.audit("find", &format!("{} words: {} hits", query.split_whitespace().count(), hits.len()));
+                Outcome::Answer(self.redactor.redact(&text))
+            }
+            Err(e) => Outcome::Failed(self.redactor.redact(&e)),
+        }
+    }
+
+    /// `text` with every citation checked: one that `search_files` gave in
+    /// this conversation and whose file still has that hash becomes
+    /// `[PATH, verified]`, any other `[PATH, NOT VERIFIED]`.
+    fn check_citations(&mut self, text: String) -> String {
+        let found = intents::citations(&text);
+        if found.is_empty() {
+            return text;
+        }
+        let (mut ok, mut bad) = (0, 0);
+        let mut out = text;
+        for c in found {
+            let given = c.hash.len() >= CITE_HEX && self.cites.contains(&(c.path.clone(), c.hash[..CITE_HEX].into()));
+            let verified = given && self.tools.verify(&c.path, &c.hash);
+            if verified {
+                ok += 1;
+            } else {
+                bad += 1;
+            }
+            let shown = format!("[{}, {}]", c.path, if verified { "verified" } else { "NOT VERIFIED" });
+            out = out.replacen(&c.marker, &shown, 1);
+        }
+        self.audit("citations", &format!("{ok} verified, {bad} not verified"));
+        out
     }
 
     /// Ask a question.
@@ -334,10 +390,10 @@ impl Engine {
                     self.audit("provider", "answer cut off at the token limit; its tool calls were not run");
                     return Outcome::Failed("the answer was cut off before its tool calls were complete".into());
                 }
-                Stop::MaxTokens => return Outcome::Answer(format!("{text}\n[cut off]")),
+                Stop::MaxTokens => return Outcome::Answer(format!("{}\n[cut off]", self.check_citations(text))),
                 _ if calls.is_empty() => {
                     self.audit("answer", &format!("{} characters", text.chars().count()));
-                    return Outcome::Answer(text);
+                    return Outcome::Answer(self.check_citations(text));
                 }
                 _ => {}
             }
@@ -379,6 +435,11 @@ impl Engine {
                     );
                     sink(Event::Tool { tier: plan.tier, summary: plan.summary.clone() });
                     let content = cut(self.redactor.redact(&content), RESULT_LIMIT);
+                    if call.name == "search_files" && !is_error {
+                        for c in intents::citations(&content) {
+                            self.cites.insert((c.path, c.hash));
+                        }
+                    }
                     let _ = self.history.record("tool", &plan.summary);
                     results.push(ToolResult { id: call.id, name: call.name, content, is_error });
                 }

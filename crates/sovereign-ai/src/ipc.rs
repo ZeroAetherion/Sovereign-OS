@@ -58,6 +58,8 @@ pub enum Request {
         /// The model to ask.
         model: String,
     },
+    /// `/find WORDS`: search the file index (no model involved).
+    Find(String),
 }
 
 /// Daemon to compositor.
@@ -232,6 +234,7 @@ impl Request {
             Self::Rollback(s) => W::new(6).s(s),
             Self::Reset => W::new(7),
             Self::SetLocal { url, model } => W::new(8).s(url).s(model),
+            Self::Find(q) => W::new(9).s(q),
         }
         .done()
     }
@@ -248,6 +251,7 @@ impl Request {
             6 => Self::Rollback(r.s()?),
             7 => Self::Reset,
             8 => Self::SetLocal { url: r.s()?, model: r.s()? },
+            9 => Self::Find(r.s()?),
             _ => return Err(Error("unknown request")),
         };
         r.end()?;
@@ -305,6 +309,7 @@ mod tests {
             Request::Rollback("snap-1".into()),
             Request::Reset,
             Request::SetLocal { url: "http://192.168.1.20:11434/v1".into(), model: "llama3.1".into() },
+            Request::Find("marmalade coffee".into()),
         ] {
             let f = r.encode();
             let (op, p, n) = split(&f).expect("ok").expect("whole");

@@ -64,11 +64,14 @@ pub enum App {
     Terminal = 3,
     /// CPU, memory and processes (its own program).
     Monitor = 4,
+    /// The file manager (`sovereign-files`, which the shell keeps running:
+    /// this entry asks it for its window).
+    Files = 5,
 }
 
 impl App {
     /// All, in menu order.
-    pub const ALL: [App; 4] = [App::Welcome, App::Notes, App::Terminal, App::Monitor];
+    pub const ALL: [App; 5] = [App::Welcome, App::Notes, App::Terminal, App::Monitor, App::Files];
     /// The buttons of the Welcome window, left to right.
     pub const BUTTONS: [App; 3] = [App::Terminal, App::Monitor, App::Notes];
 
@@ -79,6 +82,7 @@ impl App {
             App::Notes => "Notes",
             App::Terminal => "Terminal",
             App::Monitor => "Monitor",
+            App::Files => "Files",
         }
     }
 
@@ -87,6 +91,7 @@ impl App {
         match self {
             App::Terminal => Some("/bin/sovereign-terminal"),
             App::Monitor => Some("/bin/sovereign-monitor"),
+            App::Files => Some("/bin/sovereign-files"),
             App::Welcome | App::Notes => None,
         }
     }
@@ -447,7 +452,7 @@ fn paint(m: &Metrics, w: &mut Window) {
                 c.text(m.font, r.x + (r.w - tw) / 2, r.y + (r.h - m.fh) / 2, app.title(), ink);
             }
         }
-        App::Terminal | App::Monitor => {}
+        App::Terminal | App::Monitor | App::Files => {}
         App::Notes => {
             let (cols, rows) = App::Notes.cells();
             let (lines, (cx, cy)) = wrap(&w.text, cols as usize, rows as usize);
@@ -481,7 +486,9 @@ mod tests {
     fn opens_welcome_and_lists_its_apps() {
         let mut s = connected();
         let r = s.take_requests();
-        assert!(matches!(&r[0], Request::Launcher { entries } if entries.len() == 4 && entries[1].label == "Notes"));
+        assert!(
+            matches!(&r[0], Request::Launcher { entries } if entries.len() == 5 && entries[1].label == "Notes" && entries[4].label == "Files")
+        );
         // 46x14 cells of 8x16 plus a cell of padding each side.
         assert_eq!(r[1], Request::CreateWindow { id: 1, title: "Welcome".into(), width: 384, height: 240 });
         assert_eq!(r[2], Request::Attach { id: 1, width: 384, height: 240, stride: 384 });

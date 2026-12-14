@@ -243,6 +243,10 @@ fn session(s: &Stream, engine: &mut Engine, config: &mut Config) -> io::Result<(
                 let o = engine.ask(&q, &mut sink);
                 outcome(s, o)?;
             }
+            Request::Find(q) => {
+                let o = engine.find(&q);
+                outcome(s, o)?;
+            }
             Request::Decide { id, approve } => {
                 let o = engine.decide(id, approve, &mut sink);
                 outcome(s, o)?;

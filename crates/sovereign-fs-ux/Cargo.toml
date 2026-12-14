@@ -1,0 +1,31 @@
+[package]
+name = "sovereign-fs-ux"
+description = "Sovereign OS files: the BLAKE3 + keyword file index (sovereign-fsd), the file manager with snapshot/rollback and the Open/Save dialogs (sovereign-files)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sovereign-fsd"
+path = "src/bin/fsd.rs"
+
+[[bin]]
+name = "sovereign-files"
+path = "src/bin/files.rs"
+
+[[bin]]
+name = "fstest"
+path = "src/bin/fstest.rs"
+
+[dependencies]
+sovereign-blake3.workspace = true
+sovereign-sdk.workspace = true
+sovereign-gfx.workspace = true
+sovereign-wire.workspace = true
+sovereign-client.workspace = true
+
+[lints]
+workspace = true
