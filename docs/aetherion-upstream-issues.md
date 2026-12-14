@@ -51,8 +51,11 @@ handlers) and PUI-19 (`/sys` hardware inventory, real `/proc/cpuinfo`);
 v3.4.1 fixed PUI-20 (demand-paged program loading). PUI-21 was found on
 v3.4.1 by the first guest run of Sovereign Browser (a page load over the
 network never completes) and was requested for **v3.4.2**, which fixed it;
-v4.0.0 (the rename, see above) is pinned with that fix. PUI-16 is still
-open and not filed.
+v4.0.0 (the rename, see above) is pinned with that fix. PUI-22 to PUI-24
+were found by the first bare-metal run of v4.0.0 on the 9800X3D (a USB
+mouse decoded with the wrong report layout; no kernel log and no USB
+inventory for the bare-metal probe) and are requested for **v4.0.1**
+(Zero19-85/Aetherion#23, #24, #25). PUI-16 is still open and not filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -1095,12 +1098,60 @@ the net angel, compared pixel for pixel, and the headless HTTPS render
 SHA-256 and title (our own Angels use level-triggered epoll on one thread
 and were never affected).
 
+## PUI-22: A USB mouse whose reports carry a Report ID is decoded as a boot mouse
+
+**Priority:** P1 (bare metal: the pointer is unusable with such a mouse; the
+keyboard drives the desktop meanwhile).
+**Status: open, filed as Zero19-85/Aetherion#23**, requested for **v4.0.1**.
+
+**Observed (v4.0.0, `9b93cc0`, first 9800X3D run).** With the reference
+machine's USB mouse:
+- moving it up or down does not move the pointer;
+- moving it left or right moves the pointer up or down;
+- pressing a button and moving sends the pointer to the right.
+
+Each symptom is a report that begins with a 1-byte Report ID being decoded
+as the boot layout `[buttons, dx, dy, wheel]`:
+- the ID reads as buttons (an odd ID would read as `BTN_LEFT` held);
+- the buttons read as `REL_X`;
+- X reads as `REL_Y`;
+- Y reads as `REL_WHEEL`.
+
+`seraph-usb/src/hid.rs` `Mouse::report` (line 245) assumes the boot layout
+for every report of a protocol-2 interface. `xhci.rs` `configure_hid`
+(line 1295) sends `SET_PROTOCOL(boot)` and ignores the result, never checks
+it with `GET_PROTOCOL`, and never reads a boot interface's report
+descriptor. Line 1793 hands every report to `Mouse::report` unchanged.
+Many current mice (gaming mice, wireless receivers) keep report protocol
+after `SET_PROTOCOL(boot)` or stall it. QEMU's `usb-mouse` honours boot
+protocol, so no QEMU run shows the fault.
+
+**Proposed change.** Read the report descriptor of boot mouse interfaces
+too and parse the mouse fields with `crate::report`: buttons, X, Y and
+wheel, each with its Report ID, bit offset, size and signedness. Decode by
+the descriptor whenever it is not the boot layout: Report IDs, 12/16-bit
+X/Y, or another order. Strip the ID, ignore other IDs, and sign-extend.
+Keep plain boot decoding when the descriptor is the boot layout or is
+missing. Optionally confirm with `GET_PROTOCOL`, and count reports by mode.
+
+**How to accept.**
+- Simulation tests: a mouse with Report ID 1 (`[1, buttons, x, y, wheel]`)
+  and one with 16-bit X/Y give the right buttons and motion; a report with
+  another ID changes nothing; a plain boot mouse is unchanged.
+- QEMU's `usb-mouse` is unchanged.
+- On the 9800X3D the pointer follows the mouse.
+
+**Sovereign side.** Nothing is worked around: the compositor reads evdev
+`REL_X`/`REL_Y`/`BTN_*` as they come. Until v4.0.1, the Apps menu can be
+driven from the keyboard (Super, Up/Down, Enter, Esc). The
+bare-metal probe lists the input devices; with PUI-24 it will name the
+mouse's vendor and product.
+
 ## PUI-23: Ring 3 cannot read the kernel log
 
 **Priority:** P2 (bare-metal diagnosis: what the kernel saw of a device is
 only on the screen or the serial port).
-**Status: open, drafted, not filed yet.** (PUI-22 is held for the USB mouse
-report-ID fix the user reported from the first 9800X3D run.)
+**Status: open, filed as Zero19-85/Aetherion#24**, requested for **v4.0.1**.
 
 **Observed (v4.0.0, `9b93cc0`).** The kernel prints through
 `aetherion-kernel/src/console.rs` `_print` into a lock-free 16 KiB ring that
@@ -1139,7 +1190,7 @@ this ships.
 ## PUI-24: `/sys` lists no USB devices
 
 **Priority:** P3 (input devices are visible through `class/input`).
-**Status: open, drafted, not filed yet.**
+**Status: open, filed as Zero19-85/Aetherion#25**, requested for **v4.0.1**.
 
 **Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout
 (module documentation) and `[] => dir(&["block", "bus", "class", "devices",
