@@ -29,7 +29,7 @@ Servo) and are requested for **v3.2.2**. PUI-19 was found by Phase 4
 milestone 2 (the Workload Decks' hardware profile) and is requested for
 **v3.2.2** too. PUI-20 was found by Phase 4 milestone 3 (Sovereign Browser
 on the guest), is unchanged in v3.3.0 and is requested for **v3.3.1**
-(Zero19-85/Popcorn#21).
+(Zero19-85/Popcorn#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -42,7 +42,7 @@ as Linux does (`crates/popcorn-linux-abi/src/shm.rs`, `unix.rs`), and
 |----|-------|----------|--------|-------|
 | [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Popcorn#1 |
 | [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | Zero19-85/Popcorn#2 |
-| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Open (deferred)** | Zero19-85/Popcorn#3 |
+| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Fixed in v3.3.0** | Zero19-85/Popcorn#3 |
 | [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#4 |
 | [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Popcorn#5 |
 | [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | Zero19-85/Popcorn#7 |
@@ -179,7 +179,7 @@ decoding tests.
 
 ## PUI-3: USB devices behind hubs are not enumerated
 
-**Priority:** P1. **Status: open, deferred past v3.1.2** (Zero19-85/Popcorn#3).
+**Priority:** P1. **Status: fixed in v3.3.0** (`f40dfd1`, Zero19-85/Popcorn#3 closed): devices behind USB2 hubs are enumerated (route strings, up to five tiers, transaction translators with Multi-TT, hot plug); USB3 hubs are listed only, their USB2 half is enumerated.
 
 **Observed (v3.1.0, unchanged in v3.1.1 and v3.1.2).** `usb::init` enumerates root ports only. Devices
 behind hubs are not enumerated (hubs are only listed). See CLAUDE.md §3 and
@@ -193,9 +193,9 @@ has no keyboard.
 port status changes, and address the devices behind it with route strings.
 HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 
-**Interim (still in force).**
-- Documentation and `cargo xtask usb-image` tell users to plug the keyboard into a rear-panel root port.
-- `sovereign-init` prints a hint when the console keeps reading end-of-file.
+**Interim (retired with the v3.3.0 pin).**
+- Documentation and `cargo xtask usb-image` told users to plug the keyboard into a rear-panel root port; they no longer do.
+- `sovereign-init` still prints a hint when the console keeps reading end-of-file, without the root-port advice.
 
 ---
 

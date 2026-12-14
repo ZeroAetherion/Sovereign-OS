@@ -156,13 +156,12 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool) -> Result<Pa
 pub fn print_flash_instructions(out: &Path) {
     let shown = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     println!(
-        "\nTo boot it on real hardware (Secure Boot off, IOMMU/AMD-Vi on, USB keyboard on a rear root port):\n\
+        "\nTo boot it on real hardware (Secure Boot off, IOMMU/AMD-Vi on, a USB keyboard):\n\
          \x20 Windows: Rufus -> select the stick -> \"DD Image\" mode -> open\n\
          \x20          \\\\wsl.localhost\\<distro>{}\n\
          \x20 Linux:   sudo dd if={} of=/dev/<the USB stick> bs=4M conv=fsync   (double-check the device!)\n\
          The root volume runs from RAM (volatile: /tmp and /var start empty at every boot); the stick and any\n\
-         NVMe drive without PopcornFS (e.g. Windows) are never written. Plug the keyboard into a root port,\n\
-         not a hub (PUI-3).",
+         NVMe drive without PopcornFS (e.g. Windows) are never written.",
         shown.display().to_string().replace('/', "\\"),
         shown.display()
     );

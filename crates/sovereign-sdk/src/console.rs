@@ -1,7 +1,8 @@
 //! The console terminal: Popcorn wires fds 0, 1 and 2 of every process to it.
 //!
 //! Output reaches the serial port (COM1) and the framebuffer console. Input
-//! comes only from a USB HID boot keyboard on an xHCI root port, through the
+//! comes only from a USB HID boot keyboard (on an xHCI root port or behind
+//! USB2 hubs, or the USB2 half of a USB3 hub), through the
 //! kernel's line discipline (canonical, `ECHO`, `ICRNL`, `ISIG` by default).
 //! Until a keyboard is attached, reading stdin returns end-of-file.
 //!

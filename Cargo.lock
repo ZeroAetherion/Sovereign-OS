@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "popcorn-agent"
-version = "3.2.1"
+version = "3.3.0"
 dependencies = [
  "popcorn-cap",
  "popcorn-frame",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "popcorn-bus"
-version = "3.2.1"
+version = "3.3.0"
 dependencies = [
  "popcorn-agent",
  "popcorn-cap",
@@ -639,19 +639,19 @@ dependencies = [
 
 [[package]]
 name = "popcorn-cap"
-version = "3.2.1"
+version = "3.3.0"
 
 [[package]]
 name = "popcorn-crypto"
-version = "3.2.1"
+version = "3.3.0"
 
 [[package]]
 name = "popcorn-frame"
-version = "3.2.1"
+version = "3.3.0"
 
 [[package]]
 name = "popcorn-fs"
-version = "3.2.1"
+version = "3.3.0"
 dependencies = [
  "popcorn-agent",
  "popcorn-bus",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "popcorn-ring"
-version = "3.2.1"
+version = "3.3.0"
 dependencies = [
  "popcorn-agent",
  "popcorn-cap",

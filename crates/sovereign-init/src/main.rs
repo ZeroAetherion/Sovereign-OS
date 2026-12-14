@@ -84,7 +84,7 @@ fn main() -> ExitCode {
                 log!("{name} (pid {pid}) ended: {exit}; restarting{}", delay_note(delay));
                 if session == Session::Console && sup.quick_exits() >= NO_KEYBOARD_HINT_AFTER && !hinted {
                     hinted = true;
-                    log!("the console keeps reading end-of-file: attach a USB keyboard to a root port (not a hub)");
+                    log!("the console keeps reading end-of-file: attach a USB keyboard");
                 }
                 thread::sleep(delay);
             }
