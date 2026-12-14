@@ -1,8 +1,8 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.0.0 (`9b93cc0`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.0.1 (`6824f58`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
-recorded here and filed on `Zero19-85/Aetherion` as requests for an upstream
+recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
 release we were pinned to), why Sovereign OS needs it, the proposed change, how
 to accept it, and what changed on the Sovereign side.
@@ -15,7 +15,10 @@ Issues filed on GitHub before that date use the names those programs had
 then.
 
 Aetherion is the kernel's name since v4.0.0: the same repository
-(`Zero19-85/Aetherion`; GitHub redirects the old address), whose v3.x tags
+(`ZeroAetherion/Aetherion` since its move from `Zero19-85/Aetherion` in
+December 2026; GitHub redirects the old address and issue numbers are
+unchanged, so references below keep the `Zero19-85/Aetherion#N` form they
+were filed under), whose v3.x tags
 and issues #1-#22 predate the rename. v4.0.0 also named every kernel crate
 after its Nine-Choir rank (1-6). Entries below use today's names for
 crates, devices and paths (`virtue-linux`, `/dev/aetherion-net`,
@@ -54,8 +57,10 @@ network never completes) and was requested for **v3.4.2**, which fixed it;
 v4.0.0 (the rename, see above) is pinned with that fix. PUI-22 to PUI-24
 were found by the first bare-metal run of v4.0.0 on the 9800X3D (a USB
 mouse decoded with the wrong report layout; no kernel log and no USB
-inventory for the bare-metal probe) and are requested for **v4.0.1**
-(Zero19-85/Aetherion#23, #24, #25). PUI-16 is still open and not filed.
+inventory for the bare-metal probe) and were requested for **v4.0.1**
+(Zero19-85/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned) fixed
+PUI-22; PUI-23 and PUI-24 are not in it and stay open. PUI-16 is still
+open and not filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -1102,7 +1107,7 @@ and were never affected).
 
 **Priority:** P1 (bare metal: the pointer is unusable with such a mouse; the
 keyboard drives the desktop meanwhile).
-**Status: open, filed as Zero19-85/Aetherion#23**, requested for **v4.0.1**.
+**Status: fixed in v4.0.1** (`d21aac5`, Zero19-85/Aetherion#23); pinned (`6824f58`).
 
 **Observed (v4.0.0, `9b93cc0`, first 9800X3D run).** With the reference
 machine's USB mouse:
@@ -1147,11 +1152,25 @@ driven from the keyboard (Super, Up/Down, Enter, Esc). The
 bare-metal probe lists the input devices; with PUI-24 it will name the
 mouse's vendor and product.
 
+**Fixed in v4.0.1** (`d21aac5`). After `SET_CONFIGURATION` the kernel reads
+a boot mouse's report descriptor. If it has a relative pointer report, the
+kernel sends `SET_PROTOCOL(report)` and decodes that layout, as Linux reads
+every mouse: report ID, buttons 1-3, X/Y at any offset and width (12/16
+bits), and the wheel. Otherwise it keeps `SET_PROTOCOL(boot)` and the boot
+layout. The kernel's device line says which protocol is in use. Ten new
+host tests are in `seraph-usb/src/tests_mouse.rs`. QEMU's `usb-mouse` has a
+pointer report too, so on v4.0.1 it is read in report protocol (the boot
+log says `"QEMU USB Mouse" (HID report protocol)`). The smoke test's
+pointer clicks, drags and reference frames pass unchanged on Intel and AMD,
+so they exercise the new path. The pointer on the 9800X3D is checked by
+the next bare-metal run.
+
 ## PUI-23: Ring 3 cannot read the kernel log
 
 **Priority:** P2 (bare-metal diagnosis: what the kernel saw of a device is
 only on the screen or the serial port).
-**Status: open, filed as Zero19-85/Aetherion#24**, requested for **v4.0.1**.
+**Status: open, filed as Zero19-85/Aetherion#24**, requested for **v4.0.1**;
+not in v4.0.1 (`6824f58`: no `kmsg` device, `syslog(2)` still `ENOSYS`).
 
 **Observed (v4.0.0, `9b93cc0`).** The kernel prints through
 `aetherion-kernel/src/console.rs` `_print` into a lock-free 16 KiB ring that
@@ -1190,7 +1209,8 @@ this ships.
 ## PUI-24: `/sys` lists no USB devices
 
 **Priority:** P3 (input devices are visible through `class/input`).
-**Status: open, filed as Zero19-85/Aetherion#25**, requested for **v4.0.1**.
+**Status: open, filed as Zero19-85/Aetherion#25**, requested for **v4.0.1**;
+not in v4.0.1 (`6824f58`: `bus` still holds `pci` only).
 
 **Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout
 (module documentation) and `[] => dir(&["block", "bus", "class", "devices",

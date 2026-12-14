@@ -538,7 +538,7 @@ mod tests {
     /// A 9800X3D-like machine as Aetherion's `/sys` shows it.
     fn machine() -> Fake {
         let mut f = Fake::default();
-        f.file("/proc/version", "Linux version 6.6.0-aetherion (aetherion@aetherion) v4.0.0\n")
+        f.file("/proc/version", "Linux version 6.6.0-aetherion (aetherion@aetherion) v4.0.1\n")
             .file("/sys/kernel/osrelease", "6.6.0-aetherion\n")
             .file("/sys/kernel/personality", "linux\n")
             .file("/etc/os-release", "NAME=\"Sovereign OS\"\nPRETTY_NAME=\"Sovereign OS (Phase 4)\"\n")
@@ -655,7 +655,7 @@ mod tests {
         assert!(body.contains("### Kernel log"), "every part keeps its heading");
         assert!(r.markdown().len() > body.len());
         // And it makes a draft the browser bridge accepts.
-        let url = crate::browser::issue_draft_url("Zero19-85/Aetherion", &r.issue_title(), &body).expect("fits");
+        let url = crate::browser::issue_draft_url("ZeroAetherion/Aetherion", &r.issue_title(), &body).expect("fits");
         assert!(url.len() <= usize::from(sovereign_bridge::MAX_URL));
     }
 
@@ -674,5 +674,30 @@ mod tests {
         let mut kmsg = Fake::default();
         kmsg.file("/dev/kmsg", "");
         assert!(collect(&kmsg).markdown().contains("/dev/kmsg exists; this probe does not read it yet"));
+    }
+
+    /// The layout requested in PUI-24 (Linux's): devices listed by port
+    /// path with vendor:product and names, interface directories skipped,
+    /// serial numbers never read.
+    #[test]
+    fn usb_devices_are_listed_once_the_kernel_has_them() {
+        let mut m = Fake::default();
+        let dev = "/sys/bus/usb/devices";
+        m.file(&format!("{dev}/1-3/idVendor"), "046d\n")
+            .file(&format!("{dev}/1-3/idProduct"), "c08b\n")
+            .file(&format!("{dev}/1-3/manufacturer"), "Logitech\n")
+            .file(&format!("{dev}/1-3/product"), "G502 HERO Gaming Mouse\n")
+            .file(&format!("{dev}/1-3/serial"), "SERIAL123456\n")
+            .file(&format!("{dev}/1-3:1.0/bInterfaceProtocol"), "02\n")
+            .file(&format!("{dev}/1-4.2/idVendor"), "04d9\n")
+            .file(&format!("{dev}/1-4.2/idProduct"), "0169\n")
+            .file("/sys/class/input/event1/device/name", "USB mouse\n");
+        let md = collect(&m).markdown();
+        assert!(md.contains("1-3 046d:c08b Logitech G502 HERO Gaming Mouse"), "{md}");
+        assert!(md.contains("1-4.2 04d9:0169"), "{md}");
+        assert!(md.contains("event1: USB mouse"), "{md}");
+        assert!(!md.contains("1-3:1.0"), "{md}");
+        assert!(!md.contains("SERIAL123456"), "{md}");
+        assert!(!md.contains("TODO(PUI-24)"), "{md}");
     }
 }

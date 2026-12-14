@@ -163,7 +163,9 @@ pub fn summary(k: &Kingdom, w: &Workers) -> String {
     let index = match &k.index {
         // The pass number moves every 20 s: only whether it answers.
         Some(_) => "answering",
-        None => "no answer",
+        // Not answered yet, or the last question timed out or was refused:
+        // the next tick asks again.
+        None => "asking...",
     };
     let workers: Vec<String> = WorkerKind::ALL.iter().map(|x| format!("{x} {}", w.count(*x))).collect();
     format!(

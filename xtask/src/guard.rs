@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/aetherion` is pinned to v4.0.0 (`9b93cc0`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to v4.0.1 (`6824f58`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -25,9 +25,9 @@ use std::process::Command;
 use crate::{Result, aetherion_dir, root};
 
 /// The Aetherion release Sovereign OS builds on.
-pub const AETHERION_TAG: &str = "v4.0.0";
+pub const AETHERION_TAG: &str = "v4.0.1";
 /// Its commit.
-pub const AETHERION_COMMIT: &str = "9b93cc0b116aca2dd987a5f598047362cd1741ef";
+pub const AETHERION_COMMIT: &str = "6824f5888b758065971610d5fb9b316f0ad32e27";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 /// The crate that embeds the Spleen fonts, and its licence expression.

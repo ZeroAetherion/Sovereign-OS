@@ -21,7 +21,7 @@ pub fn commit_stamp() -> &'static str {
     &crate::guard::AETHERION_COMMIT[..12]
 }
 
-/// The kernel's release line, e.g. `aetherion   v4.0.0 (9b93cc0b116a)`.
+/// The kernel's release line, e.g. `aetherion   v4.0.1 (6824f5888b75)`.
 pub fn version_line() -> String {
     format!("aetherion   {} ({})", crate::guard::AETHERION_TAG, commit_stamp())
 }

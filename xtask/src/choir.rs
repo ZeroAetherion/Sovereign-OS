@@ -23,7 +23,7 @@ use crate::{Result, root};
 
 /// Retired words, matched anywhere in any case: the Unix word for a
 /// long-running background program, and the kernel's name before Aetherion
-/// v4.0.0 (the same repository, `Zero19-85/Aetherion`, renamed with its
+/// v4.0.0 (the same repository, now `ZeroAetherion/Aetherion`, renamed with its
 /// crates, devices and formats; its v3.x tags and issues #1-#22 predate the
 /// rename).
 const RETIRED_WORDS: &[&str] = &["daemon", "popcorn"];
