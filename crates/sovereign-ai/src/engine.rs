@@ -266,6 +266,14 @@ impl Engine {
         }
     }
 
+    /// `/probe`: the bare-metal probe's summary (a Scout, tier 1; no model
+    /// involved), recorded in the audit trail.
+    pub fn probe(&mut self) -> Outcome {
+        let r = crate::probe::collect(&crate::probe::Live);
+        self.audit("probe", &format!("bare-metal probe (tier 1, Scout): {} parts", r.sections.len()));
+        Outcome::Answer(self.redactor.redact(&r.quick_answer()))
+    }
+
     /// `text` with every citation checked: one that `search_files` gave in
     /// this conversation and whose file still has that hash becomes
     /// `[PATH, verified]`, any other `[PATH, NOT VERIFIED]`.

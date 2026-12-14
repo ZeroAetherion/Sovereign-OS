@@ -704,6 +704,22 @@ fn from_menu(s: &mut Smoke, ds: &mut Session, label: &str) -> Result {
     ds.click_on(s, item)
 }
 
+/// Open an app from the Apps menu with the keyboard alone: Super, Down
+/// until the model highlights `label`, Enter.
+fn from_menu_keys(s: &mut Smoke, ds: &mut Session, label: &str) -> Result {
+    let from = s.log.len();
+    ds.chord(s, &["meta_l"], &[keys::LEFTMETA])?;
+    s.wait_for(from, &[line_of("menu opened")], STEP, "Super opens the Apps menu")?;
+    for _ in 0..32 {
+        if ds.d().menu_highlighted().as_deref() == Some(label) {
+            ds.expect_screen(s, "menu-keyboard")?;
+            return ds.chord(s, &["ret"], &[keys::ENTER]);
+        }
+        ds.chord(s, &["down"], &[keys::DOWN])?;
+    }
+    Err(format!("Down never highlighted {label} in the Apps menu"))
+}
+
 /// The pid in `sovereign-terminal: started /bin/sovereign-sh (pid N)`.
 fn terminal_shell_pid(log: &str) -> Option<u32> {
     let rest = log.rsplit_once("sovereign-terminal: started /bin/sovereign-sh (pid ")?.1;
@@ -1152,7 +1168,8 @@ fn find_expected(query: &str) -> Result<String> {
 fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     use sovereign_fs_ux::files::{Action as FilesAction, BROWSER};
     let from = s.log.len();
-    from_menu(s, ds, "Files")?;
+    // Files is launched from the keyboard alone (Super, Down, Enter).
+    from_menu_keys(s, ds, "Files")?;
     let fw = ds.d().window_titled("Files").ok_or("Files did not open in the model")?;
     s.wait_for(
         from,

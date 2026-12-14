@@ -18,6 +18,7 @@
 //! * `/bin/uriel-index-angel`  Uriel's file index Angel
 //!   (`/etc/angels/uriel-index.angel`)
 //! * `/bin/angelctl`       the Nine-Choir Kingdom: `choir`, `list`, `status`, `inspect`
+//! * `/bin/baremetal-probe`  the bare-metal probe's report (read-only)
 //! * `/bin/sovereign-ai`    the assistant behind the Quick Box (the desktop
 //!   session runs it)
 //! * `/bin/sovereign-files`, `/bin/fstest`  the file manager and its test tool
@@ -141,6 +142,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/sovereign-ai".into(), read(&bins.ai)?),
         ("/bin/uriel-index-angel".into(), read(&bins.index_angel)?),
         ("/bin/angelctl".into(), read(&bins.angelctl)?),
+        ("/bin/baremetal-probe".into(), read(&bins.probe)?),
         ("/bin/sovereign-files".into(), read(&bins.files)?),
         ("/bin/fstest".into(), read(&bins.fstest)?),
     ];

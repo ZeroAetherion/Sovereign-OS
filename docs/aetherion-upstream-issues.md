@@ -1094,3 +1094,76 @@ the net angel, compared pixel for pixel, and the headless HTTPS render
 (TLS 1.3 in the browser against the TEST-ONLY CA) with the host render's
 SHA-256 and title (our own Angels use level-triggered epoll on one thread
 and were never affected).
+
+## PUI-23: Ring 3 cannot read the kernel log
+
+**Priority:** P2 (bare-metal diagnosis: what the kernel saw of a device is
+only on the screen or the serial port).
+**Status: open, drafted, not filed yet.** (PUI-22 is held for the USB mouse
+report-ID fix the user reported from the first 9800X3D run.)
+
+**Observed (v4.0.0, `9b93cc0`).** The kernel prints through
+`aetherion-kernel/src/console.rs` `_print` into a lock-free 16 KiB ring that
+is flushed to the serial port and the framebuffer console only. The Linux
+personality offers no way to read it: `virtue-linux/src/vfs.rs` `DEVICES`
+has no `kmsg`, `procfs.rs` `TOP_FILES` has no `kmsg`, and `syslog(2)`
+(103) falls through to `ENOSYS` in `syscalls.rs` (the default arm of the
+dispatch). On a machine without a serial port (the 9800X3D), the kernel's
+messages about its devices (USB enumeration, NVMe, the IOMMU, the NIC) are
+lost once they scroll off the console, and a desktop session hides the
+console entirely.
+
+**Why Sovereign OS needs it.** `/bin/baremetal-probe` (Raphael's
+diagnostics: a read-only Scout) collects a report to review or post as a
+GitHub issue after a bare-metal run. It can show the `/sys` inventory and
+the Angels but not why a device misbehaved: that is in the kernel log.
+
+**Proposed change.** A read-only `/dev/kmsg` (major 1, minor 11) with
+Linux's record format (`PRIORITY,SEQ,USEC,-;TEXT\n`, one record per
+`read`, `EAGAIN` at the end with `O_NONBLOCK`, `lseek(SEEK_DATA)`/
+`SEEK_SET` to the oldest), backed by the console ring or a larger record
+ring beside it; readable only by a process holding a capability the kernel
+already has for diagnostics (for example `attest` or a new `log` kind),
+so the log never leaks to an untrusted program. Optionally `syslog(2)`
+`SYSLOG_ACTION_READ_ALL`/`SIZE_BUFFER` over the same ring.
+
+**How to accept.** A process with the capability reads `/dev/kmsg` with
+`O_NONBLOCK` and gets the boot's records from the oldest kept one, then
+`EAGAIN`; a process without it gets `EACCES`; the records include the
+xHCI/HID, NVMe and NIC attach lines that the console shows at boot.
+
+**Sovereign side.** `baremetal-probe` reports the gap (`TODO(PUI-23)`:
+"not readable from Ring 3 on this kernel") and reads the last records once
+this ships.
+
+## PUI-24: `/sys` lists no USB devices
+
+**Priority:** P3 (input devices are visible through `class/input`).
+**Status: open, drafted, not filed yet.**
+
+**Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout
+(module documentation) and `[] => dir(&["block", "bus", "class", "devices",
+"kernel"])` with `bus` holding `pci` only; `Inventory` has `cpu`, `cpus`,
+`pci`, `nvme`, `gpu` and `nics` but no USB devices, although `seraph-usb`
+enumerates every device (with its descriptors) behind xHCI root ports and
+USB2 hubs. Ring 3 sees a USB keyboard or mouse only as
+`class/input/eventN/device/name`, and sees nothing of a device the kernel
+attached no driver to.
+
+**Why Sovereign OS needs it.** The bare-metal probe should list what is on
+the USB bus (vendor:product, class, speed, port path), so a report from a
+machine where a device misbehaves (the first 9800X3D run's mouse) names the
+device exactly.
+
+**Proposed change.** `bus/usb/devices/<busnum>-<port path>/{idVendor,
+idProduct,bDeviceClass,speed,busnum,devnum,manufacturer,product}` from
+`seraph-usb`'s enumeration, read-only like the rest of `/sys`, with serial
+numbers left out (or readable only as NVMe serials are).
+
+**How to accept.** On QEMU with `usb-kbd` and `usb-mouse`, `/sys/bus/usb/
+devices` lists both with QEMU's vendor and product ids; on bare metal a
+hub's children appear under their port path.
+
+**Sovereign side.** `baremetal-probe` already reads that layout when it
+exists; until then it says `no /sys/bus/usb on this kernel (TODO(PUI-24))`
+and lists the input devices.

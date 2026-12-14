@@ -228,6 +228,11 @@ pub fn specs() -> Vec<ToolSpec> {
             schema: obj(json!({}), &[]),
         },
         ToolSpec {
+            name: "baremetal_probe",
+            description: "Tier 1 (read-only). The bare-metal probe: /proc/cpuinfo, the /sys PCI, display, network, storage and input inventory, the Angels init supervises and whether the kernel log is readable, as a Markdown report sized for a GitHub issue (no MAC address or drive serial). To post it, pass it unchanged as the body of browser_issue_draft.",
+            schema: obj(json!({}), &[]),
+        },
+        ToolSpec {
             name: "list_processes",
             description: "Tier 1 (read-only). Running processes: pid, state and name.",
             schema: obj(json!({}), &[]),
@@ -416,7 +421,7 @@ impl Tools {
         validate(call)?;
         let arg = |k: &str| call.input.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match call.name.as_str() {
-            "system_info" | "hardware" | "list_processes" | "network_status" => Ok(Plan {
+            "system_info" | "hardware" | "baremetal_probe" | "list_processes" | "network_status" => Ok(Plan {
                 tier: Tier::Inspect,
                 worker: WorkerKind::Scout,
                 summary: call.name.clone(),
@@ -672,6 +677,10 @@ impl Tools {
             "search_files" => self.search_text(path.unwrap_or(""))?,
             "system_info" => system_info(),
             "hardware" => hardware(self.profile.as_ref()),
+            "baremetal_probe" => {
+                let r = crate::probe::collect(&crate::probe::Live);
+                format!("Suggested issue title: {}\n\n{}", r.issue_title(), r.issue_body())
+            }
             "list_processes" => list_processes(),
             "network_status" => match sovereign_net::Net::at(&self.net_socket).status() {
                 Ok(s) => format!("{s:?}"),
@@ -778,6 +787,7 @@ mod tests {
         let t = tools();
         let tier = |name: &str, input: Value| t.plan(&call(name, input)).map(|p| p.tier);
         assert_eq!(tier("system_info", json!({})), Ok(Tier::Inspect));
+        assert_eq!(tier("baremetal_probe", json!({})), Ok(Tier::Inspect));
         assert_eq!(tier("read_file", json!({"path": "/proc/cpuinfo"})), Ok(Tier::Inspect));
         assert_eq!(tier("write_file", json!({"path": "/tmp/x/notes.txt", "content": "hi"})), Ok(Tier::Confirm));
         assert_eq!(tier("write_file", json!({"path": "/etc/hostname", "content": "box"})), Ok(Tier::Guarded));

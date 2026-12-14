@@ -282,6 +282,10 @@ fn session(
                 let o = engine.find(&q);
                 outcome(s, o)?;
             }
+            Request::Probe => {
+                let o = engine.probe();
+                outcome(s, o)?;
+            }
             Request::Decide { id, approve } => {
                 let o = engine.decide(id, approve, &mut sink);
                 outcome(s, o)?;

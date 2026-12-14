@@ -37,6 +37,7 @@ pub mod history;
 pub mod http;
 pub mod ipc;
 pub mod oauth;
+pub mod probe;
 pub mod provider;
 pub mod secret;
 pub mod selftest;

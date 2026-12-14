@@ -16,7 +16,7 @@ use crate::tools::Tier;
 /// The assistant's socket (abstract).
 pub const SOCKET: &str = "sovereign/ai-1";
 /// Protocol version.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 /// Largest payload.
 pub const MAX_PAYLOAD: usize = 512 << 10;
 /// Largest string.
@@ -75,6 +75,9 @@ pub enum Request {
     Accounts,
     /// Abandon the sign-in in progress.
     CancelLogin,
+    /// `/probe`: the bare-metal probe's summary (a Scout, tier 1; no model
+    /// involved) (v5).
+    Probe,
 }
 
 /// Something to sign in to.
@@ -322,6 +325,7 @@ impl Request {
             Self::Code(t) => W::new(12).s(t),
             Self::Accounts => W::new(13),
             Self::CancelLogin => W::new(14),
+            Self::Probe => W::new(15),
         }
         .done()
     }
@@ -347,6 +351,7 @@ impl Request {
             12 => Self::Code(r.s()?),
             13 => Self::Accounts,
             14 => Self::CancelLogin,
+            15 => Self::Probe,
             _ => return Err(Error("unknown request")),
         };
         r.end()?;
@@ -434,6 +439,7 @@ mod tests {
             Request::Code("4/0Ab".into()),
             Request::Accounts,
             Request::CancelLogin,
+            Request::Probe,
         ] {
             let f = r.encode();
             let (op, p, n) = split(&f).expect("ok").expect("whole");

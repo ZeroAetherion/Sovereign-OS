@@ -554,6 +554,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-ai"),
             line("uriel-index-angel"),
             line("angelctl"),
+            line("baremetal-probe"),
             line("sovereign-files"),
             line("fstest"),
             line("wiretest"),
@@ -828,6 +829,27 @@ fn angel_steps(s: &mut Smoke) -> Result {
     if !out.contains("(gabriel-net-ang)") {
         return Err(format!("angelctl did not find gabriel-net's process in /proc: {}", out.trim()));
     }
+    // The bare-metal probe reads the guest's /proc and /sys inventory.
+    let from = s.log.len();
+    s.step(
+        "baremetal-probe",
+        &[
+            line("## Sovereign OS bare-metal probe"),
+            text("kernel: Linux version 6.6.0-aetherion"),
+            text("logical CPUs in /proc/cpuinfo)"),
+            text("Ethernet [020000] (virtio (Red Hat))"),
+            text("eth0: up"),
+            text("no /sys/bus/usb on this kernel (TODO(PUI-24))"),
+            text("gabriel-net    Gabriel    running  "),
+            text("uriel-index    Uriel      running  "),
+            text("no /dev/kmsg or /proc/kmsg, and syslog(2) is ENOSYS"),
+        ],
+    )?;
+    let out = s.log.since(from);
+    if out.to_ascii_lowercase().contains("52:54:00") {
+        return Err(format!("the probe printed the NIC's MAC address: {}", out.trim()));
+    }
+    println!("xtask: smoke  baremetal-probe: the guest's CPU, PCI, network and Angels, no MAC address");
     Ok(())
 }
 

@@ -58,7 +58,8 @@ pub const BUSY_STATUS: &str = "Sovereign AI is working...";
 /// The status line while an action waits.
 pub const APPROVAL_STATUS: &str = "Enter approves this action, Esc denies it.";
 /// The commands, for `/help` and unknown commands.
-pub const HELP: &str = "/find W  /key P K  /connect P  /login P  /code C  /use P  /local URL M  /new  /rollback ID";
+pub const HELP: &str =
+    "/find W  /probe  /key P K  /connect P  /login P  /code C  /use P  /local URL M  /new  /rollback ID";
 /// The status line on a deck tab.
 pub const DECK_STATUS: &str = "Up/Down choose, Enter asks Sovereign AI (nothing changes without your approval).";
 /// The status line on the Accounts tab.
@@ -580,6 +581,15 @@ impl Assistant {
             self.busy = true;
             self.requests.push(Request::Find(query));
             self.log.push(format!("quick box: /find of {} words", words.len() - 1));
+            return;
+        }
+        if name == "probe" && words.len() == 1 {
+            // The bare-metal probe's summary (a Scout, tier 1); no model.
+            self.tab = Tab::Chat;
+            self.items.push(Item::Question(line.to_string()));
+            self.busy = true;
+            self.requests.push(Request::Probe);
+            self.log.push("quick box: /probe".into());
             return;
         }
         if name == "connect" && words.len() == 2 {
@@ -1180,6 +1190,13 @@ mod tests {
         a.event(Event::Answer("No indexed file matches \"orange marmalade\".".into()));
         assert!(!a.busy());
         assert_eq!(a.items()[a.items().len() - 2], Item::Question("/find  orange   marmalade".into()));
+        a.submit("/probe extra");
+        assert_eq!(a.status(), HELP, "/probe takes no words");
+        a.submit("/probe");
+        assert_eq!(a.take_requests(), [Request::Probe]);
+        assert!(a.busy());
+        a.event(Event::Answer("Bare-metal probe (Scout, tier 1, read-only):\nCPU x".into()));
+        assert!(!a.busy());
         a.submit("/key claude sk-ant-x");
         assert_eq!(a.take_requests(), [Request::SetKey { provider: ProviderId::Claude, key: "sk-ant-x".into() }]);
         let log = a.take_log().join("\n");

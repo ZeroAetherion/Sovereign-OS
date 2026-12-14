@@ -537,6 +537,15 @@ impl Desktop {
         self.menu.is_some()
     }
 
+    /// The label of the highlighted menu entry (pointer or keyboard).
+    pub fn menu_highlighted(&self) -> Option<String> {
+        let h = self.menu.flatten()?;
+        match self.menu_layout().1.into_iter().nth(h)? {
+            (Entry::Item(_, label), _) => Some(label),
+            _ => None,
+        }
+    }
+
     fn menu_entry_at(&self, x: i32, y: i32) -> Option<usize> {
         self.menu_layout().1.iter().position(|(e, r)| r.contains(x, y) && matches!(e, Entry::Item(..)))
     }
@@ -1036,6 +1045,41 @@ impl Desktop {
         self.log.push(format!("menu {}", if open { "opened" } else { "closed" }));
     }
 
+    /// A key while the menu is open, `hover` its highlighted entry.
+    fn menu_key(&mut self, code: u16, hover: Option<usize>, state: KeyState) {
+        let entries = self.menu_layout().1;
+        let items: Vec<usize> =
+            entries.iter().enumerate().filter(|(_, (e, _))| matches!(e, Entry::Item(..))).map(|(i, _)| i).collect();
+        let (Some(&first), Some(&last)) = (items.first(), items.last()) else { return };
+        let at = hover.and_then(|h| items.iter().position(|&i| i == h));
+        let to = match code {
+            keys::DOWN => Some(at.map_or(first, |a| items[(a + 1) % items.len()])),
+            keys::UP => Some(at.map_or(last, |a| items[(a + items.len() - 1) % items.len()])),
+            keys::HOME => Some(first),
+            keys::END => Some(last),
+            keys::ESC if state == KeyState::Pressed => {
+                self.set_menu(false);
+                return;
+            }
+            keys::ENTER | keys::KPENTER if state == KeyState::Pressed => {
+                if let Some(h) = hover
+                    && let Some((Entry::Item(it, label), _)) = entries.into_iter().nth(h)
+                {
+                    self.set_menu(false);
+                    self.choose(it, &label);
+                }
+                return;
+            }
+            _ => None,
+        };
+        if let Some(to) = to
+            && hover != Some(to)
+        {
+            self.menu = Some(Some(to));
+            self.menu_damage();
+        }
+    }
+
     fn choose(&mut self, item: MenuItem, label: &str) {
         match item {
             MenuItem::Launch { owner, entry } => {
@@ -1466,8 +1510,12 @@ impl Desktop {
             }
             return;
         }
-        if p.code == keys::ESC && self.menu.is_some() {
-            self.set_menu(false);
+        if let Some(hover) = self.menu {
+            // The open menu takes the keyboard: Up/Down (Home/End) move the
+            // highlight, Enter launches it, Esc closes; nothing reaches a
+            // window meanwhile.
+            self.swallowed = Some(p.code);
+            self.menu_key(p.code, hover, state);
             return;
         }
         // Everything else goes to the focused window's owner (never to the
@@ -1925,6 +1973,76 @@ mod tests {
             }
             assert_eq!(d.exit_request().map(Handoff::exit_code), Some(want));
         }
+    }
+
+    #[test]
+    fn keyboard_drives_the_menu() {
+        let mut d = Desktop::new(1280, 800);
+        launcher(&mut d);
+        welcome(&mut d);
+        d.take_events();
+        chord(&mut d, &[keys::LEFTMETA]);
+        assert!(d.menu_open());
+        assert_eq!(d.menu_highlighted(), None, "nothing highlighted until a key or the pointer moves");
+        // Enter with nothing highlighted keeps the menu open.
+        chord(&mut d, &[keys::ENTER]);
+        assert!(d.menu_open());
+        let walk = |d: &mut Desktop, code: u16| {
+            chord(d, &[code]);
+            d.menu_highlighted().expect("highlighted")
+        };
+        assert_eq!(walk(&mut d, keys::DOWN), "Welcome");
+        assert_eq!(walk(&mut d, keys::DOWN), "Notes");
+        // Down skips the separator into the session items, and wraps.
+        assert_eq!(walk(&mut d, keys::DOWN), "Console session");
+        assert_eq!(walk(&mut d, keys::DOWN), "Restart");
+        assert_eq!(walk(&mut d, keys::DOWN), "Power off");
+        assert_eq!(walk(&mut d, keys::DOWN), "Welcome");
+        assert_eq!(walk(&mut d, keys::UP), "Power off");
+        assert_eq!(walk(&mut d, keys::HOME), "Welcome");
+        assert_eq!(walk(&mut d, keys::END), "Power off");
+        // Key repeat moves the highlight too.
+        d.handle(Input::Key { code: keys::UP, pressed: true }, 0);
+        assert_eq!(d.menu_highlighted().as_deref(), Some("Restart"));
+        d.tick(crate::input::REPEAT_DELAY_MS);
+        assert_eq!(d.menu_highlighted().as_deref(), Some("Console session"));
+        d.handle(Input::Key { code: keys::UP, pressed: false }, crate::input::REPEAT_DELAY_MS);
+        // No key reached the focused window while the menu was open.
+        assert!(d.take_events().is_empty(), "the open menu keeps the keyboard");
+        // Enter launches the highlighted client entry.
+        chord(&mut d, &[keys::HOME]);
+        assert_eq!(walk(&mut d, keys::DOWN), "Notes");
+        chord(&mut d, &[keys::ENTER]);
+        assert!(!d.menu_open());
+        assert_eq!(d.take_events(), [(OWNER, Event::Launch { entry: 2 })]);
+        assert!(d.take_log().iter().any(|l| l == "launch 'Notes'"));
+        // Esc closes without doing anything.
+        chord(&mut d, &[keys::LEFTMETA]);
+        chord(&mut d, &[keys::DOWN]);
+        chord(&mut d, &[keys::ESC]);
+        assert!(!d.menu_open());
+        assert!(d.take_events().is_empty());
+        // Each session item from the keyboard alone (keypad Enter too).
+        for (label, enter, want) in
+            [("Console session", keys::ENTER, 202), ("Restart", keys::KPENTER, 201), ("Power off", keys::ENTER, 200)]
+        {
+            let mut d = Desktop::new(1280, 800);
+            launcher(&mut d);
+            chord(&mut d, &[keys::LEFTMETA]);
+            while d.menu_highlighted().as_deref() != Some(label) {
+                chord(&mut d, &[keys::DOWN]);
+            }
+            chord(&mut d, &[enter]);
+            assert_eq!(d.exit_request().map(Handoff::exit_code), Some(want), "{label}");
+        }
+        // The pointer and the keyboard share one highlight.
+        let mut d = Desktop::new(1280, 800);
+        launcher(&mut d);
+        chord(&mut d, &[keys::LEFTMETA]);
+        let notes = d.menu_item_labeled("Notes").expect("item");
+        point(&mut d, notes.x + 4, notes.y + 4);
+        assert_eq!(d.menu_highlighted().as_deref(), Some("Notes"));
+        assert_eq!(walk(&mut d, keys::DOWN), "Console session");
     }
 
     #[test]
