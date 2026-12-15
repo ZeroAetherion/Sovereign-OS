@@ -4,6 +4,7 @@
 //!
 //! * [`parse`]: syntax (quotes, `$VAR`, `|`, `<` `>` `>>`, `;` `&&` `||`).
 //! * [`exec`]: the interpreter.
+//! * [`line`]: the interactive line editor (history, cursor keys).
 //! * [`builtins`]: the built-in tools. The Phase 1 root volume holds only
 //!   init and this shell, so the usual utilities are built in.
 //!
@@ -15,6 +16,7 @@
 
 pub mod builtins;
 pub mod exec;
+pub mod line;
 pub mod parse;
 
 pub use exec::{Flow, Shell};

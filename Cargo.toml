@@ -19,6 +19,7 @@ members = [
     "crates/sovereign-ai",
     "crates/sovereign-fs-ux",
     "crates/sovereign-bridge",
+    "crates/virtue-compat",
     "xtask",
 ]
 # The pinned Aetherion kernel is its own workspace. Excluding it keeps the
@@ -62,6 +63,8 @@ sovereign-bridge = { path = "crates/sovereign-bridge" }
 rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "zeroize"] }
 webpki-roots = "1.0.12"
+# Display width of characters (wide CJK and emoji, zero-width marks) for the terminal.
+unicode-width = { version = "0.2.3", default-features = false }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

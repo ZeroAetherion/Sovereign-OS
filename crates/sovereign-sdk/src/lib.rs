@@ -33,6 +33,7 @@
 //! * [`snapshot`]: AetherionFS directory snapshots and rollback.
 //! * [`bus`]: `/dev/aetherion-bus`: call typed intents by name, serve
 //!   `app.*` intents of one's own.
+//! * [`tty`]: raw terminal input for a program that edits lines itself.
 //!
 //! ## Unsafe policy
 //!
@@ -66,6 +67,7 @@ pub mod shm;
 pub mod snapshot;
 mod sys;
 pub mod sysinfo;
+pub mod tty;
 pub mod unix;
 
 /// Result type of the SDK: kernel errors arrive as [`std::io::Error`].

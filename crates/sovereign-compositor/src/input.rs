@@ -17,6 +17,10 @@ pub mod keys {
     pub const ENTER: u16 = 28;
     /// U (Ctrl+U clears a line).
     pub const U: u16 = 22;
+    /// V (Ctrl+V pastes in the Quick Box).
+    pub const V: u16 = 47;
+    /// Insert (Shift+Insert pastes in the Quick Box).
+    pub const INSERT: u16 = 110;
     /// Keypad Enter.
     pub const KPENTER: u16 = 96;
     /// Left Ctrl.

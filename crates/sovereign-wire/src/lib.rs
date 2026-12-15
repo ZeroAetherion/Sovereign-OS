@@ -58,6 +58,15 @@
 //!    [`Request::Commit`]; the window takes the new size with that commit.
 //!    Until then it keeps the old one. Other windows keep the size their
 //!    owner chose: a snap only moves them.
+//! 8. The clipboard (version 4): the compositor holds one UTF-8 text of at
+//!    most [`MAX_CLIPBOARD`] bytes, in RAM. A client replaces it with
+//!    [`Request::SetClipboard`] chunks (see [`clipboard_chunks`]) naming
+//!    its focused window, and asks for it with [`Request::RequestPaste`];
+//!    the answer is [`Event::Paste`] chunks with the same serial
+//!    ([`Assembly`] puts either back together). The compositor answers a
+//!    paste only for the focused window and only once per key or button
+//!    press that reached it in the last second, so no client reads the
+//!    clipboard in the background: any other paste is answered empty.
 //!
 //! A client that breaks the rules gets [`Event::Error`] and is
 //! disconnected; its windows close.
@@ -67,8 +76,8 @@
 use std::fmt;
 
 /// Protocol version (2: pointer events; 3: [`Request::Resizable`] and
-/// [`Event::Configure`]).
-pub const VERSION: u16 = 3;
+/// [`Event::Configure`]; 4: the clipboard).
+pub const VERSION: u16 = 4;
 /// The oldest version the compositor still accepts in [`Request::Hello`].
 pub const MIN_VERSION: u16 = 2;
 /// The compositor's abstract socket name.
@@ -85,6 +94,11 @@ pub const MAX_LAUNCHER: usize = 16;
 pub const MAX_DAMAGE: usize = 32;
 /// Most bytes a [`Decoder`] holds before a whole message arrives.
 pub const MAX_BUFFERED: usize = 64 << 10;
+/// Largest clipboard text, in bytes.
+pub const MAX_CLIPBOARD: usize = 64 << 10;
+/// Most clipboard bytes in one [`Request::SetClipboard`] or
+/// [`Event::Paste`].
+pub const MAX_CHUNK: usize = 4000;
 
 /// A rectangle in surface pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -195,6 +209,25 @@ pub enum Request {
         min_width: u32,
         /// Lowest content height.
         min_height: u32,
+    },
+    /// One chunk of a new clipboard text (version 4). Offset 0 starts a
+    /// text; the chunks follow in order; the last one completes `total`.
+    SetClipboard {
+        /// The client's focused window.
+        id: u32,
+        /// The whole text's length in bytes, at most [`MAX_CLIPBOARD`].
+        total: u32,
+        /// Where this chunk starts.
+        offset: u32,
+        /// At most [`MAX_CHUNK`] bytes (UTF-8 once put together).
+        bytes: Vec<u8>,
+    },
+    /// Ask for the clipboard (version 4): answered with [`Event::Paste`].
+    RequestPaste {
+        /// The client's focused window.
+        id: u32,
+        /// Echoed in the answer.
+        serial: u32,
     },
 }
 
@@ -343,6 +376,20 @@ pub enum Event {
         /// Content height.
         height: u32,
     },
+    /// One chunk of the clipboard, answering [`Request::RequestPaste`]
+    /// (version 4); `total` 0: nothing to paste (empty, or refused).
+    Paste {
+        /// Window.
+        id: u32,
+        /// [`Request::RequestPaste`]'s serial.
+        serial: u32,
+        /// The whole text's length in bytes.
+        total: u32,
+        /// Where this chunk starts.
+        offset: u32,
+        /// At most [`MAX_CHUNK`] bytes.
+        bytes: Vec<u8>,
+    },
     /// A commit's pixels were taken.
     Done {
         /// Window.
@@ -421,6 +468,12 @@ impl Writer {
             self.u32(v);
         }
     }
+    /// At most [`MAX_CHUNK`] bytes of `b`.
+    fn bytes(&mut self, b: &[u8]) {
+        let b = &b[..b.len().min(MAX_CHUNK)];
+        self.u16(b.len() as u16);
+        self.buf.extend_from_slice(b);
+    }
 }
 
 fn frame(op: u16, out: &mut Vec<u8>, body: impl FnOnce(&mut Writer)) {
@@ -467,6 +520,21 @@ impl<'a> Reader<'a> {
     fn area(&mut self) -> Result<Area> {
         Ok(Area::new(self.u32()?, self.u32()?, self.u32()?, self.u32()?))
     }
+    fn bytes(&mut self) -> Result<Vec<u8>> {
+        let n = self.count(MAX_CHUNK, "clipboard chunk too long")?;
+        Ok(self.take(n)?.to_vec())
+    }
+    /// `total`, `offset` and a chunk, checked against each other.
+    fn chunk(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+        let (total, offset, bytes) = (self.u32()?, self.u32()?, self.bytes()?);
+        if total as usize > MAX_CLIPBOARD {
+            return Err(WireError::Malformed("clipboard too long"));
+        }
+        if u64::from(offset) + bytes.len() as u64 > u64::from(total) {
+            return Err(WireError::Malformed("clipboard chunk past its end"));
+        }
+        Ok((total, offset, bytes))
+    }
     fn count(&mut self, max: usize, what: &'static str) -> Result<usize> {
         let n = self.u16()? as usize;
         if n > max {
@@ -489,6 +557,8 @@ mod op {
     pub const ACTIVATE: u16 = 0x07;
     pub const DESTROY: u16 = 0x08;
     pub const RESIZABLE: u16 = 0x09;
+    pub const SET_CLIPBOARD: u16 = 0x0a;
+    pub const REQUEST_PASTE: u16 = 0x0b;
 
     pub const WELCOME: u16 = 0x81;
     pub const LAUNCH: u16 = 0x82;
@@ -502,6 +572,7 @@ mod op {
     pub const SCROLL: u16 = 0x8a;
     pub const LEAVE: u16 = 0x8b;
     pub const CONFIGURE: u16 = 0x8c;
+    pub const PASTE: u16 = 0x8d;
 }
 
 impl Request {
@@ -557,6 +628,16 @@ impl Message for Request {
                     w.u32(v);
                 }
             }),
+            Request::SetClipboard { id, total, offset, bytes } => frame(op::SET_CLIPBOARD, out, |w| {
+                for v in [*id, *total, *offset] {
+                    w.u32(v);
+                }
+                w.bytes(bytes);
+            }),
+            Request::RequestPaste { id, serial } => frame(op::REQUEST_PASTE, out, |w| {
+                w.u32(*id);
+                w.u32(*serial);
+            }),
         }
     }
 
@@ -589,6 +670,12 @@ impl Message for Request {
             op::ACTIVATE => Request::Activate { id: r.u32()? },
             op::DESTROY => Request::Destroy { id: r.u32()? },
             op::RESIZABLE => Request::Resizable { id: r.u32()?, min_width: r.u32()?, min_height: r.u32()? },
+            op::SET_CLIPBOARD => {
+                let id = r.u32()?;
+                let (total, offset, bytes) = r.chunk()?;
+                Request::SetClipboard { id, total, offset, bytes }
+            }
+            op::REQUEST_PASTE => Request::RequestPaste { id: r.u32()?, serial: r.u32()? },
             other => return Err(WireError::UnknownOp(other)),
         };
         r.end()?;
@@ -641,6 +728,12 @@ impl Message for Event {
                 for v in [*id, *serial, *width, *height] {
                     w.u32(v);
                 }
+            }),
+            Event::Paste { id, serial, total, offset, bytes } => frame(op::PASTE, out, |w| {
+                for v in [*id, *serial, *total, *offset] {
+                    w.u32(v);
+                }
+                w.bytes(bytes);
             }),
             Event::Done { id, serial } => frame(op::DONE, out, |w| {
                 w.u32(*id);
@@ -709,12 +802,85 @@ impl Message for Event {
             op::LEAVE => Event::Leave { id: r.u32()? },
             op::CLOSED => Event::Closed { id: r.u32()? },
             op::CONFIGURE => Event::Configure { id: r.u32()?, serial: r.u32()?, width: r.u32()?, height: r.u32()? },
+            op::PASTE => {
+                let (id, serial) = (r.u32()?, r.u32()?);
+                let (total, offset, bytes) = r.chunk()?;
+                Event::Paste { id, serial, total, offset, bytes }
+            }
             op::DONE => Event::Done { id: r.u32()?, serial: r.u32()? },
             op::ERROR => Event::Error { message: r.str()? },
             other => return Err(WireError::UnknownOp(other)),
         };
         r.end()?;
         Ok(m)
+    }
+}
+
+/// The [`Request::SetClipboard`] chunks that make `text` window `id`'s
+/// clipboard (one empty chunk clears it); `None` when `text` is longer
+/// than [`MAX_CLIPBOARD`].
+pub fn clipboard_chunks(id: u32, text: &str) -> Option<Vec<Request>> {
+    let total = u32::try_from(text.len()).ok().filter(|&t| t as usize <= MAX_CLIPBOARD)?;
+    Some(
+        chunks(text.as_bytes())
+            .map(|(offset, bytes)| Request::SetClipboard { id, total, offset, bytes: bytes.to_vec() })
+            .collect(),
+    )
+}
+
+/// The [`Event::Paste`] chunks that answer a paste with `text` (empty:
+/// nothing to paste); a text over [`MAX_CLIPBOARD`] is answered empty.
+pub fn paste_chunks(id: u32, serial: u32, text: &str) -> Vec<Event> {
+    let text = if text.len() <= MAX_CLIPBOARD { text } else { "" };
+    let total = text.len() as u32;
+    chunks(text.as_bytes())
+        .map(|(offset, bytes)| Event::Paste { id, serial, total, offset, bytes: bytes.to_vec() })
+        .collect()
+}
+
+/// `(offset, chunk)` pairs covering `b`; one empty chunk for empty `b`.
+fn chunks(b: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    let n = b.len().div_ceil(MAX_CHUNK).max(1);
+    (0..n).map(move |i| {
+        let at = i * MAX_CHUNK;
+        (at as u32, &b[at..(at + MAX_CHUNK).min(b.len())])
+    })
+}
+
+/// Puts a clipboard text back together from its chunks (either side).
+#[derive(Debug, Default)]
+pub struct Assembly {
+    /// The text under way: its total and the bytes so far.
+    open: Option<(u32, Vec<u8>)>,
+}
+
+impl Assembly {
+    /// Nothing under way.
+    pub const fn new() -> Self {
+        Self { open: None }
+    }
+
+    /// Add one chunk: the whole text once its last chunk arrived. A chunk
+    /// at offset 0 starts over; any other must continue the text under way
+    /// with its total. Errors: out of order, or not UTF-8.
+    pub fn push(&mut self, total: u32, offset: u32, bytes: &[u8]) -> std::result::Result<Option<String>, &'static str> {
+        if total as usize > MAX_CLIPBOARD || u64::from(offset) + bytes.len() as u64 > u64::from(total) {
+            return Err("clipboard chunk past its end");
+        }
+        if offset == 0 {
+            self.open = Some((total, Vec::new()));
+        }
+        let Some((t, buf)) = self.open.as_mut() else { return Err("clipboard chunk without its start") };
+        if *t != total || buf.len() != offset as usize {
+            self.open = None;
+            return Err("clipboard chunk out of order");
+        }
+        buf.extend_from_slice(bytes);
+        if buf.len() < total as usize {
+            return Ok(None);
+        }
+        let (_, buf) = self.open.take().unwrap_or_default();
+        String::from_utf8(buf).map(Some).map_err(|_| "clipboard text is not UTF-8")
     }
 }
 
@@ -798,6 +964,9 @@ mod tests {
             Request::Activate { id: 7 },
             Request::Destroy { id: 7 },
             Request::Resizable { id: 7, min_width: 160, min_height: 80 },
+            Request::SetClipboard { id: 7, total: 5, offset: 0, bytes: b"h\xc3\xa9".to_vec() },
+            Request::SetClipboard { id: 7, total: 0, offset: 0, bytes: vec![] },
+            Request::RequestPaste { id: 7, serial: 9 },
         ]
     }
 
@@ -817,6 +986,8 @@ mod tests {
             Event::Leave { id: 7 },
             Event::Closed { id: 7 },
             Event::Configure { id: 7, serial: 2, width: 1276, height: 1350 },
+            Event::Paste { id: 7, serial: 9, total: 6, offset: 2, bytes: b"llo\n".to_vec() },
+            Event::Paste { id: 7, serial: 9, total: 0, offset: 0, bytes: vec![] },
             Event::Done { id: 7, serial: 3 },
             Event::Error { message: "bad".into() },
         ]
@@ -917,6 +1088,63 @@ mod tests {
 
         let mut d = Decoder::new();
         assert_eq!(d.push(&vec![0; MAX_BUFFERED + 1]), Err(WireError::Overflow));
+    }
+
+    #[test]
+    fn clipboard_chunks_put_back_together() {
+        let text = "é".repeat(MAX_CHUNK) + "end"; // chunks split characters
+        let reqs = clipboard_chunks(3, &text).expect("fits");
+        assert_eq!(reqs.len(), 3);
+        let mut a = Assembly::new();
+        let mut got = None;
+        for r in &reqs {
+            let bytes = encode(r);
+            let Request::SetClipboard { id: 3, total, offset, bytes } =
+                Request::decode(0x0a, &bytes[HEADER..]).expect("decodes")
+            else {
+                panic!("not a chunk")
+            };
+            assert!(got.is_none(), "complete before the last chunk");
+            got = a.push(total, offset, &bytes).expect("in order");
+        }
+        assert_eq!(got.as_deref(), Some(text.as_str()));
+        // Empty clears; too long is refused; pastes chunk the same way.
+        assert_eq!(
+            clipboard_chunks(1, ""),
+            Some(vec![Request::SetClipboard { id: 1, total: 0, offset: 0, bytes: vec![] }])
+        );
+        assert_eq!(Assembly::new().push(0, 0, &[]), Ok(Some(String::new())));
+        assert!(clipboard_chunks(1, &"x".repeat(MAX_CLIPBOARD + 1)).is_none());
+        assert_eq!(paste_chunks(1, 2, &"x".repeat(MAX_CLIPBOARD + 1)).len(), 1, "answered empty");
+        let p = paste_chunks(1, 2, &"y".repeat(MAX_CLIPBOARD));
+        assert_eq!(p.len(), MAX_CLIPBOARD.div_ceil(MAX_CHUNK));
+        let mut a = Assembly::new();
+        let mut got = None;
+        for e in p {
+            let Event::Paste { total, offset, bytes, .. } = e else { panic!("not a paste") };
+            got = a.push(total, offset, &bytes).expect("in order");
+        }
+        assert_eq!(got.map(|t| t.len()), Some(MAX_CLIPBOARD));
+        // Out of order, a missing start, a wrong total, not UTF-8.
+        let mut a = Assembly::new();
+        assert!(a.push(10, 4, b"ab").is_err(), "no start");
+        a.push(10, 0, b"abcd").expect("start");
+        assert!(a.push(10, 6, b"ab").is_err(), "a gap");
+        a.push(10, 0, b"abcd").expect("start again");
+        assert!(a.push(11, 4, b"ab").is_err(), "another total");
+        assert!(Assembly::new().push(2, 0, b"\xff\xfe").is_err(), "not UTF-8");
+        assert!(Assembly::new().push(2, 1, b"ab").is_err(), "past the end");
+        // Decoding checks the same bounds.
+        let mut m = encode(&Request::SetClipboard { id: 1, total: 4, offset: 0, bytes: b"abcd".to_vec() });
+        m[8..12].copy_from_slice(&3u32.to_le_bytes()); // total 3 < 4 bytes
+        assert!(Request::decode(0x0a, &m[HEADER..]).is_err());
+        m[8..12].copy_from_slice(&(MAX_CLIPBOARD as u32 + 1).to_le_bytes());
+        assert!(Request::decode(0x0a, &m[HEADER..]).is_err());
+        let mut long = vec![0u8; 12];
+        long.extend_from_slice(&(MAX_CHUNK as u16 + 1).to_le_bytes());
+        long.extend(vec![b'a'; MAX_CHUNK + 1]);
+        long[4..8].copy_from_slice(&(MAX_CHUNK as u32 + 1).to_le_bytes());
+        assert!(Request::decode(0x0a, &long).is_err(), "chunk over MAX_CHUNK");
     }
 
     #[test]

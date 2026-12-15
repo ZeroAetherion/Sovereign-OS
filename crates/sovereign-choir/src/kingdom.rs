@@ -223,7 +223,9 @@ impl Choir {
             Self::Cherubim => "cherub-blake3 (BLAKE3 for user space, checked against the official vectors)",
             Self::Ophanim => "the assistant's hash-chained audit trail (sovereign-ai --audit)",
             Self::Dominions => "dominion-init (/sbin/init, PID 1): sessions, Archangels, Angels",
-            Self::Virtues => "the compatibility layer (planned)",
+            Self::Virtues => {
+                "virtue-compat (foreign Linux programs in their own tree and scope: install, run, doctor; xdg-open; the claude front)"
+            }
             Self::Powers => "the security, antivirus and sandbox tier under Michael (planned)",
             Self::Principalities => "the four realms of the Workload Decks: Gaming, DevOps, Studio, SystemHealth",
             Self::Archangels => "Michael (security), Gabriel (network), Raphael (health), Uriel (files)",
@@ -235,7 +237,6 @@ impl Choir {
     pub const fn planned(self) -> &'static [&'static str] {
         match self {
             Self::Ophanim => &["ophanim-audit"],
-            Self::Virtues => &["virtue-compat"],
             Self::Powers => &["power-shield-angel"],
             Self::Principalities => &["sovereign-void", "sovereign-studio"],
             _ => &[],

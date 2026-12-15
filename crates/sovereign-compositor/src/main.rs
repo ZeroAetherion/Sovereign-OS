@@ -604,6 +604,7 @@ fn run() -> Result<Handoff, Fatal> {
             if (CLIENT..AI_LINK).contains(&token) {
                 let slot = (token - CLIENT) as usize;
                 let Some(conn) = conns.get_mut(slot).and_then(Option::as_mut) else { continue };
+                server.set_now(ms());
                 let gone = match read_client(conn, &mut server, &mut desktop) {
                     Ok(true) => flush_client(conn, &poller, token).err(),
                     Ok(false) => Some("closed the connection".to_string()),

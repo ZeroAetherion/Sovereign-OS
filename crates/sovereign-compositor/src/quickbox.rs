@@ -225,6 +225,27 @@ impl QuickBox {
     }
 }
 
+impl QuickBox {
+    /// Paste `text` at the end of the line: line breaks and tabs become
+    /// spaces, other control characters are dropped, and the line stops at
+    /// its limit.
+    pub fn paste(&mut self, text: &str) -> Action {
+        let mut room = MAX_CHARS.saturating_sub(self.text.chars().count());
+        let before = self.text.len();
+        for c in text.chars() {
+            let c = if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c };
+            if room == 0 {
+                break;
+            }
+            if !c.is_control() {
+                self.text.push(c);
+                room -= 1;
+            }
+        }
+        if self.text.len() == before { Action::None } else { Action::Edited }
+    }
+}
+
 /// `text` as the field shows it: a key after `/key PROVIDER ` and a
 /// sign-in code after `/code ` as `*`.
 pub fn shown(text: &str) -> String {
@@ -1062,6 +1083,17 @@ mod tests {
         assert_eq!(Hotkey::of(&copilot), Some(Hotkey::AiKey));
         assert_eq!(Hotkey::of(&press(keys::F23, None)), None, "F23 alone is not the AI key");
         assert_eq!(Hotkey::of(&press(keys::ASSISTANT, None)), Some(Hotkey::Assistant));
+    }
+
+    #[test]
+    fn pasting_flattens_lines_and_stops_at_the_limit() {
+        let mut q = QuickBox::new();
+        assert_eq!(q.paste(""), Action::None);
+        assert_eq!(q.paste("one\ntwo\tthree\u{7}\r"), Action::Edited);
+        assert_eq!(q.text(), "one two three ");
+        assert_eq!(q.paste(&"x".repeat(MAX_CHARS)), Action::Edited);
+        assert_eq!(q.text().chars().count(), MAX_CHARS);
+        assert_eq!(q.paste("more"), Action::None, "full");
     }
 
     #[test]

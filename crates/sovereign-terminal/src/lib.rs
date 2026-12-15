@@ -19,6 +19,14 @@
 //! [`Terminal::take_resize`] tells the binary to set the pty's size
 //! (`TIOCSWINSZ`), which programs read with `stty size`.
 //!
+//! The clipboard (`sovereign-wire` v4): dragging with the left button
+//! selects text (when the program has not asked for mouse reports) and
+//! Ctrl+Shift+C copies it; Ctrl+Shift+V or Shift+Insert asks the
+//! compositor for the clipboard and types it, between bracketed-paste
+//! markers when the program asked for them; a program's OSC 52 sets the
+//! clipboard (the compositor takes it only while the window has the
+//! keyboard).
+//!
 //! The binary (`src/main.rs`) runs the program and the loop. When the
 //! window closes, Aetherion sends the program no `SIGHUP` (closing a pty
 //! master only ends the slave side), so the binary ends the program's
@@ -29,11 +37,11 @@
 
 pub mod vt;
 
-use sovereign_gfx::color::{Color, rgb};
-use sovereign_gfx::{Damage, Font, Image, Rect};
-use sovereign_wire::{Area, Event, KeyState, Request, VERSION, mods};
+use sovereign_gfx::color::{Color, lerp, rgb, rgb24};
+use sovereign_gfx::{Damage, Font, Image, Rect, symbol};
+use sovereign_wire::{Area, Assembly, Event, KeyState, PointerButton, Request, VERSION, clipboard_chunks, mods};
 
-use crate::vt::{Colour, Screen};
+use crate::vt::{Cell, Colour, CursorShape, Screen};
 
 /// The name the terminal gives the compositor.
 pub const NAME: &str = "sovereign-terminal";
@@ -41,8 +49,12 @@ pub const NAME: &str = "sovereign-terminal";
 pub const TITLE: &str = "Terminal";
 /// The terminal's window id (one window per terminal process).
 pub const WINDOW: u32 = 1;
-/// Columns and rows, when the screen has room.
-pub const CELLS: (usize, usize) = (80, 24);
+/// Columns and rows of a new window, when the screen has room (full-screen
+/// programs such as Claude Code want more than 80x24).
+pub const CELLS: (usize, usize) = (120, 36);
+/// The longest a program may hold repaints with synchronized output
+/// (`?2026`).
+pub const SYNC_HOLD: std::time::Duration = std::time::Duration::from_millis(150);
 /// The smallest grid the window may be resized to.
 pub const MIN_CELLS: (usize, usize) = (20, 5);
 
@@ -93,6 +105,14 @@ mod keys {
     pub const PAGEDOWN: u16 = 109;
     pub const INSERT: u16 = 110;
     pub const DELETE: u16 = 111;
+    pub const F1: u16 = 59;
+    pub const F4: u16 = 62;
+    pub const F5: u16 = 63;
+    pub const F10: u16 = 68;
+    pub const F11: u16 = 87;
+    pub const F12: u16 = 88;
+    pub const C: u16 = 46;
+    pub const V: u16 = 47;
     /// `(code, letter)` of A..Z.
     pub const LETTERS: [(u16, u8); 26] = [
         (30, b'a'),
@@ -124,45 +144,83 @@ mod keys {
     ];
 }
 
-/// What a key types into the terminal: `Enter` is `CR` (the line
-/// discipline's `ICRNL` makes it `NL`), `Backspace` is `DEL` (`VERASE`),
-/// arrows and the editing keys are xterm sequences, `Ctrl` with a letter is
-/// that control character (`^C` interrupts, `^D` ends input, `^U` erases
-/// the line). Keys the compositor keeps (Alt+Tab, ...) never arrive.
-pub fn key_bytes(code: u16, modifiers: u8, ch: Option<char>) -> Vec<u8> {
-    let seq: &[u8] = match code {
-        keys::ENTER | keys::KPENTER => b"\r",
-        keys::BACKSPACE => b"\x7f",
-        keys::TAB => b"\t",
-        keys::ESC => b"\x1b",
-        keys::UP => b"\x1b[A",
-        keys::DOWN => b"\x1b[B",
-        keys::RIGHT => b"\x1b[C",
-        keys::LEFT => b"\x1b[D",
-        keys::HOME => b"\x1b[H",
-        keys::END => b"\x1b[F",
-        keys::INSERT => b"\x1b[2~",
-        keys::DELETE => b"\x1b[3~",
-        keys::PAGEUP => b"\x1b[5~",
-        keys::PAGEDOWN => b"\x1b[6~",
-        _ => b"",
-    };
-    if !seq.is_empty() {
-        return seq.to_vec();
-    }
-    if modifiers & mods::CTRL != 0 {
-        if let Some(&(_, l)) = keys::LETTERS.iter().find(|(c, _)| *c == code) {
-            return vec![l - b'a' + 1];
+/// What a key types into the terminal, as xterm sends it.
+///
+/// - `Enter` is `CR` (the line discipline's `ICRNL` makes it `NL`);
+///   Alt+Enter and Shift+Enter are `ESC CR` (a newline inside Claude
+///   Code's prompt); `Backspace` is `DEL` (`VERASE`), Ctrl+Backspace `BS`.
+/// - Arrows, Home and End are `CSI A`... (`SS3 A`... in application cursor
+///   mode, `app_cursor`); with Shift, Alt or Ctrl they carry xterm's
+///   modifier parameter (`CSI 1 ; 5 C` for Ctrl+Right). Insert, Delete,
+///   PgUp, PgDn and F5-F12 are `CSI n ~`, F1-F4 `SS3 P`..`S`, Shift+Tab
+///   `CSI Z`.
+/// - Ctrl with a letter is that control character (`^C` interrupts, `^D`
+///   ends input); Alt with a key is `ESC` and the key.
+///
+/// Keys the compositor keeps (Alt+Tab, ...) never arrive.
+pub fn key_bytes(code: u16, modifiers: u8, ch: Option<char>, app_cursor: bool) -> Vec<u8> {
+    let shift = modifiers & mods::SHIFT != 0;
+    let alt = modifiers & mods::ALT != 0;
+    let ctrl = modifiers & mods::CTRL != 0;
+    // xterm's modifier parameter: 1 + Shift + 2 Alt + 4 Ctrl.
+    let m = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+    let letter = |f: u8| -> Vec<u8> {
+        if m > 1 {
+            format!("\x1b[1;{m}{}", char::from(f)).into_bytes()
+        } else if app_cursor || (b'P'..=b'S').contains(&f) {
+            // F1-F4 are always SS3; the cursor keys are in DECCKM.
+            vec![0x1b, b'O', f]
+        } else {
+            vec![0x1b, b'[', f]
         }
-        return match code {
-            keys::SPACE => vec![0],
-            keys::LEFTBRACE => vec![0x1b],
-            keys::BACKSLASH => vec![0x1c],
-            keys::RIGHTBRACE => vec![0x1d],
-            _ => Vec::new(),
-        };
+    };
+    let tilde = |n: u8| -> Vec<u8> {
+        if m > 1 { format!("\x1b[{n};{m}~").into_bytes() } else { format!("\x1b[{n}~").into_bytes() }
+    };
+    let esc = |mut v: Vec<u8>| -> Vec<u8> {
+        if alt {
+            v.insert(0, 0x1b);
+        }
+        v
+    };
+    match code {
+        keys::ENTER | keys::KPENTER if alt || shift => b"\x1b\r".to_vec(),
+        keys::ENTER | keys::KPENTER => b"\r".to_vec(),
+        keys::BACKSPACE if ctrl => esc(vec![0x08]),
+        keys::BACKSPACE => esc(vec![0x7f]),
+        keys::TAB if shift => b"\x1b[Z".to_vec(),
+        keys::TAB => esc(b"\t".to_vec()),
+        keys::ESC => esc(vec![0x1b]),
+        keys::UP => letter(b'A'),
+        keys::DOWN => letter(b'B'),
+        keys::RIGHT => letter(b'C'),
+        keys::LEFT => letter(b'D'),
+        keys::HOME => letter(b'H'),
+        keys::END => letter(b'F'),
+        keys::INSERT => tilde(2),
+        keys::DELETE => tilde(3),
+        keys::PAGEUP => tilde(5),
+        keys::PAGEDOWN => tilde(6),
+        keys::F1..=keys::F4 => letter(b'P' + (code - keys::F1) as u8),
+        keys::F5..=keys::F10 => tilde([15, 17, 18, 19, 20, 21][usize::from(code - keys::F5)]),
+        keys::F11 => tilde(23),
+        keys::F12 => tilde(24),
+        _ if ctrl => {
+            let c = if let Some(&(_, l)) = keys::LETTERS.iter().find(|(c, _)| *c == code) {
+                l - b'a' + 1
+            } else {
+                match code {
+                    keys::SPACE => 0,
+                    keys::LEFTBRACE => 0x1b,
+                    keys::BACKSLASH => 0x1c,
+                    keys::RIGHTBRACE => 0x1d,
+                    _ => return Vec::new(),
+                }
+            };
+            esc(vec![c])
+        }
+        _ => ch.map(|c| esc(c.to_string().into_bytes())).unwrap_or_default(),
     }
-    ch.map(|c| c.to_string().into_bytes()).unwrap_or_default()
 }
 
 /// Sizes for a screen: the compositor's font rule.
@@ -201,6 +259,41 @@ pub struct Terminal {
     closed: bool,
     /// A new size for the pty, not yet taken.
     resized: Option<(u16, u16, u16, u16)>,
+    /// The title last sent.
+    title: String,
+    /// Since when synchronized output has held repaints.
+    sync_since: Option<std::time::Instant>,
+    /// Where the left button went down to select, and the selection.
+    anchor: Option<(usize, usize)>,
+    selection: Option<Selection>,
+    /// A paste arriving, and the serial of the one asked for last.
+    paste: Assembly,
+    paste_serial: u32,
+}
+
+/// Selected text: from `anchor` to `head`, `(line, column)` as
+/// [`Screen::view_top`] counts lines, on one screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    anchor: (usize, usize),
+    head: (usize, usize),
+    alternate: bool,
+}
+
+impl Selection {
+    /// Its first and last cell.
+    fn ends(self) -> ((usize, usize), (usize, usize)) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// The columns `[from, to)` it covers on `line` (`cols` wide).
+    fn columns(self, line: usize, cols: usize) -> Option<(usize, usize)> {
+        let (a, b) = self.ends();
+        if !(a.0..=b.0).contains(&line) {
+            return None;
+        }
+        Some((if line == a.0 { a.1 } else { 0 }, if line == b.0 { b.1 + 1 } else { cols }))
+    }
 }
 
 impl std::fmt::Debug for Terminal {
@@ -232,6 +325,12 @@ impl Terminal {
             log: Vec::new(),
             closed: false,
             resized: None,
+            title: TITLE.into(),
+            sync_since: None,
+            anchor: None,
+            selection: None,
+            paste: Assembly::new(),
+            paste_serial: 0,
         }
     }
 
@@ -241,6 +340,13 @@ impl Terminal {
         let m = self.m?;
         let px = |n: usize, cell: i32| u16::try_from(n as i32 * cell).unwrap_or(u16::MAX);
         Some((m.cols as u16, m.rows as u16, px(m.cols, m.fw), px(m.rows, m.fh)))
+    }
+
+    /// The pixels of cell `(col, row)` in the window's content: `(x, y,
+    /// width, height)`.
+    pub fn cell_rect(&self, col: usize, row: usize) -> Option<(i32, i32, i32, i32)> {
+        let m = self.m?;
+        (col < m.cols && row < m.rows).then(|| (m.pad + col as i32 * m.fw, m.pad + row as i32 * m.fh, m.fw, m.fh))
     }
 
     /// The grid's new size after a resize (as [`Terminal::size`]), once:
@@ -290,7 +396,21 @@ impl Terminal {
 
     /// Requests to send, in order (see `sovereign_client::Connection::send`).
     pub fn take_requests(&mut self) -> Vec<Request> {
+        // OSC 52 from the program.
+        if let Some(text) = self.screen.take_clipboard()
+            && self.image.is_some()
+            && let Some(chunks) = clipboard_chunks(WINDOW, &text)
+        {
+            self.out.extend(chunks);
+        }
         self.repaint();
+        if let Some(title) = self.screen.take_title() {
+            let title = if title.is_empty() { TITLE.to_string() } else { title };
+            if title != self.title && self.image.is_some() {
+                self.out.push(Request::SetTitle { id: WINDOW, title: title.clone() });
+                self.title = title;
+            }
+        }
         let mut out = std::mem::take(&mut self.out);
         if !self.waiting
             && let Some(d) = self.damage.as_mut().filter(|d| !d.is_empty())
@@ -318,10 +438,43 @@ impl Terminal {
             Event::Focus { id: WINDOW, focused } => {
                 self.focused = focused;
                 self.painted_cursor = None;
+                if self.screen.modes().focus {
+                    self.input.extend_from_slice(if focused { b"\x1b[I" } else { b"\x1b[O" });
+                }
             }
             Event::Key { id: WINDOW, code, state, mods, ch } => {
-                if state != KeyState::Released {
-                    self.input.extend(key_bytes(code, mods, ch));
+                if state == KeyState::Released {
+                    return Ok(());
+                }
+                let page = self.m.map_or(1, |m| m.rows.saturating_sub(1).max(1)) as isize;
+                let ctrl_shift = mods & (mods::CTRL | mods::SHIFT | mods::ALT) == mods::CTRL | mods::SHIFT;
+                match code {
+                    keys::C if ctrl_shift => self.copy(),
+                    keys::V if ctrl_shift => self.request_paste(),
+                    keys::INSERT if mods & (mods::CTRL | mods::SHIFT | mods::ALT) == mods::SHIFT => {
+                        self.request_paste();
+                    }
+                    // Shift+PgUp/PgDn browse the scrollback.
+                    keys::PAGEUP | keys::PAGEDOWN if mods & mods::SHIFT != 0 && !self.screen.alternate() => {
+                        self.screen.scroll_view(if code == keys::PAGEUP { page } else { -page });
+                    }
+                    _ => {
+                        let bytes = key_bytes(code, mods, ch, self.screen.modes().app_cursor);
+                        if !bytes.is_empty() {
+                            self.screen.scroll_view(-(self.screen.view() as isize));
+                            self.input.extend(bytes);
+                        }
+                    }
+                }
+            }
+            Event::Scroll { id: WINDOW, x, y, delta } => self.wheel(x, y, delta),
+            Event::Button { id: WINDOW, x, y, button, pressed } => self.button(x, y, button, pressed),
+            Event::Motion { id: WINDOW, x, y, buttons } => self.motion(x, y, buttons),
+            Event::Paste { id: WINDOW, serial, total, offset, bytes } if serial == self.paste_serial => {
+                match self.paste.push(total, offset, &bytes) {
+                    Ok(Some(text)) => self.type_paste(&text),
+                    Ok(None) => {}
+                    Err(e) => self.log.push(format!("paste: {e}")),
                 }
             }
             Event::Closed { id: WINDOW } => {
@@ -336,6 +489,149 @@ impl Terminal {
         Ok(())
     }
 
+    /// The cell under content pixel `(x, y)`, as `(line, column)`.
+    fn cell_at(&self, x: u32, y: u32) -> Option<(usize, usize)> {
+        let m = self.m?;
+        let col = (((x as i32 - m.pad).max(0) / m.fw) as usize).min(m.cols - 1);
+        let row = (((y as i32 - m.pad).max(0) / m.fh) as usize).min(m.rows - 1);
+        Some((self.screen.view_top() + row, col))
+    }
+
+    /// Whether pointer events go to the program (it asked for SGR mouse
+    /// reports).
+    fn reporting(&self) -> bool {
+        let modes = self.screen.modes();
+        modes.mouse != vt::Mouse::Off && modes.sgr_mouse
+    }
+
+    /// An SGR mouse report: `code`, the cell under `(x, y)`, press or not.
+    fn report(&mut self, code: u8, x: u32, y: u32, press: bool) {
+        let Some(m) = self.m else { return };
+        let col = (((x as i32 - m.pad).max(0) / m.fw) as usize).min(m.cols - 1) + 1;
+        let row = (((y as i32 - m.pad).max(0) / m.fh) as usize).min(m.rows - 1) + 1;
+        let end = if press { 'M' } else { 'm' };
+        self.input.extend_from_slice(format!("\x1b[<{code};{col};{row}{end}").as_bytes());
+    }
+
+    fn button(&mut self, x: u32, y: u32, button: PointerButton, pressed: bool) {
+        if self.reporting() {
+            let code = match button {
+                PointerButton::Left => 0,
+                PointerButton::Middle => 1,
+                PointerButton::Right => 2,
+            };
+            self.report(code, x, y, pressed);
+            return;
+        }
+        if button != PointerButton::Left {
+            return;
+        }
+        if pressed {
+            self.anchor = self.cell_at(x, y);
+            if self.selection.take().is_some() {
+                self.screen.redraw();
+            }
+        } else {
+            self.anchor = None;
+        }
+    }
+
+    fn motion(&mut self, x: u32, y: u32, buttons: u8) {
+        if self.reporting() {
+            let mouse = self.screen.modes().mouse;
+            let held = [PointerButton::Left, PointerButton::Middle, PointerButton::Right]
+                .into_iter()
+                .position(|b| buttons & b.bit() != 0);
+            match (mouse, held) {
+                (vt::Mouse::Drags | vt::Mouse::All, Some(b)) => self.report(32 + b as u8, x, y, true),
+                (vt::Mouse::All, None) => self.report(35, x, y, true),
+                _ => {}
+            }
+            return;
+        }
+        let (Some(anchor), true) = (self.anchor, buttons & PointerButton::Left.bit() != 0) else { return };
+        let Some(head) = self.cell_at(x, y) else { return };
+        let sel = (head != anchor).then_some(Selection { anchor, head, alternate: self.screen.alternate() });
+        if sel != self.selection {
+            self.selection = sel;
+            self.screen.redraw();
+        }
+    }
+
+    /// The selection's text, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.selection.filter(|s| s.alternate == self.screen.alternate())?;
+        let (a, b) = sel.ends();
+        Some(self.screen.text_between(a, b))
+    }
+
+    /// Ctrl+Shift+C: the selection becomes the clipboard.
+    fn copy(&mut self) {
+        let Some(text) = self.selected_text().filter(|t| !t.is_empty()) else { return };
+        if let Some(chunks) = clipboard_chunks(WINDOW, &text) {
+            self.out.extend(chunks);
+            self.log.push(format!("copied {} bytes", text.len()));
+        }
+    }
+
+    /// Ctrl+Shift+V, Shift+Insert: ask for the clipboard.
+    fn request_paste(&mut self) {
+        if self.image.is_none() {
+            return;
+        }
+        self.paste_serial = self.paste_serial.wrapping_add(1);
+        self.out.push(Request::RequestPaste { id: WINDOW, serial: self.paste_serial });
+    }
+
+    /// Type pasted text: line breaks as `CR` (Enter), other control
+    /// characters dropped (a paste cannot smuggle escape sequences, the
+    /// end marker included), between `CSI 200~` and `CSI 201~` when the
+    /// program asked for bracketed paste.
+    fn type_paste(&mut self, text: &str) {
+        let clean: String = text
+            .replace("\r\n", "\r")
+            .chars()
+            .map(|c| if c == '\n' { '\r' } else { c })
+            .filter(|&c| !c.is_control() || matches!(c, '\r' | '\t'))
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        let bracketed = self.screen.modes().bracketed_paste;
+        if bracketed {
+            self.input.extend_from_slice(b"\x1b[200~");
+        }
+        self.input.extend_from_slice(clean.as_bytes());
+        if bracketed {
+            self.input.extend_from_slice(b"\x1b[201~");
+        }
+        self.screen.scroll_view(-(self.screen.view() as isize));
+    }
+
+    /// The wheel: mouse reports when the program asked for them, else the
+    /// scrollback (3 lines a notch; up is positive).
+    fn wheel(&mut self, x: u32, y: u32, delta: i16) {
+        let Some(m) = self.m else { return };
+        let modes = self.screen.modes();
+        if modes.mouse != vt::Mouse::Off && modes.sgr_mouse {
+            let col = ((x as i32 - m.pad).max(0) / m.fw) as usize + 1;
+            let row = ((y as i32 - m.pad).max(0) / m.fh) as usize + 1;
+            let b = if delta > 0 { 64 } else { 65 };
+            for _ in 0..delta.unsigned_abs().min(10) {
+                self.input.extend_from_slice(format!("\x1b[<{b};{col};{row}M").as_bytes());
+            }
+        } else if self.screen.alternate() {
+            // A full-screen program without mouse reports: arrows, as xterm's
+            // alternate scroll mode does.
+            let key = if delta > 0 { keys::UP } else { keys::DOWN };
+            for _ in 0..3 * delta.unsigned_abs().min(10) {
+                self.input.extend(key_bytes(key, 0, None, modes.app_cursor));
+            }
+        } else {
+            self.screen.scroll_view(3 * isize::from(delta));
+        }
+    }
+
     fn open(&mut self, width: u32, height: u32) {
         let font = Font::for_screen(height);
         let (fw, fh) = (font.width as i32, font.height as i32);
@@ -347,6 +643,7 @@ impl Terminal {
         self.m = Some(m);
         let (w, h) = m.window_size(cols, rows);
         self.screen = Screen::new(cols, rows);
+        self.screen.set_colours(channels(FG), channels(BG));
         self.image = Some(Image::new(w, h, BG));
         let mut damage = Damage::new(w, h);
         damage.add_screen();
@@ -369,6 +666,7 @@ impl Terminal {
         (m.cols, m.rows) = (cells(width, m.fw), cells(height, m.fh));
         let (cols, rows) = (m.cols, m.rows);
         self.screen.resize(cols, rows);
+        (self.anchor, self.selection) = (None, None);
         self.image = Some(Image::new(width, height, BG));
         let mut damage = Damage::new(width, height);
         damage.add_screen();
@@ -382,6 +680,13 @@ impl Terminal {
     /// Paint the rows that changed (and where the cursor was and is).
     fn repaint(&mut self) {
         let Some(m) = self.m else { return };
+        if self.screen.modes().sync {
+            if self.sync_since.get_or_insert_with(std::time::Instant::now).elapsed() < SYNC_HOLD {
+                return;
+            }
+        } else {
+            self.sync_since = None;
+        }
         let mut rows = self.screen.take_dirty();
         let cursor = self.screen.cursor_visible().then(|| self.screen.cursor());
         if cursor != self.painted_cursor {
@@ -392,9 +697,12 @@ impl Terminal {
             }
             self.painted_cursor = cursor;
         }
+        let sel = self.selection.filter(|s| s.alternate == self.screen.alternate());
+        let top = self.screen.view_top();
         let (Some(img), Some(damage)) = (self.image.as_mut(), self.damage.as_mut()) else { return };
         for (y, _) in rows.iter().enumerate().filter(|(_, d)| **d) {
-            let r = paint_row(&m, &self.screen, img, y, cursor, self.focused);
+            let selected = sel.and_then(|s| s.columns(top + y, m.cols));
+            let r = paint_row(&m, &self.screen, img, y, cursor, self.focused, selected);
             damage.add(r);
         }
     }
@@ -403,11 +711,22 @@ impl Terminal {
 fn colour(c: Colour, default: Color, bold: bool) -> Color {
     match c {
         Colour::Default => default,
-        Colour::Index(i) => {
+        Colour::Index(i) if i < 16 => {
             let i = if bold && i < 8 { i + 8 } else { i };
-            PALETTE[usize::from(i & 15)]
+            PALETTE[usize::from(i)]
         }
+        Colour::Index(i) => {
+            let (r, g, b) = vt::xterm_colour(i).unwrap_or((0, 0, 0));
+            rgb(r, g, b)
+        }
+        Colour::Rgb(r, g, b) => rgb(r, g, b),
     }
+}
+
+/// A colour as `(r, g, b)`.
+const fn channels(c: Color) -> (u8, u8, u8) {
+    let v = rgb24(c);
+    ((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
 /// Paint row `y` of `screen` into `img`; returns the area painted.
@@ -418,27 +737,57 @@ fn paint_row(
     y: usize,
     cursor: Option<(usize, usize)>,
     focused: bool,
+    selected: Option<(usize, usize)>,
 ) -> Rect {
     let mut c = img.canvas();
     let row = Rect::new(m.pad, m.pad + y as i32 * m.fh, m.cols as i32 * m.fw, m.fh);
+    let line = (m.fh / 16).max(1);
     for x in 0..m.cols {
         let cell = screen.cell(x, y);
-        let (mut fg, mut bg) = (colour(cell.style.fg, FG, cell.style.bold), colour(cell.style.bg, BG, false));
-        if cell.style.inverse {
+        // The right half of a wide character is painted with its left half.
+        if cell.ch == Cell::TAIL && x > 0 && screen.cell(x - 1, y).ch != Cell::TAIL {
+            continue;
+        }
+        let wide = x + 1 < m.cols && screen.cell(x + 1, y).ch == Cell::TAIL && cell.ch != Cell::TAIL;
+        let s = cell.style;
+        let (mut fg, mut bg) = (colour(s.fg, FG, s.bold), colour(s.bg, BG, false));
+        if s.inverse != selected.is_some_and(|(a, b)| (a..b).contains(&x)) {
             std::mem::swap(&mut fg, &mut bg);
         }
-        let r = Rect::new(row.x + x as i32 * m.fw, row.y, m.fw, m.fh);
-        let here = cursor == Some((x, y));
-        if here && focused {
+        if s.dim {
+            fg = lerp(fg, bg, 1, 2);
+        }
+        if s.hidden {
+            fg = bg;
+        }
+        let r = Rect::new(row.x + x as i32 * m.fw, row.y, m.fw * if wide { 2 } else { 1 }, m.fh);
+        let here = cursor.is_some_and(|(cx, cy)| cy == y && (cx == x || (wide && cx == x + 1)));
+        let shape = screen.cursor_shape();
+        if here && focused && shape == CursorShape::Block {
             (fg, bg) = (BG, CURSOR);
         }
         c.fill(r, bg);
-        if here && !focused {
-            c.outline(r, 1, CURSOR);
+        if cell.ch != ' ' && cell.ch != Cell::TAIL {
+            if m.font.has(cell.ch) {
+                c.glyph(m.font, r.x, r.y, cell.ch, fg);
+            } else if !symbol::draw(&mut c, r, cell.ch, fg) {
+                // A character the font lacks: a visible box, not a guess.
+                c.outline(Rect::new(r.x + 1, r.y + line * 2, r.w - 2, r.h - line * 4), 1, fg);
+            }
         }
-        if cell.ch != ' ' {
-            let ch = if m.font.has(cell.ch) { cell.ch } else { '?' };
-            c.glyph(m.font, r.x, r.y, ch, fg);
+        if s.underline {
+            c.fill(Rect::new(r.x, r.y + m.fh - 2 * line, r.w, line), fg);
+        }
+        if s.strike {
+            c.fill(Rect::new(r.x, r.y + m.fh / 2, r.w, line), fg);
+        }
+        if here {
+            match (focused, shape) {
+                (false, _) => c.outline(r, 1, CURSOR),
+                (true, CursorShape::Block) => {}
+                (true, CursorShape::Underline) => c.fill(Rect::new(r.x, r.y + m.fh - 2 * line, r.w, 2 * line), CURSOR),
+                (true, CursorShape::Bar) => c.fill(Rect::new(r.x, r.y, 2 * line, m.fh), CURSOR),
+            }
         }
     }
     row
@@ -448,6 +797,10 @@ fn paint_row(
 mod tests {
     use super::*;
 
+    fn key(t: &mut Terminal, code: u16, mods: u8, ch: Option<char>) {
+        t.handle(Event::Key { id: WINDOW, code, state: KeyState::Pressed, mods, ch }).expect("key");
+    }
+
     fn connected() -> Terminal {
         let mut t = Terminal::new();
         assert_eq!(t.take_requests(), [Request::Hello { version: VERSION, name: NAME.into() }]);
@@ -456,16 +809,16 @@ mod tests {
     }
 
     #[test]
-    fn opens_an_80x24_window() {
+    fn opens_a_120x36_window() {
         let mut t = connected();
-        assert_eq!(t.size(), Some((80, 24, 640, 384)));
+        assert_eq!(t.size(), Some((120, 36, 960, 576)));
         let r = t.take_requests();
-        // 80x24 cells of 8x16 plus 4 pixels of padding each side.
-        assert_eq!(r[0], Request::CreateWindow { id: WINDOW, title: TITLE.into(), width: 648, height: 392 });
+        // 120x36 cells of 8x16 plus 4 pixels of padding each side.
+        assert_eq!(r[0], Request::CreateWindow { id: WINDOW, title: TITLE.into(), width: 968, height: 584 });
         assert_eq!(r[1], Request::Resizable { id: WINDOW, min_width: 168, min_height: 88 });
-        assert_eq!(r[2], Request::Attach { id: WINDOW, width: 648, height: 392, stride: 648 });
+        assert_eq!(r[2], Request::Attach { id: WINDOW, width: 968, height: 584, stride: 968 });
         assert!(matches!(r[3], Request::Commit { id: WINDOW, serial: 1, .. }));
-        assert_eq!(t.take_log(), ["connected: 1280x800, 80x24 cells, font Spleen 8x16"]);
+        assert_eq!(t.take_log(), ["connected: 1280x800, 120x36 cells, font Spleen 8x16"]);
         // A small screen gets fewer cells.
         let mut t = Terminal::new();
         t.handle(Event::Welcome { version: VERSION, width: 640, height: 480 }).expect("welcome");
@@ -497,9 +850,6 @@ mod tests {
     #[test]
     fn keys_become_bytes() {
         let mut t = connected();
-        let key = |t: &mut Terminal, code, mods, ch| {
-            t.handle(Event::Key { id: WINDOW, code, state: KeyState::Pressed, mods, ch }).expect("key")
-        };
         key(&mut t, 35, mods::SHIFT, Some('H'));
         key(&mut t, 23, 0, Some('i'));
         key(&mut t, keys::ENTER, 0, None);
@@ -513,9 +863,149 @@ mod tests {
         // Status requests are answered.
         t.feed(b"ab\x1b[6n");
         assert_eq!(t.take_input(), b"\x1b[1;3R");
-        assert_eq!(key_bytes(keys::DELETE, 0, None), b"\x1b[3~");
-        assert_eq!(key_bytes(3, 0, Some('\u{e9}')), "\u{e9}".as_bytes());
-        assert!(key_bytes(59, mods::CTRL, None).is_empty(), "Ctrl+F1 types nothing");
+        // Application cursor mode.
+        t.feed(b"\x1b[?1h");
+        key(&mut t, keys::UP, 0, None);
+        assert_eq!(t.take_input(), b"\x1bOA");
+    }
+
+    #[test]
+    fn titles_from_osc_once_and_capped() {
+        let mut t = connected();
+        t.take_requests();
+        t.feed(b"\x1b]0;\xe2\x9c\xb3 Claude Code\x07");
+        let r = t.take_requests();
+        assert!(r.contains(&Request::SetTitle { id: WINDOW, title: "\u{2733} Claude Code".into() }), "{r:?}");
+        t.feed(b"\x1b]0;\xe2\x9c\xb3 Claude Code\x07");
+        assert!(!t.take_requests().iter().any(|r| matches!(r, Request::SetTitle { .. })), "unchanged: not sent");
+        t.feed(format!("\x1b]2;{}\x07", "\u{e9}".repeat(300)).as_bytes());
+        let r = t.take_requests();
+        let title = r.iter().find_map(|r| if let Request::SetTitle { title, .. } = r { Some(title) } else { None });
+        assert_eq!(title.map(String::len), Some(256), "two-byte characters up to the 256-byte limit");
+        t.feed(b"\x1b]2;\x07");
+        assert!(t.take_requests().contains(&Request::SetTitle { id: WINDOW, title: TITLE.into() }));
+    }
+
+    #[test]
+    fn xterm_key_sequences() {
+        let k = |code, m, ch| key_bytes(code, m, ch, false);
+        assert_eq!(k(keys::DELETE, 0, None), b"\x1b[3~");
+        assert_eq!(k(3, 0, Some('\u{e9}')), "\u{e9}".as_bytes());
+        assert_eq!(k(keys::RIGHT, mods::CTRL, None), b"\x1b[1;5C");
+        assert_eq!(k(keys::HOME, mods::SHIFT, None), b"\x1b[1;2H");
+        assert_eq!(k(keys::DELETE, mods::CTRL, None), b"\x1b[3;5~");
+        assert_eq!(k(keys::TAB, mods::SHIFT, None), b"\x1b[Z");
+        assert_eq!(k(keys::ENTER, mods::SHIFT, None), b"\x1b\r");
+        assert_eq!(k(keys::ENTER, mods::ALT, None), b"\x1b\r");
+        assert_eq!(k(keys::BACKSPACE, mods::ALT, None), b"\x1b\x7f");
+        assert_eq!(k(48, mods::ALT, Some('b')), b"\x1bb");
+        assert_eq!(k(46, mods::CTRL | mods::ALT, None), b"\x1b\x03");
+        assert_eq!(k(keys::F1, 0, None), b"\x1bOP");
+        assert_eq!(k(keys::F1, mods::CTRL, None), b"\x1b[1;5P");
+        assert_eq!(k(keys::F5, 0, None), b"\x1b[15~");
+        assert_eq!(k(keys::F12, 0, None), b"\x1b[24~");
+        assert_eq!(key_bytes(keys::LEFT, 0, None, true), b"\x1bOD");
+        assert_eq!(key_bytes(keys::LEFT, mods::CTRL, None, true), b"\x1b[1;5D");
+    }
+
+    #[test]
+    fn scrollback_wheel_focus_and_mouse_reports() {
+        let mut t = connected();
+        t.take_requests();
+        for i in 0..80 {
+            t.feed(format!("line {i}\r\n").as_bytes());
+        }
+        t.handle(Event::Scroll { id: WINDOW, x: 10, y: 10, delta: 2 }).expect("wheel");
+        assert_eq!(t.screen().view(), 6);
+        key(&mut t, keys::PAGEUP, mods::SHIFT, None);
+        assert_eq!(t.screen().view(), 6 + 35);
+        assert!(t.take_input().is_empty(), "Shift+PgUp types nothing");
+        // A key snaps back and is typed.
+        key(&mut t, 23, 0, Some('i'));
+        assert_eq!((t.screen().view(), t.take_input()), (0, b"i".to_vec()));
+        // Focus reports when asked for.
+        t.feed(b"\x1b[?1004h");
+        t.handle(Event::Focus { id: WINDOW, focused: true }).expect("focus");
+        assert_eq!(t.take_input(), b"\x1b[I");
+        // SGR mouse reports for the wheel; on the alternate screen without
+        // them, arrows.
+        t.feed(b"\x1b[?1049h\x1b[?1000;1006h");
+        t.handle(Event::Scroll { id: WINDOW, x: 4 + 8 * 2, y: 4 + 16, delta: -1 }).expect("wheel");
+        assert_eq!(t.take_input(), b"\x1b[<65;3;2M");
+        t.feed(b"\x1b[?1000l");
+        t.handle(Event::Scroll { id: WINDOW, x: 4, y: 4, delta: 1 }).expect("wheel");
+        assert_eq!(t.take_input(), b"\x1b[A\x1b[A\x1b[A");
+    }
+
+    #[test]
+    fn selecting_copying_pasting_and_mouse_reports() {
+        use sovereign_wire::PointerButton::Left;
+        let mut t = connected();
+        t.take_requests();
+        t.take_log();
+        t.feed(b"hello world\r\nsecond line\r\n");
+        // Content pixels of a cell: 4 pixels of padding, 8x16 cells.
+        let at = |col: u32, row: u32| (4 + col * 8 + 3, 4 + row * 16 + 5);
+        let ((x0, y0), (x1, y1)) = (at(6, 0), at(5, 1));
+        t.handle(Event::Button { id: WINDOW, x: x0, y: y0, button: Left, pressed: true }).expect("press");
+        t.handle(Event::Motion { id: WINDOW, x: x1, y: y1, buttons: Left.bit() }).expect("drag");
+        t.handle(Event::Button { id: WINDOW, x: x1, y: y1, button: Left, pressed: false }).expect("release");
+        assert_eq!(t.selected_text().as_deref(), Some("world\nsecond"));
+        assert!(t.take_input().is_empty(), "no reports: the program did not ask");
+        let clip = |r: Vec<Request>| -> Vec<Request> {
+            r.into_iter().filter(|r| matches!(r, Request::SetClipboard { .. } | Request::RequestPaste { .. })).collect()
+        };
+        key(&mut t, keys::C, mods::CTRL | mods::SHIFT, None);
+        assert_eq!(
+            clip(t.take_requests()),
+            [Request::SetClipboard { id: WINDOW, total: 12, offset: 0, bytes: b"world\nsecond".to_vec() }]
+        );
+        assert_eq!(t.take_log(), ["copied 12 bytes"]);
+        assert!(t.take_input().is_empty(), "Ctrl+Shift+C types nothing");
+        // A click clears it.
+        t.handle(Event::Button { id: WINDOW, x: x0, y: y0, button: Left, pressed: true }).expect("press");
+        assert_eq!(t.selected_text(), None);
+        t.handle(Event::Button { id: WINDOW, x: x0, y: y0, button: Left, pressed: false }).expect("release");
+
+        // Pasting: line breaks become Enter, escape sequences cannot ride along.
+        key(&mut t, keys::V, mods::CTRL | mods::SHIFT, None);
+        assert_eq!(clip(t.take_requests()), [Request::RequestPaste { id: WINDOW, serial: 1 }]);
+        let paste = |serial, text: &[u8]| Event::Paste {
+            id: WINDOW,
+            serial,
+            total: text.len() as u32,
+            offset: 0,
+            bytes: text.to_vec(),
+        };
+        t.handle(paste(1, b"a\r\nb\nc\x1b[201~d")).expect("paste");
+        assert_eq!(t.take_input(), b"a\rb\rc[201~d");
+        t.feed(b"\x1b[?2004h");
+        key(&mut t, keys::INSERT, mods::SHIFT, None);
+        assert_eq!(clip(t.take_requests()), [Request::RequestPaste { id: WINDOW, serial: 2 }]);
+        t.handle(paste(1, b"stale")).expect("an old serial");
+        t.handle(paste(2, b"")).expect("nothing to paste");
+        assert!(t.take_input().is_empty());
+        key(&mut t, keys::INSERT, mods::SHIFT, None);
+        t.take_requests();
+        t.handle(paste(3, b"x")).expect("paste");
+        assert_eq!(t.take_input(), b"\x1b[200~x\x1b[201~");
+
+        // OSC 52 sets the clipboard.
+        t.feed(b"\x1b]52;c;aGk=\x07");
+        assert_eq!(
+            clip(t.take_requests()),
+            [Request::SetClipboard { id: WINDOW, total: 2, offset: 0, bytes: b"hi".to_vec() }]
+        );
+
+        // With SGR mouse reports on, the pointer goes to the program.
+        t.feed(b"\x1b[?1002h\x1b[?1006h");
+        let (x, y) = at(2, 3);
+        t.handle(Event::Button { id: WINDOW, x, y, button: Left, pressed: true }).expect("press");
+        t.handle(Event::Motion { id: WINDOW, x: x + 8, y, buttons: Left.bit() }).expect("drag");
+        t.handle(Event::Motion { id: WINDOW, x: x + 16, y, buttons: 0 }).expect("move: not reported in 1002");
+        t.handle(Event::Button { id: WINDOW, x, y, button: Left, pressed: false }).expect("release");
+        assert_eq!(t.take_input(), b"\x1b[<0;3;4M\x1b[<32;4;4M\x1b[<0;3;4m");
+        assert_eq!(t.selected_text(), None, "no selection while reporting");
     }
 
     #[test]

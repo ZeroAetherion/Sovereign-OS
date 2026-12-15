@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
+//! `virtue-compat doctor`: what a program needs and whether this machine
+//! has it. Kernel gaps are named by their upstream issue, so the report
+//! says what to wait for rather than what to work around.
+
+use std::io;
+use std::path::Path;
+
+use crate::layout::{BASH, CA_BUNDLE, DATA, Layout, MUSL_LIBC, MUSL_LOADER};
+
+/// What the checks ask of the machine (the real one or a test's).
+pub trait Machine {
+    /// Whether `path` exists.
+    fn exists(&self, path: &Path) -> bool;
+    /// Bind and drop an `AF_INET` socket on `127.0.0.1` (PUI-27).
+    fn inet_loopback(&self) -> io::Result<()>;
+    /// Make and remove a symbolic link in a scratch directory (PUI-34).
+    fn symlink(&self) -> io::Result<()>;
+    /// Set a scratch file's modification time (`utimensat`, PUI-29).
+    fn set_times(&self) -> io::Result<()>;
+}
+
+/// One check's outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// What was checked.
+    pub what: &'static str,
+    /// Whether it is there.
+    pub ok: bool,
+    /// What it found or what is missing (and why).
+    pub detail: String,
+}
+
+fn check(what: &'static str, ok: bool, yes: impl Into<String>, no: impl Into<String>) -> Check {
+    Check { what, ok, detail: if ok { yes.into() } else { no.into() } }
+}
+
+fn kernel(what: &'static str, r: io::Result<()>, gap: &str) -> Check {
+    match r {
+        Ok(()) => check(what, true, "works", ""),
+        Err(e) => check(what, false, "", format!("{e} ({gap})")),
+    }
+}
+
+/// Every check for running `name` under `layout`.
+pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
+    let tree = "the virtue-compat tree is not on this image yet";
+    let installed = layout.find(name, |p| m.exists(p));
+    vec![
+        check(
+            "musl loader",
+            m.exists(Path::new(MUSL_LOADER)) && m.exists(Path::new(MUSL_LIBC)),
+            format!("{MUSL_LOADER}, {MUSL_LIBC}"),
+            format!("{MUSL_LOADER} or {MUSL_LIBC} missing: {tree}"),
+        ),
+        check("bash (brush)", m.exists(Path::new(BASH)), BASH, format!("{BASH} missing: {tree}")),
+        check("CA certificates", m.exists(Path::new(CA_BUNDLE)), CA_BUNDLE, format!("{CA_BUNDLE} missing: {tree}")),
+        check(
+            "program",
+            installed.is_some(),
+            installed.map(|p| p.display().to_string()).unwrap_or_default(),
+            format!("{name} is not installed (virtue-compat install {name} --from FILE --manifest MANIFEST)"),
+        ),
+        check(
+            "home",
+            layout.persistent,
+            format!("{} (kept across boots)", layout.home.display()),
+            format!(
+                "{} is on the RAM root: installs and sign-ins are gone at power-off ({})",
+                layout.home.display(),
+                if m.exists(Path::new(DATA)) {
+                    "decision D3: no tokens on the stick until #27c's encryption is settled"
+                } else {
+                    "no data volume yet, #27c"
+                }
+            ),
+        ),
+        kernel("AF_INET loopback", m.inet_loopback(), "PUI-27, ZeroAetherion/Aetherion#29"),
+        kernel("symbolic links", m.symlink(), "PUI-34, ZeroAetherion/Aetherion#30"),
+        kernel("file times", m.set_times(), "PUI-29, ZeroAetherion/Aetherion#33"),
+        check("Landlock", false, "", "not available yet (PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"),
+    ]
+}
+
+/// The report: one line per check, `ok` or `missing`.
+pub fn report(checks: &[Check]) -> String {
+    checks.iter().map(|c| format!("{:<8} {:<17} {}\n", if c.ok { "ok" } else { "missing" }, c.what, c.detail)).collect()
+}
+
+/// The real machine, through std (no `unsafe`, no SDK call).
+#[derive(Debug)]
+pub struct Real {
+    /// A scratch directory the probes may use (removed after each).
+    pub scratch: std::path::PathBuf,
+}
+
+impl Real {
+    fn scratch(&self, tag: &str) -> io::Result<std::path::PathBuf> {
+        let dir = self.scratch.join(format!("virtue-compat-doctor-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+}
+
+impl Machine for Real {
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn inet_loopback(&self) -> io::Result<()> {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).map(drop)
+    }
+
+    fn symlink(&self) -> io::Result<()> {
+        let dir = self.scratch("link")?;
+        let r = std::os::unix::fs::symlink("target", dir.join("link"));
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+
+    fn set_times(&self) -> io::Result<()> {
+        let dir = self.scratch("times")?;
+        let r = std::fs::File::create(dir.join("f"))
+            .and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)));
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    struct Fake {
+        files: BTreeSet<&'static str>,
+        inet: bool,
+    }
+
+    impl Machine for Fake {
+        fn exists(&self, path: &Path) -> bool {
+            path.to_str().is_some_and(|p| self.files.contains(p))
+        }
+        fn inet_loopback(&self) -> io::Result<()> {
+            if self.inet { Ok(()) } else { Err(io::Error::from_raw_os_error(97)) }
+        }
+        fn symlink(&self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(38))
+        }
+        fn set_times(&self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn todays_guest_and_a_ready_one() {
+        let guest = Fake { files: BTreeSet::new(), inet: false };
+        let c = checks(&guest, &Layout::ram(), "claude");
+        let r = report(&c);
+        assert!(r.contains("missing  musl loader"), "{r}");
+        assert!(r.contains("claude is not installed"), "{r}");
+        assert!(r.contains("PUI-27, ZeroAetherion/Aetherion#29"), "{r}");
+        assert!(r.contains("PUI-34, ZeroAetherion/Aetherion#30"), "{r}");
+        assert!(r.contains("ok       file times"), "{r}");
+        assert!(r.contains("no data volume yet, #27c"), "{r}");
+        let ready = Fake {
+            files: [MUSL_LOADER, MUSL_LIBC, BASH, CA_BUNDLE, DATA, "/var/lib/virtue-compat/home/.local/bin/claude"]
+                .into_iter()
+                .collect(),
+            inet: true,
+        };
+        let c = checks(&ready, &Layout::ram(), "claude");
+        let missing: Vec<_> = c.iter().filter(|c| !c.ok).map(|c| c.what).collect();
+        assert_eq!(missing, ["home", "symbolic links", "Landlock"]);
+        assert!(report(&c).contains("decision D3"));
+    }
+}

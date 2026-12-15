@@ -12,7 +12,9 @@
 //!   rectangles, blits, text and 1-bit masks;
 //! * [`Damage`]: the changed areas of a frame, merged and capped;
 //! * [`font`]: the Spleen bitmap fonts (8x16, 12x24, 16x32), baked in by
-//!   `cargo xtask fonts`.
+//!   `cargo xtask fonts`;
+//! * [`symbol`]: the dingbats and shapes terminal programs use that Spleen
+//!   lacks, drawn by code at any cell size.
 //!
 //! Every pixel a drawing call produces depends only on its arguments and
 //! the clip, so redrawing any damaged area gives the same pixels as a full
@@ -26,6 +28,7 @@ mod damage;
 pub mod font;
 mod geom;
 mod image;
+pub mod symbol;
 
 pub use canvas::{Canvas, rounded_inset};
 pub use color::Color;

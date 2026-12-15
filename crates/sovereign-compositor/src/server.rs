@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use sovereign_gfx::Rect;
-use sovereign_wire::{Area, Event, MAX_DAMAGE, MIN_VERSION, Request, VERSION};
+use sovereign_wire::{Area, Assembly, Event, MAX_DAMAGE, MIN_VERSION, Request, VERSION, paste_chunks};
 
 use crate::desktop::Desktop;
 
@@ -70,12 +70,16 @@ struct Client<P> {
     out: Vec<Event>,
     /// Pixels copied out of its surfaces since the last [`Server::route`].
     copied: u64,
+    /// A clipboard text arriving in chunks.
+    clip: Assembly,
 }
 
 /// Every connected client.
 pub struct Server<P> {
     clients: BTreeMap<u32, Client<P>>,
     next: u32,
+    /// Now (ms, monotonic), for the paste gate.
+    now: u64,
 }
 
 impl<P> std::fmt::Debug for Server<P> {
@@ -86,7 +90,7 @@ impl<P> std::fmt::Debug for Server<P> {
 
 impl<P> Default for Server<P> {
     fn default() -> Self {
-        Self { clients: BTreeMap::new(), next: 1 }
+        Self { clients: BTreeMap::new(), next: 1, now: 0 }
     }
 }
 
@@ -100,9 +104,24 @@ impl<P: Pixels> Server<P> {
     pub fn connect(&mut self) -> u32 {
         let id = self.next;
         self.next += 1;
-        self.clients
-            .insert(id, Client { name: None, version: 0, windows: BTreeMap::new(), out: Vec::new(), copied: 0 });
+        self.clients.insert(
+            id,
+            Client {
+                name: None,
+                version: 0,
+                windows: BTreeMap::new(),
+                out: Vec::new(),
+                copied: 0,
+                clip: Assembly::new(),
+            },
+        );
         id
+    }
+
+    /// The time requests are handled at (ms, the clock [`Desktop::handle`]
+    /// gets).
+    pub fn set_now(&mut self, now: u64) {
+        self.now = now;
     }
 
     /// Client `client` is gone: its windows and menu entries go too.
@@ -280,6 +299,24 @@ impl<P: Pixels> Server<P> {
                     return Err(format!("minimum {min_width}x{min_height} for a {}x{} window", w.width, w.height));
                 }
                 desktop.set_resizable(w.id, min_width, min_height);
+                Ok(())
+            }
+            Request::SetClipboard { id, total, offset, bytes } => {
+                if c.version < 4 {
+                    return Err(format!("SetClipboard needs protocol 4 (the client said {})", c.version));
+                }
+                let text = c.clip.push(total, offset, &bytes)?;
+                if let (Some(text), Some(w)) = (text, c.windows.get(&id)) {
+                    desktop.set_clipboard(w.id, text);
+                }
+                Ok(())
+            }
+            Request::RequestPaste { id, serial } => {
+                if c.version < 4 {
+                    return Err(format!("RequestPaste needs protocol 4 (the client said {})", c.version));
+                }
+                let text = c.windows.get(&id).and_then(|w| desktop.take_paste(w.id, self.now)).unwrap_or_default();
+                c.out.extend(paste_chunks(id, serial, &text));
                 Ok(())
             }
         }
@@ -518,6 +555,69 @@ mod tests {
         assert_eq!(s.take_events(c3), [Event::Welcome { version: 2, width: 1280, height: 800 }]);
         window(&mut s, &mut d, c3, 1, 0);
         assert!(s.handle(&mut d, c3, Request::Resizable { id: 1, min_width: 1, min_height: 1 }, None).is_err());
+    }
+
+    #[test]
+    fn the_clipboard_is_set_by_the_focused_window_and_pasted_after_a_press() {
+        use sovereign_wire::{MAX_CHUNK, clipboard_chunks};
+        let mut d = Desktop::new(1280, 800);
+        let mut s = Server::<Mem>::new();
+        let a = hello(&mut s, &mut d);
+        let b = hello(&mut s, &mut d);
+        window(&mut s, &mut d, a, 1, 0);
+        window(&mut s, &mut d, b, 1, 0); // b's window is on top
+        s.route(&mut d);
+        let (_, _) = (s.take_events(a), s.take_events(b));
+        let text = "copied ✔ ".repeat(MAX_CHUNK / 4);
+        // A window without the keyboard cannot set it.
+        for r in clipboard_chunks(1, &text).expect("fits") {
+            s.handle(&mut d, a, r, None).expect("chunk");
+        }
+        assert_eq!(d.clipboard(), "");
+        for r in clipboard_chunks(1, &text).expect("fits") {
+            s.handle(&mut d, b, r, None).expect("chunk");
+        }
+        assert_eq!(d.clipboard(), text);
+        assert!(d.take_log().iter().any(|l| l == &format!("clipboard: {} bytes from 'W1'", text.len())));
+        // Pasting: refused without a recent press in the window...
+        s.set_now(10_000);
+        let paste = |serial| Request::RequestPaste { id: 1, serial };
+        s.handle(&mut d, b, paste(1), None).expect("paste");
+        assert_eq!(s.take_events(b), [Event::Paste { id: 1, serial: 1, total: 0, offset: 0, bytes: vec![] }]);
+        // ...answered once within a second of one...
+        d.handle(Input::Key { code: 30, pressed: true }, 10_000);
+        d.handle(Input::Key { code: 30, pressed: false }, 10_050);
+        s.route(&mut d);
+        s.take_events(b);
+        s.set_now(10_900);
+        s.handle(&mut d, b, paste(2), None).expect("paste");
+        let mut got = Assembly::new();
+        let mut whole = None;
+        for e in s.take_events(b) {
+            let Event::Paste { id: 1, serial: 2, total, offset, bytes } = e else { panic!("{e:?}") };
+            whole = got.push(total, offset, &bytes).expect("in order");
+        }
+        assert_eq!(whole.as_deref(), Some(text.as_str()));
+        // ...and only once per press; a late one and another window get nothing.
+        s.handle(&mut d, b, paste(3), None).expect("paste");
+        assert!(matches!(s.take_events(b).as_slice(), [Event::Paste { total: 0, .. }]));
+        d.handle(Input::Key { code: 30, pressed: true }, 20_000);
+        s.set_now(21_001);
+        s.handle(&mut d, b, paste(4), None).expect("paste");
+        assert!(s.take_events(b).iter().any(|e| matches!(e, Event::Paste { total: 0, .. })));
+        d.handle(Input::Key { code: 30, pressed: false }, 21_002);
+        d.handle(Input::Key { code: 30, pressed: true }, 22_000);
+        s.set_now(22_000);
+        s.handle(&mut d, a, paste(5), None).expect("paste");
+        assert!(s.take_events(a).iter().any(|e| matches!(e, Event::Paste { total: 0, .. })), "not focused");
+        // Out-of-order chunks are a protocol error; protocol 3 clients have no clipboard.
+        let bad = Request::SetClipboard { id: 1, total: 10, offset: 4, bytes: b"ab".to_vec() };
+        assert!(s.handle(&mut d, b, bad, None).is_err());
+        let old = s.connect();
+        s.handle(&mut d, old, Request::Hello { version: 3, name: "old".into() }, None).expect("v3 hello");
+        assert!(s.handle(&mut d, old, paste(1), None).is_err());
+        let set = Request::SetClipboard { id: 1, total: 0, offset: 0, bytes: vec![] };
+        assert!(s.handle(&mut d, old, set, None).is_err());
     }
 
     #[test]

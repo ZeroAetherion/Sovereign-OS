@@ -210,7 +210,17 @@ pub struct Desktop {
     log: Vec<String>,
     events: Vec<(u32, Event)>,
     exit: Option<Handoff>,
+    /// The clipboard (wire v4): text only, in RAM.
+    clipboard: String,
+    /// The time of the input being handled (ms, monotonic).
+    now: u64,
+    /// The window the last key or button press went to, and when: the one
+    /// paste it allows ([`Desktop::take_paste`]).
+    pressed: Option<(u32, u64)>,
 }
+
+/// How long after a key or button press its window may read the clipboard.
+pub const PASTE_WINDOW_MS: u64 = 1000;
 
 impl std::fmt::Debug for Desktop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -258,6 +268,9 @@ impl Desktop {
             log: Vec::new(),
             events: Vec::new(),
             exit: None,
+            clipboard: String::new(),
+            now: 0,
+            pressed: None,
         };
         d.damage.add_screen();
         d
@@ -927,8 +940,51 @@ impl Desktop {
     fn send(&mut self, id: u32, event: impl FnOnce(u32) -> Event) {
         if let Some(w) = self.find(id) {
             let (owner, cid) = (w.owner, w.cid);
-            self.events.push((owner, event(cid)));
+            let ev = event(cid);
+            if matches!(
+                ev,
+                Event::Key { state: KeyState::Pressed | KeyState::Repeated, .. } | Event::Button { pressed: true, .. }
+            ) {
+                self.pressed = Some((id, self.now));
+            }
+            self.events.push((owner, ev));
         }
+    }
+
+    // ---- clipboard (wire v4) ------------------------------------------
+
+    /// The clipboard's text.
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    /// Window `id` sets the clipboard: only while it has the keyboard (the
+    /// Quick Box closed). Logged by size and window, never by content.
+    pub fn set_clipboard(&mut self, id: u32, text: String) -> bool {
+        let name = self.name(id);
+        if self.quick.is_some() || self.top_id() != Some(id) {
+            self.log.push(format!("clipboard: '{name}' does not have the keyboard; not set"));
+            return false;
+        }
+        self.log.push(format!("clipboard: {} bytes from '{name}'", text.len()));
+        self.clipboard = text;
+        true
+    }
+
+    /// The clipboard for window `id` at `now`, if it may read it: it has
+    /// the keyboard and a key or button press reached it within
+    /// [`PASTE_WINDOW_MS`]. Each press allows one paste.
+    pub fn take_paste(&mut self, id: u32, now: u64) -> Option<String> {
+        let recent = self.pressed.is_some_and(|(w, t)| w == id && now.saturating_sub(t) <= PASTE_WINDOW_MS);
+        if self.quick.is_some() || self.top_id() != Some(id) || !recent {
+            let name = self.name(id);
+            self.log.push(format!("paste: refused for '{name}' (no key or click in it within {PASTE_WINDOW_MS} ms)"));
+            return None;
+        }
+        self.pressed = None;
+        let name = self.name(id);
+        self.log.push(format!("paste: {} bytes to '{name}'", self.clipboard.len()));
+        Some(self.clipboard.clone())
     }
 
     /// Damage what a focus change repaints (both title bars and the bar)
@@ -1163,7 +1219,15 @@ impl Desktop {
             _ => {}
         }
         let Some(q) = self.quick.as_mut() else { return };
-        match q.key(&p, state == KeyState::Repeated) {
+        // Ctrl+V (Ctrl+Shift+V) or Shift+Insert pastes the clipboard into
+        // the field: the compositor's own, so no client reads it.
+        let paste = (p.code == keys::V && p.mods.ctrl && !p.mods.alt) || (p.code == keys::INSERT && p.mods.shift);
+        let action = if paste {
+            if state == KeyState::Pressed { q.paste(&self.clipboard) } else { Action::None }
+        } else {
+            q.key(&p, state == KeyState::Repeated)
+        };
+        match action {
             Action::None => {}
             Action::Edited => {
                 let f = self.quick_layout().field;
@@ -1183,6 +1247,7 @@ impl Desktop {
 
     /// Apply one input event at `now` (ms, monotonic).
     pub fn handle(&mut self, input: Input, now: u64) {
+        self.now = now;
         match input {
             Input::Motion { dx, dy } => {
                 let moved = self.motion(dx, dy);
@@ -1333,6 +1398,7 @@ impl Desktop {
 
     /// Run timers due at `now` (key repeat).
     pub fn tick(&mut self, now: u64) {
+        self.now = now;
         for p in self.keyboard.due(now) {
             self.key(p, KeyState::Repeated);
         }

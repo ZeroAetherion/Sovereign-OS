@@ -1,0 +1,31 @@
+[package]
+name = "virtue-compat"
+description = "Sovereign OS compatibility layer (the Virtues, rank 5 of the Nine-Choir Kingdom): runs foreign Linux programs such as the vendor's claude CLI in their own tree, environment and capability scope; virtue-compat (install, run, list, doctor), xdg-open and the claude front"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "virtue-compat"
+path = "src/main.rs"
+
+[[bin]]
+name = "xdg-open"
+path = "src/bin/xdg-open.rs"
+
+[[bin]]
+name = "claude"
+path = "src/bin/claude.rs"
+
+[dependencies]
+sovereign-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

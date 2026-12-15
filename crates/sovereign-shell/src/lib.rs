@@ -4,7 +4,9 @@
 //!
 //! The desktop shell: the compositor's first client. It gives the Apps
 //! menu its entries and runs the two built-in apps, Welcome (what the
-//! desktop can do, with a button per app) and Notes (a scratch text area),
+//! desktop can do, with a button per app) and Notes (a scratch text area;
+//! Ctrl+C copies all of it, Ctrl+V pastes, through the compositor's
+//! clipboard, `sovereign-wire` v4),
 //! each in a window drawn here and shown by the compositor. Terminal and
 //! Monitor are programs of their own (`/bin/sovereign-terminal`,
 //! `/bin/sovereign-monitor`): choosing one asks the binary to start it
@@ -29,7 +31,9 @@
 
 use sovereign_gfx::color::{Color, rgb};
 use sovereign_gfx::{Damage, Font, Image, Rect};
-use sovereign_wire::{Area, Event, KeyState, LaunchEntry, PointerButton, Request, VERSION};
+use sovereign_wire::{
+    Area, Assembly, Event, KeyState, LaunchEntry, PointerButton, Request, VERSION, clipboard_chunks, mods,
+};
 
 /// The name the shell gives the compositor.
 pub const NAME: &str = "sovereign-shell";
@@ -53,6 +57,8 @@ pub const BUTTON_PRESSED_TEXT: Color = rgb(0xff, 0xff, 0xff);
 mod keys {
     pub const BACKSPACE: u16 = 14;
     pub const ENTER: u16 = 28;
+    pub const C: u16 = 46;
+    pub const V: u16 = 47;
 }
 
 /// An app of the Apps menu; its value is its entry id.
@@ -186,6 +192,9 @@ pub struct Shell {
     out: Vec<Request>,
     log: Vec<String>,
     spawns: Vec<App>,
+    /// A paste arriving, and the serial of the one asked for last.
+    paste: Assembly,
+    paste_serial: u32,
 }
 
 impl std::fmt::Debug for Shell {
@@ -211,6 +220,8 @@ impl Shell {
             out: vec![Request::Hello { version: VERSION, name: NAME.into() }],
             log: Vec::new(),
             spawns: Vec::new(),
+            paste: Assembly::new(),
+            paste_serial: 0,
         }
     }
 
@@ -293,9 +304,16 @@ impl Shell {
                     w.focused = focused;
                 }
             }
-            Event::Key { id, code, state, ch, .. } => {
+            Event::Key { id, code, state, ch, mods } => {
                 if state != KeyState::Released {
-                    self.key(id, code, ch);
+                    self.key(id, code, ch, mods);
+                }
+            }
+            Event::Paste { id, serial, total, offset, bytes } if serial == self.paste_serial => {
+                match self.paste.push(total, offset, &bytes) {
+                    Ok(Some(text)) => self.type_text(id, &text),
+                    Ok(None) => {}
+                    Err(e) => self.log.push(format!("paste: {e}")),
                 }
             }
             Event::Motion { id, x, y, .. } => self.pointer(id, Some((x, y)), None),
@@ -305,7 +323,7 @@ impl Shell {
             }
             // Welcome and Notes have a fixed size (never `Resizable`), so the
             // compositor never configures them.
-            Event::Button { .. } | Event::Scroll { .. } | Event::Configure { .. } => {}
+            Event::Button { .. } | Event::Scroll { .. } | Event::Configure { .. } | Event::Paste { .. } => {}
             Event::Closed { id } => self.windows.retain(|w| w.id != id),
             Event::Done { id, .. } => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -387,9 +405,21 @@ impl Shell {
         self.windows.push(win);
     }
 
-    fn key(&mut self, id: u32, code: u16, ch: Option<char>) {
+    fn key(&mut self, id: u32, code: u16, ch: Option<char>, held: u8) {
         let Some(m) = self.m else { return };
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.app == App::Notes) else { return };
+        if held & (mods::CTRL | mods::ALT | mods::META) == mods::CTRL {
+            if code == keys::C
+                && let Some(chunks) = clipboard_chunks(id, &w.text)
+            {
+                self.out.extend(chunks);
+                self.log.push(format!("Notes: copied {} bytes", w.text.len()));
+            } else if code == keys::V {
+                self.paste_serial = self.paste_serial.wrapping_add(1);
+                self.out.push(Request::RequestPaste { id, serial: self.paste_serial });
+            }
+            return;
+        }
         let changed = match (code, ch) {
             (keys::BACKSPACE, _) => w.text.pop().is_some(),
             (keys::ENTER, _) if w.text.len() < NOTES_MAX => {
@@ -403,6 +433,29 @@ impl Shell {
             _ => false,
         };
         if changed {
+            paint(&m, w);
+            w.damage.add_screen();
+        }
+    }
+}
+
+impl Shell {
+    /// Pasted text into Notes: up to its limit, line breaks kept, other
+    /// control characters dropped.
+    fn type_text(&mut self, id: u32, text: &str) {
+        let Some(m) = self.m else { return };
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.app == App::Notes) else { return };
+        let before = w.text.len();
+        for c in text.replace("\r\n", "\n").chars() {
+            let c = if c == '\r' { '\n' } else { c };
+            if w.text.len() + c.len_utf8() > NOTES_MAX {
+                break;
+            }
+            if c == '\n' || !c.is_control() {
+                w.text.push(c);
+            }
+        }
+        if w.text.len() != before {
             paint(&m, w);
             w.damage.add_screen();
         }
@@ -529,9 +582,27 @@ mod tests {
         s.handle(Event::Key { id: 2, code: 45, state: KeyState::Released, mods: 0, ch: None }).expect("key");
         key(&mut s, 2, 1, Some('\u{1b}'));
         assert_eq!(s.notes_text(), Some("Hi\nx"));
+        // Ctrl+C copies the note, Ctrl+V asks for the clipboard and types it.
+        s.take_requests();
+        let ctrl = |s: &mut Shell, code| {
+            s.handle(Event::Key { id: 2, code, state: KeyState::Pressed, mods: mods::CTRL, ch: None }).expect("key")
+        };
+        ctrl(&mut s, keys::C);
+        assert_eq!(
+            s.take_requests()[0],
+            Request::SetClipboard { id: 2, total: 4, offset: 0, bytes: b"Hi\nx".to_vec() }
+        );
+        ctrl(&mut s, keys::V);
+        assert_eq!(s.take_requests(), [Request::RequestPaste { id: 2, serial: 1 }]);
+        let text = b" pasted\r\nline\x07";
+        s.handle(Event::Paste { id: 2, serial: 1, total: text.len() as u32, offset: 0, bytes: text.to_vec() })
+            .expect("paste");
+        assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
+        s.handle(Event::Paste { id: 2, serial: 0, total: 1, offset: 0, bytes: b"z".to_vec() }).expect("stale");
+        assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
         // Welcome ignores typing.
         key(&mut s, 1, 30, Some('a'));
-        assert_eq!(s.notes_text(), Some("Hi\nx"));
+        assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
         // Closed by the user: forgotten, opened afresh next time.
         s.handle(Event::Closed { id: 2 }).expect("closed");
         assert_eq!(s.window_of(App::Notes), None);

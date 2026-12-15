@@ -606,6 +606,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
     s.step("cat /tmp/term.txt", &[line("terminal-ok")])?;
+    s.step("cat /tmp/clip.txt", &[line("pasted-clip-me-ok")])?;
     // What `stty size` said in the terminal snapped to half the screen: the
     // pty took the resized grid (TIOCSWINSZ).
     s.step("cat /tmp/snap.txt", &[line(&snapped_size)])?;
@@ -669,7 +670,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     }
     s.step("/bin/sh -c 'exit 5'; echo child-$?", &[line("child-5")])?;
     drmtest_steps(s)?;
-    // ^U erases the typed line (the kernel's line discipline).
+    // ^U erases the typed line (the shell's line editor, in raw mode).
     let from = s.log.len();
     println!("xtask: smoke  $ echo erased-$SMOKE ^U echo kept-$SMOKE");
     s.qmp()?.type_text("echo erased-$SMOKE")?;
@@ -678,6 +679,22 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     if has_line(&s.log.since(from), "erased-passed") {
         return Err("^U: the erased line still ran".into());
     }
+    // Editing inside the line and recalling it. The console types no bytes
+    // for the arrow keys yet (Aetherion #34), so the editor's ^ keys: ^H
+    // erases the X, ^A and ^F x5 move after "echo ", "re" is inserted there;
+    // then ^P recalls the line and Enter runs it again.
+    println!("xtask: smoke  $ echo edit-$SMOKEX ^H ^A ^F^F^F^F^F re; ^P");
+    let from = s.log.len();
+    s.qmp()?.type_text("echo edit-$SMOKEX")?;
+    for k in ['h', 'a', 'f', 'f', 'f', 'f', 'f'] {
+        s.qmp()?.ctrl(k)?;
+    }
+    s.qmp()?.type_text("re\n")?;
+    s.wait_for(from, &[line("reedit-passed")], Duration::from_secs(20), "the edited line")?;
+    let from = s.log.len();
+    s.qmp()?.ctrl('p')?;
+    s.qmp()?.type_text("\n")?;
+    s.wait_for(from, &[line("reedit-passed")], Duration::from_secs(20), "the recalled line")?;
     // ^C (ISIG) reaches the foreground child, not the shell; echoed as ^C.
     println!("xtask: smoke  $ /bin/sh -c 'sleep 30'");
     s.qmp()?.type_text("/bin/sh -c 'sleep 30'\n")?;

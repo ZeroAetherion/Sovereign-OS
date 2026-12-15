@@ -98,8 +98,8 @@ fn wire<M: Message>(m: &M) -> Result<M> {
 /// A client program in the model: the shell, or one it started.
 enum App {
     Shell(Shell),
-    Terminal(Terminal),
-    Monitor(Monitor),
+    Terminal(Box<Terminal>),
+    Monitor(Box<Monitor>),
     Files(Box<Files<MemFs>>),
     Browser(Replay),
 }
@@ -303,7 +303,7 @@ impl Model {
     /// The newest monitor.
     pub fn monitor(&self) -> Option<&Monitor> {
         self.clients.iter().rev().find_map(|c| match &c.app {
-            App::Monitor(m) => Some(m),
+            App::Monitor(m) => Some(&**m),
             _ => None,
         })
     }
@@ -312,6 +312,14 @@ impl Model {
     pub fn terminal_grid(&self) -> Option<(usize, usize)> {
         self.clients.iter().rev().find_map(|c| match &c.app {
             App::Terminal(t) if t.image(sovereign_terminal::WINDOW).is_some() => Some(t.screen().size()),
+            _ => None,
+        })
+    }
+
+    /// The newest terminal with a window.
+    pub fn terminal(&self) -> Option<&Terminal> {
+        self.clients.iter().rev().find_map(|c| match &c.app {
+            App::Terminal(t) if t.image(sovereign_terminal::WINDOW).is_some() => Some(&**t),
             _ => None,
         })
     }
@@ -395,8 +403,8 @@ impl Model {
             for app in spawned {
                 busy = true;
                 match app {
-                    ShellApp::Terminal => self.connect(App::Terminal(Terminal::new())),
-                    ShellApp::Monitor => self.connect(App::Monitor(Monitor::new())),
+                    ShellApp::Terminal => self.connect(App::Terminal(Box::new(Terminal::new()))),
+                    ShellApp::Monitor => self.connect(App::Monitor(Box::new(Monitor::new()))),
                     // The shell asks the running file manager (app.fs.browse).
                     ShellApp::Files => self.files_mut().browse(None),
                     ShellApp::Browser => {
@@ -721,6 +729,45 @@ fn from_menu_keys(s: &mut Smoke, ds: &mut Session, label: &str) -> Result {
     Err(format!("Down never highlighted {label} in the Apps menu"))
 }
 
+/// The clipboard (`sovereign-wire` v4), in the focused terminal: Ctrl+L
+/// clears the screen, so `echo clip-me-ok` prints on the second row; a
+/// drag over it and Ctrl+Shift+C copy it (the compositor takes it from the
+/// window with the keyboard), and `echo pasted-` + Ctrl+Shift+V types it
+/// back (answered within a second of the key press) into
+/// `/tmp/clip.txt`, which the console checks.
+fn clipboard_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    println!("xtask: smoke  clipboard: select 'clip-me-ok', Ctrl+Shift+C, echo pasted-<Ctrl+Shift+V> > /tmp/clip.txt");
+    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
+    ds.type_text(s, "echo clip-me-ok\n")?;
+    // Give the shell a moment to print it (nothing is logged).
+    std::thread::sleep(Duration::from_millis(1500));
+    let content = ds.d().window_titled("Terminal").ok_or("no Terminal")?.content;
+    let cell = |ds: &Session, col| -> Result<(i32, i32)> {
+        let t = ds.m.terminal().ok_or("no terminal in the model")?;
+        let (x, y, w, h) = t.cell_rect(col, 1).ok_or("no such cell")?;
+        Ok((content.x + x + w / 2, content.y + y + h / 2))
+    };
+    let from = s.log.len();
+    let (x, y) = cell(ds, 0)?;
+    ds.move_to(s, x, y)?;
+    ds.button(s, true)?;
+    let (x, y) = cell(ds, 9)?;
+    ds.move_to(s, x, y)?;
+    ds.button(s, false)?;
+    ds.chord(s, &["ctrl", "shift", "c"], &[keys::LEFTCTRL, keys::LEFTSHIFT, 46])?;
+    s.wait_for(
+        from,
+        &[text("sovereign-terminal: copied 10 bytes"), line_of("clipboard: 10 bytes from 'Terminal'")],
+        STEP,
+        "a terminal selection copied",
+    )?;
+    let from = s.log.len();
+    ds.type_text(s, "echo pasted-")?;
+    ds.chord(s, &["ctrl", "shift", "v"], &[keys::LEFTCTRL, keys::LEFTSHIFT, 47])?;
+    s.wait_for(from, &[line_of("paste: 10 bytes to 'Terminal'")], STEP, "the clipboard pasted")?;
+    ds.type_text(s, " > /tmp/clip.txt\n")
+}
+
 /// The pid in `sovereign-terminal: started /bin/sovereign-sh (pid N)`.
 fn terminal_shell_pid(log: &str) -> Option<u32> {
     let rest = log.rsplit_once("sovereign-terminal: started /bin/sovereign-sh (pid ")?.1;
@@ -758,11 +805,21 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
         "Terminal from the Welcome button",
     )?;
     ds.expect_screen(s, "terminal")?;
-    // Typed into the terminal: the pty's shell runs it, then exits 3, which
-    // closes the window. (The file is checked from the console later.)
+    // Typed into the terminal and edited with the arrow keys (the shell's
+    // line editor): "echo terminal-k", Left, "o", End, the rest; Up and
+    // Enter run it again. Then `exit 3` closes the window. (The file is
+    // checked from the console later, which proves the edit.)
     let from = s.log.len();
-    println!("xtask: smoke  terminal: echo terminal-ok > /tmp/term.txt; exit 3");
-    ds.type_text(s, "echo terminal-ok > /tmp/term.txt\nexit 3\n")?;
+    println!("xtask: smoke  terminal: echo terminal-k <Left> o <End> > /tmp/term.txt; <Up>; exit 3");
+    ds.type_text(s, "echo terminal-k")?;
+    ds.chord(s, &["left"], &[keys::LEFT])?;
+    ds.type_text(s, "o")?;
+    ds.chord(s, &["end"], &[keys::END])?;
+    ds.type_text(s, " > /tmp/term.txt\n")?;
+    ds.chord(s, &["up"], &[keys::UP])?;
+    ds.type_text(s, "\n")?;
+    clipboard_steps(s, ds)?;
+    ds.type_text(s, "exit 3\n")?;
     s.wait_for(
         from,
         &[text("ended: exit code 3; closing the window"), line_of("closed 'Terminal'")],

@@ -88,7 +88,7 @@ fn run() -> Result<(), String> {
     for line in term.take_log() {
         log!("{line}");
     }
-    let env = [("TERM", "vt100"), ("SOVEREIGN_TERMINAL", "1")];
+    let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("SOVEREIGN_TERMINAL", "1")];
     let (pty, mut child) = pty::spawn(SHELL, &[], &env, size).map_err(|e| format!("{SHELL} on a pty: {e}"))?;
     log!("started {SHELL} (pid {}) on {}, {}x{}", child.id(), pty.path(), size.cols, size.rows);
     flush(&mut conn, &mut term)?;
@@ -136,9 +136,11 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
                 // Programs read it with TIOCGWINSZ (`stty size`); Aetherion
                 // sends no SIGWINCH.
                 pty.resize(WinSize { cols, rows, width, height }).map_err(|e| format!("resize the pty: {e}"))?;
-                log!("resized to {cols}x{rows} cells");
             }
-            term.take_log();
+            // "resized to COLSxROWS cells", "copied N bytes", ...
+            for line in term.take_log() {
+                log!("{line}");
+            }
         }
         if ready.contains(&PTY) {
             let mut taken = 0;
