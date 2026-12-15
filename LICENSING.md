@@ -73,7 +73,9 @@ is at `https://github.com/ZeroAetherion/Aetherion`), Limine (`BSD-2-Clause`) and
 Sovereign Browser bundle (`MPL-2.0` and its components' licenses, listed in its SBOM and
 `LICENSES.txt`). Keep their license texts with the image: every image built by `cargo xtask`
 already carries them in `/usr/share/licenses/` (`sovereign-os/`, `aetherion/`, `limine/`,
-`spleen/`), and the browser's in `/usr/share/sovereign-browser/`.
+`spleen/`, `rust/`), and the browser's in `/usr/share/sovereign-browser/`.
+`/usr/share/licenses/sovereign-os/THIRD_PARTY_LICENSES.txt` lists every third-party crate compiled
+into the image's programs, and the Rust runtime they link, with all their license texts.
 
 ## What user space may depend on
 

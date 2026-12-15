@@ -179,7 +179,8 @@ pub fn licence_ok_with(expr: &str, extra: &'static [&'static str]) -> Result<boo
     Ok(ok)
 }
 
-fn run(cmd: &mut Command) -> Result<String> {
+/// Run `cmd` and return its standard output.
+pub fn run(cmd: &mut Command) -> Result<String> {
     let out = cmd.output().map_err(|e| format!("cannot run cargo: {e}"))?;
     if !out.status.success() {
         return Err(format!(

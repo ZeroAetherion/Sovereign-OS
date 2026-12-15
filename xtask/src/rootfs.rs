@@ -26,7 +26,7 @@
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
-//! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen}/`  the
+//! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen,rust}/`  the
 //!   licence texts of what the image contains (`licence::image_files`)
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`, `/run` (init's Angel record)

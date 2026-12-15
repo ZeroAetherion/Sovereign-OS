@@ -9,6 +9,20 @@ use crate::{Result, cargo, elf, root, status};
 
 /// User-space target triple.
 pub const TARGET: &str = "x86_64-unknown-linux-musl";
+/// The packages whose programs go on an image.
+pub const PACKAGES: &[&str] = &[
+    "dominion-init",
+    "sovereign-sh",
+    "sovereign-drmtest",
+    "sovereign-compositor",
+    "sovereign-shell",
+    "sovereign-terminal",
+    "sovereign-monitor",
+    "gabriel-net-angel",
+    "sovereign-ai",
+    "sovereign-fs-ux",
+    "sovereign-choir",
+];
 
 /// The built programs.
 #[derive(Debug)]
@@ -58,35 +72,12 @@ pub struct Binaries {
 /// (release, static musl) and check each
 /// is a static, interpreter-free, W^X ELF64 executable.
 pub fn build() -> Result<Binaries> {
-    status(cargo().current_dir(root()).args([
-        "build",
-        "--release",
-        "--target",
-        TARGET,
-        "--package",
-        "dominion-init",
-        "--package",
-        "sovereign-sh",
-        "--package",
-        "sovereign-drmtest",
-        "--package",
-        "sovereign-compositor",
-        "--package",
-        "sovereign-shell",
-        "--package",
-        "sovereign-terminal",
-        "--package",
-        "sovereign-monitor",
-        "--package",
-        "gabriel-net-angel",
-        "--package",
-        "sovereign-ai",
-        "--package",
-        "sovereign-fs-ux",
-        "--package",
-        "sovereign-choir",
-        "--bins",
-    ]))?;
+    let mut c = cargo();
+    c.current_dir(root()).args(["build", "--release", "--target", TARGET]);
+    for p in PACKAGES {
+        c.args(["--package", p]);
+    }
+    status(c.arg("--bins"))?;
     let dir = root().join("target").join(TARGET).join("release");
     let bins = Binaries {
         init: dir.join("dominion-init"),

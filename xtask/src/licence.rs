@@ -64,9 +64,10 @@ const IMAGE_OWN: &[&str] =
 const IMAGE_AETHERION: &[&str] = &["LICENSE", "LICENSING.md"];
 
 /// The licence texts an image carries, `(path on the image, contents)`:
-/// Sovereign OS's own, the Aetherion kernel's, Limine's (its `BOOTX64.EFI`
-/// boots the image) and Spleen's (its glyphs are in every program that
-/// draws text). Limine's and Spleen's are checked against their pinned
+/// Sovereign OS's own with `THIRD_PARTY_LICENSES.txt` (`third_party`), the
+/// Aetherion kernel's, Limine's (its `BOOTX64.EFI` boots the image),
+/// Spleen's (its glyphs are in every program that draws text) and the Rust
+/// standard library's notices from the pinned toolchain. Limine's and Spleen's are checked against their pinned
 /// BLAKE3; the submodule is pinned and pristine (`guard`).
 pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
     let read = |rel: &str| fs::read(root().join(rel)).map_err(|e| format!("{rel}: {e}"));
@@ -75,11 +76,13 @@ pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         out.push((format!("{IMAGE_DIR}/sovereign-os/{name}"), read(rel)?));
     }
+    out.push((format!("{IMAGE_DIR}/sovereign-os/THIRD_PARTY_LICENSES.txt"), crate::third_party::generate()?));
     for name in IMAGE_AETHERION {
         out.push((format!("{IMAGE_DIR}/aetherion/{name}"), read(&format!("kernel/aetherion/{name}"))?));
     }
     out.push((format!("{IMAGE_DIR}/limine/LICENSE"), crate::limine::licence()?));
     out.push((format!("{IMAGE_DIR}/spleen/LICENSE"), crate::fonts::licence()?));
+    out.push((crate::third_party::RUST_NOTICES.to_string(), crate::third_party::rust_notices()?));
     Ok(out)
 }
 

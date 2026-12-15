@@ -23,6 +23,7 @@ mod qmp;
 mod rootfs;
 mod screen;
 mod secrets;
+mod third_party;
 mod tls_serve;
 mod user;
 mod web_serve;
