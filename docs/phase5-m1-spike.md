@@ -90,11 +90,70 @@ confirms each one on the personality itself):**
   terminal (`OSC 11` background colour, primary device attributes `CSI c`, the kitty keyboard query `CSI ? u`); `sovereign-terminal`'s
   `vt::Screen` must answer or ignore them cleanly.
 
+## Follow-up (2026-12-14): the shell and Gemini's runtime
+
+The user staged M1: **M1a** is Claude Code, and **M1b** is Gemini CLI once a
+runtime keeps W^X. GNU bash stays off every image; brush is approved for
+testing as `/bin/bash` inside the `virtue-compat` tree.
+
+**Claude Code's memory (M1a).** Its traces show one executable mapping: its
+own file, read and execute, private. It maps no anonymous executable memory,
+no executable shared memory (a JIT's double mapping) and no memfd, and it
+never `mprotect`s anything executable. With Linux's memory-deny-write-execute
+on (`PR_SET_MDWE`, `REFUSE_EXEC_GAIN`, stricter than Aetherion's W^X because
+it also refuses RW -> RX) it runs. Aetherion's rule costs it nothing.
+
+**brush 0.5.0 as `bash`** (`reubeno/brush`, MIT; every bundled dependency
+MIT, Apache-2.0, BSD, Zlib, Unicode-3.0 or WTFPL; a static musl binary).
+Measured against GNU bash on the host on 41 constructs taken from the two
+CLIs' own shell wrappers: `\builtin`, `${x^^}`, `shopt -q`/`-u`,
+`typeset +x`, `eval` indirection, `>|`, `(*)` patterns, `read -r` loops,
+`declare -f`, `set -o`/`shopt -p` dumps, `[[ ]]`, arrays, process
+substitution, `printf -v`, `trap EXIT`, `source`, extglob, `set -o pipefail`,
+`wait $!`, `-l -c`. Results:
+- 40 of 41 behave the same.
+- The one difference: `jobs -p` in a subshell's `EXIT` trap prints nothing
+  in brush. That is Gemini's wrapper
+  (`( trap 'jobs -p > "$_bgpids_file"' EXIT; CMD )`), so Gemini would not
+  learn of background jobs a command leaves running. To report to brush
+  upstream.
+
+**Gemini CLI's runtime (M1b).** Gemini CLI 0.73.0's bundle was run on three
+runtimes:
+- Deno 2.9.9 with `--v8-flags=--jitless`;
+- Bun 1.4.5 with `JSC_useJIT=0`;
+- Node 22.24.0.
+
+Each run did `--version`, `-p` without a key (the expected "set an Auth
+method" error) and the interface for 25 s. Each runtime was run with
+memory-deny-write-execute on, and without it under `strace`:
+
+| | Without it (strace) | Memory-deny-write-execute on |
+|---|---|---|
+| Node 22 | RWX code pages (V8) | fatal V8 check at start |
+| Deno, `--jitless` | `mprotect` RWX of a 512 MiB code range and small regions | panics at start |
+| Bun, `JSC_useJIT=0` | maps a 1 GiB RWX pool at start; nothing made executable later | **runs**: version, the auth error, the full interface |
+
+Under Bun with the JIT off and memory-deny-write-execute on:
+- **WebAssembly runs** in JSC's interpreter (a module's `add(2,3)` = 5).
+  Gemini needs it for its HTTP client and its tree-sitter command parser.
+- The refused 1 GiB pool is tolerated.
+
+Bun fetches missing npm packages by itself (auto-install) when the
+interface starts; `--no-install` stops that, and the interface still runs.
+
+So M1b can go ahead on Bun with `JSC_useJIT=0 bun --no-install`:
+- Bun is installed by the user, like the CLIs, never shipped. It embeds
+  JavaScriptCore, which is LGPL-2.1 in part.
+- On Aetherion the 1 GiB RWX `mmap` is refused, which is the case measured
+  here.
+- Node and Deno wait.
+
 ## Next steps
 
 1. Trace the musl `claude` with musl's loader built from source.
-2. Check **brush** as `bash` against `claude`'s and Gemini's shell tools
-   (needs a signed-in session: the user's call).
+2. Run both CLIs' shell tools on brush in a signed-in session (the user's
+   call); report the `jobs -p` difference to brush.
 3. The decisive run: `claude --version` on the QEMU guest, then `-p`, under
    `virtue-compat` with the musl loader. Each kernel item above is
    confirmed there before its issue is drafted.
