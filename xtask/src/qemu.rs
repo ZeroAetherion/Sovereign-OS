@@ -561,7 +561,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-browser"),
         ],
     )?;
-    s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.1.0 (Phase 1)\"")])?;
+    s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.4.0 (Phase 4)\"")])?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
