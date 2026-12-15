@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.0.1 (`6824f58`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.1-hardening (`73694ec`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -65,10 +65,14 @@ found by the second bare-metal run on the 9800X3D (v4.0.1) and PUI-26 (Ring
 planning Phase 5's persistence; both were filed for **v4.1.0** on
 2026-12-14 as ZeroAetherion/Aetherion#26 and #27. The branch
 `v4.1-hardening` (`73694ec`, pinned 2026-12-15 ahead of the v4.1.0 tag)
-fixes PUI-25 (#26, pending the 9800X3D run: QEMU has no RTL8125) and the
-first two parts of PUI-26 (#27a read-only USB mass storage, #27b the
-`SOVLOGS` record files written in place); #27c, the persistent AetherionFS
-data volume, stays queued.
+fixes PUI-25 (#26) and the first two parts of PUI-26 (#27a read-only USB
+mass storage, #27b the `SOVLOGS` record files written in place); the
+9800X3D confirmed all three on 2026-12-15 (two boots of the `--dev-probe`
+image, which closed Phase 4). #27c, the persistent AetherionFS data volume,
+stays queued. PUI-32 (`pwritev2`) was found by the `[logs]` smoke stage and
+PUI-33 (`MemTotal` over-counts RAM) by the 9800X3D's flight records; both
+are drafts and not filed, like the `aetherion-bus.md` kind-11 documentation
+note under PUI-26, until the user approves them.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -103,9 +107,10 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | ZeroAetherion/Aetherion#23 |
 | [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | ZeroAetherion/Aetherion#24 |
 | [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | ZeroAetherion/Aetherion#25 |
-| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; bare-metal check on the 9800X3D pending | ZeroAetherion/Aetherion#26 |
-| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**; 26c (persistent AetherionFS data volume) queued | ZeroAetherion/Aetherion#27 (#27a, #27b; #27c queued) |
+| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; confirmed on the 9800X3D (2026-12-15) | ZeroAetherion/Aetherion#26 |
+| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**, confirmed on the 9800X3D (2026-12-15); 26c (persistent AetherionFS data volume) queued | ZeroAetherion/Aetherion#27 (#27a, #27b; #27c queued) |
 | [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-logs-an-error) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` logs `not implemented` | P3 | **Draft (not filed)** | — |
+| [PUI-33](#pui-33-memtotal-counts-the-physical-address-span-not-ram) | `MemTotal` (and `sysinfo`'s `totalram`) counts the physical address span up to the top of RAM, holes included: 34046 MiB on a 32 GiB machine | P3 | **Draft (not filed)** | — |
 
 ---
 
@@ -1257,9 +1262,9 @@ and lists the input devices.
 
 **Priority:** P0 (Phase 4 closes, and Phase 3's deferred gate runs, only
 with live networking on the reference machine).
-**Status: fixed in v4.1-hardening (`73694ec`, pinned 2026-12-15); the
-9800X3D bare-metal run that confirms it is pending** (QEMU has no RTL8125
-model, so only bare metal exercises it). Filed 2026-12-14 as
+**Status: fixed in v4.1-hardening (`73694ec`, pinned 2026-12-15);
+confirmed on the 9800X3D on 2026-12-15** (QEMU has no RTL8125 model, so
+only bare metal exercises it; see "Confirmed on bare metal" below). Filed 2026-12-14 as
 ZeroAetherion/Aetherion#26, `[v4.1.0] RTL8125D (10ec:8125 rev 0c) never
 reaches the network: no out-of-band handover, PHY bring-up or RTL8125D
 start-up, and no XID at boot`.
@@ -1366,13 +1371,26 @@ Since the `73694ec` pin it also writes each boot's record to the stick's
 power-off. No Ring-3 workaround: the fix is the driver's. PUI-23 still keeps
 the new `bring-up:` line out of Ring 3's reach; it shows on the screen.
 
+**Confirmed on bare metal (2026-12-15).** Two boots of the `--dev-probe`
+image on the 9800X3D, each after a Windows session, recorded on the stick
+(`RECORD00.LOG`, `RECORD01.LOG`) and read back with `cargo xtask
+flight-logs`: Aetherion's `rtl8125` driver attached `10ec:8125` rev `0c`
+(subsystem `1458:e000`, `0000:07:00.0`), the link came up at 2500 Mb/s,
+and `gabriel-net-angel` held a DHCP lease (`10.0.0.205/24`, gateway
+`10.0.0.1`) 1.1 s after it started. Over boot 2's 10.5 minutes it
+received 2557 frames and sent 265, none lost or refused by the kernel, and
+Sovereign Browser loaded `https://www.google.com/` over it. Not captured:
+the `bring-up:` line with the XID (PUI-23; no photo of the screen), and
+whether either boot followed a cold power cycle.
+
 ## PUI-26: Ring 3 cannot write USB storage
 
 **Priority:** P1 (Phase 5 needs persistence that never touches the
 machine's Windows NVMe; bare-metal runs need a record that survives
 power-off).
 **Status: parts a and b fixed in v4.1-hardening (`73694ec`, pinned
-2026-12-15); part c (the persistent AetherionFS data volume) queued.**
+2026-12-15) and confirmed on the 9800X3D on 2026-12-15; part c (the
+persistent AetherionFS data volume) queued.**
 Filed 2026-12-14 as ZeroAetherion/Aetherion#27, `[v4.1.0] USB mass
 storage: a log partition and a persistent AetherionFS data volume on the
 boot stick`, worked upstream as #27a, #27b and #27c.
@@ -1400,7 +1418,8 @@ boot stick`, worked upstream as #27a, #27b and #27c.
 - **26c / #27c, queued:** the persistent AetherionFS data partition on the
   boot stick (Phase 5's `/var/lib/virtue-compat`). Not in `73694ec`.
 
-Documentation note for upstream (not a new issue): `docs/abi/aetherion-bus.md`
+Documentation note for upstream (not a new issue; a draft, not filed
+until the user approves it): `docs/abi/aetherion-bus.md`
 section 2 and the `RESTRICT` / `SET_CHILD_SCOPE` rows still list kinds
 1..=10; the code (`virtue-linux/src/caps.rs`, `kind::LAST = LOGS`) and
 `aetherion-logs.md` take kind 11 as well.
@@ -1455,6 +1474,18 @@ eight boots. `cargo xtask flight-logs` unpacks them on the host. `cargo
 xtask ci`'s `[logs]` stage boots such a stick twice on QEMU and checks that
 only `RECORD00.LOG` and `RECORD01.LOG` changed, that the console shell is
 refused the records, and that the foreign NVMe is unchanged.
+
+**Confirmed on bare metal (2026-12-15).** On the 9800X3D, boot 1 wrote
+`RECORD00.LOG` (sequence 1, written twice: at start and at the lease) and
+boot 2 `RECORD01.LOG` (sequence 2, written four times: the changes and the
+5-minute refresh), leaving `RECORD00.LOG` byte-identical; `RECORD02.LOG`
+to `RECORD07.LOG` stayed zero. Copied off read-only on Windows (which
+mounts `SOVLOGS` as a removable FAT32 drive and had added its own
+`System Volume Information` folder before the first boot; Aetherion
+served the record files with it there), both decoded with `cargo xtask
+flight-logs`, every bundle file matching its `MANIFEST.txt`, no MAC
+address. The stick's GPT and ESP were not compared on bare metal (the
+`[logs]` stage checks them on QEMU).
 
 ## Phase 5 M1 checklist: drafts PUI-27 to PUI-31 (not filed)
 
@@ -1580,3 +1611,46 @@ implemented` line, and Sovereign OS's `[logs]` stage log has none.
 **Sovereign side.** Nothing to change: the fallback works, and the guest
 log line is the only symptom. No Ring-3 workaround (such as calling the
 system call directly).
+
+## PUI-33: `MemTotal` counts the physical address span, not RAM
+
+**Priority:** P3 (nothing fails; every memory figure Ring 3 shows is too
+high).
+**Status: draft, not filed** (found 2026-12-15 by the 9800X3D's flight
+records on `v4.1-hardening`, `73694ec`; filed only with the user's
+approval).
+
+**Observed.** The 9800X3D has 32 GiB of RAM (34359738368 bytes, as Windows'
+`Win32_PhysicalMemory` reports on the same machine). On both bare-metal
+boots, `/proc/meminfo` said `MemTotal` = 34046 MiB, about 1278 MiB more
+than is installed; the bare-metal probe only divides the kernel's kB by
+1024. In the kernel, `aetherion-kernel/src/linux.rs` `system()` (line 229)
+sets `mem_total` to `cherub_mm::frames()`'s `bitmap().capacity() * 4096`,
+and `capacity()` (`cherub-mm/src/frame_alloc.rs` line 60) is the number of
+frames the bitmap *tracks* (`words.len() * 64`). The bitmap spans physical
+address 0 up to `top_of_ram` (`cherub-mm/src/lib.rs` line 125: the exclusive
+end of the highest usable or reclaimable range). So the total counts the
+PCI/MMIO hole below 4 GiB (whose RAM the firmware remaps above 4 GiB, which
+on this AM5 board is about 1.25 GiB), firmware-reserved ranges and the
+rounding to 64 frames as memory. `procfs.rs` (line 83) prints it as
+`MemTotal`, and `sysinfo(2)`'s `totalram` (`syscalls.rs` line 742) reports
+the same figure. `MemFree`/`MemAvailable` come from `free_frames()` and look
+right (31678 MiB available after boot).
+
+**Why Sovereign OS needs it.** The bar's RAM tray, Monitor, the Workload
+Decks' hardware profile and the bare-metal probe show the kernel's
+figures: the machine appears to have 33.2 GiB, and "used" (total minus
+available) is about 1.25 GiB higher than it is.
+
+**Proposed change.** Count usable frames, not the span: `MemTotal` and
+`totalram` = the usable (plus reclaimed) ranges of the memory map, as
+Linux's `totalram_pages` (which also leaves out memory the kernel reserved
+for itself). The bitmap can keep spanning `top_of_ram`.
+
+**How to accept.** On the 9800X3D, `MemTotal` is at most 32768 MiB (Linux
+on the same machine reports about 31 GiB); a QEMU guest with `-m 2G`
+reports at most 2048 MiB; a host test on a memory map with a hole below
+4 GiB.
+
+**Sovereign side.** Nothing to change: Ring 3 shows what the kernel
+reports. No Ring-3 correction (such as subtracting a guessed hole).

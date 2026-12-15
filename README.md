@@ -23,10 +23,12 @@ Sovereign OS boots from a read-only USB stick into a graphical desktop with:
 All of it runs as safe Rust in Ring 3, on a kernel that is pinned to a tagged
 release and never patched here.
 
-> **Status:** Phase 4 of 5 is in progress on branch `phase-4-fs-servo`.
-> Phases 1-3 are complete and tagged. Every commit passes `cargo xtask ci`:
+> **Status:** Phases 1-4 are complete and tagged (`phase-4-complete`,
+> 2026-12-15); Phase 5 is next. Every commit passes `cargo xtask ci`:
 > host tests, and pixel-exact QEMU smoke tests on emulated Intel and AMD
-> machines. It has booted on the reference desktop (AMD Ryzen 7 9800X3D).
+> machines. On the reference desktop (AMD Ryzen 7 9800X3D) it runs the
+> desktop, Sovereign Browser over the onboard 2.5 GbE network, and the
+> assistant.
 
 ---
 
@@ -186,8 +188,8 @@ The workspace has about 45,000 lines of Rust and about 280 host unit tests.
 | 1 | Bare-metal boot: Limine USB → kernel → init → interactive shell | Complete (`phase-1-complete`) |
 | 2 | Graphical desktop: compositor, client windows, terminal, monitor | Complete (`phase-2-complete`) |
 | 3 | Native networking, TLS, the Quick Box and the tiered assistant | Complete (`phase-3-complete`) |
-| 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | In progress: milestones 1-4 done and green in CI; two bare-metal runs done; the RTL8125D network fix and the boot stick's log partition are pinned (Aetherion `v4.1-hardening`); final bare-metal run pending |
-| 5 | Compatibility (`virtue-compat`): run existing static Linux programs, starting with standalone command-line tools | Planned |
+| 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | Complete (`phase-4-complete`): verified on the 9800X3D (2.5 GbE networking, Sovereign Browser loading a live HTTPS site, the assistant's `/probe` and audit chain, boot records kept on the stick's log partition); this run also closed Phase 3's bare-metal gate |
+| 5 | Compatibility (`virtue-compat`): run existing static Linux programs, starting with standalone command-line tools | Next |
 
 The kernel is pinned at **Aetherion `v4.1-hardening`** (`73694ec`, ahead of
 the v4.1.0 tag). Gaps found in the kernel are
