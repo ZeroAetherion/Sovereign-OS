@@ -3,7 +3,7 @@
 //! here.
 //!
 //! The browser (Servo, MPL-2.0, with SpiderMonkey's C++) is built in its
-//! own repository (`Zero19-85/sovereign-browser`, `tools/build.sh` +
+//! own repository (`ZeroAetherion/sovereign-browser`, `tools/build.sh` +
 //! `tools/release.sh`). A release is a set of plain files described by its
 //! `MANIFEST` (`sha256  size  path` per file). This module pins the
 //! MANIFEST's SHA-256 ([`MANIFEST_SHA256`]); every other file is checked
@@ -33,11 +33,11 @@ use sha2::{Digest, Sha256};
 use crate::{Result, root};
 
 /// The browser's repository.
-pub const REPO: &str = "Zero19-85/sovereign-browser";
+pub const REPO: &str = "ZeroAetherion/sovereign-browser";
 /// The pinned release.
 pub const TAG: &str = "v0.2.0";
 /// SHA-256 of the pinned release's `MANIFEST`.
-pub const MANIFEST_SHA256: &str = "6794cc0b6570b94059f23fb1d2257e31d877adc52ebcbce618dcbb90e97ddbac";
+pub const MANIFEST_SHA256: &str = "8fe9bacac5e7504d2a24679cd71e52aae865ed72524e5bdf967e5e8525759365";
 /// Where its files may go on the image (relative to `/`).
 pub const BINARY: &str = "bin/sovereign-browser";
 /// The browser's data directory on the image (relative to `/`).

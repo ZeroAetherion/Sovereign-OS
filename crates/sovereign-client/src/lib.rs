@@ -17,7 +17,9 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 use sovereign_gfx::Image;
@@ -33,6 +35,15 @@ pub struct Connection {
     decoder: Decoder,
     buf: Vec<u8>,
     surfaces: BTreeMap<u32, Surface>,
+    /// The compositor went away while a request was being sent (`EPIPE`,
+    /// `ECONNRESET`): further requests are dropped and [`Connection::recv`]
+    /// reports the close, as it does when the close is read first.
+    closed: Cell<bool>,
+}
+
+/// Whether a socket error means the compositor closed the connection.
+fn closed_by_peer(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::BrokenPipe | ErrorKind::ConnectionReset)
 }
 
 /// Copy `area` of `img` into `surface` (same size).
@@ -59,7 +70,17 @@ impl Connection {
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         };
-        Ok(Self { stream, decoder: Decoder::new(), buf: vec![0; 16 << 10], surfaces: BTreeMap::new() })
+        Ok(Self::over(stream))
+    }
+
+    fn over(stream: Stream) -> Self {
+        Self {
+            stream,
+            decoder: Decoder::new(),
+            buf: vec![0; 16 << 10],
+            surfaces: BTreeMap::new(),
+            closed: Cell::new(false),
+        }
     }
 
     /// Watch the connection in `poller` as `token`.
@@ -68,10 +89,17 @@ impl Connection {
     }
 
     fn send_all(&self, mut bytes: &[u8], mut surface: Option<&Surface>) -> Result<(), String> {
-        while !bytes.is_empty() {
-            let n = self.stream.send(bytes, surface).map_err(|e| format!("send: {e}"))?;
+        while !bytes.is_empty() && !self.closed.get() {
+            let n = match self.stream.send(bytes, surface) {
+                Ok(n) => n,
+                Err(e) if closed_by_peer(e.kind()) => 0,
+                Err(e) => return Err(format!("send: {e}")),
+            };
             if n == 0 {
-                return Err("send: connection closed".into());
+                // The compositor closed the connection (it is ending the
+                // session): not this program's error.
+                self.closed.set(true);
+                break;
             }
             bytes = &bytes[n..];
             surface = None;
@@ -82,8 +110,13 @@ impl Connection {
     /// Send `requests`. `image` gives each window's pixels: an `Attach`
     /// gets a new surface holding them, a `Commit` first copies its damage
     /// (all of it if it lists none) into the surface.
+    /// Once the compositor has closed the connection the requests are
+    /// dropped (`Ok`), and [`Connection::recv`] returns `Ok(None)`.
     pub fn send<'a>(&mut self, requests: Vec<Request>, image: impl Fn(u32) -> Option<&'a Image>) -> Result<(), String> {
         for req in requests {
+            if self.closed.get() {
+                return Ok(());
+            }
             let mut attach = None;
             match &req {
                 Request::Attach { id, width, height, .. } => {
@@ -121,8 +154,15 @@ impl Connection {
     /// Wait for what the compositor sent (one read) and decode it.
     /// `Ok(None)`: it closed the connection.
     pub fn recv(&mut self) -> Result<Option<Vec<Event>>, String> {
+        if self.closed.get() {
+            return Ok(None);
+        }
         let mut fds = Vec::new();
-        let n = self.stream.recv(&mut self.buf, &mut fds).map_err(|e| format!("recv: {e}"))?;
+        let n = match self.stream.recv(&mut self.buf, &mut fds) {
+            Ok(n) => n,
+            Err(e) if closed_by_peer(e.kind()) => 0,
+            Err(e) => return Err(format!("recv: {e}")),
+        };
         if n == 0 {
             return Ok(None);
         }
@@ -134,5 +174,29 @@ impl Connection {
             out.push(ev);
         }
         Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn title(text: &str) -> Vec<Request> {
+        vec![Request::SetTitle { id: 1, title: text.into() }]
+    }
+
+    /// The compositor ending the session while a client sends (the
+    /// monitor's once-a-second commit racing Ctrl+Alt+Backspace): the send
+    /// is not an error, and the close is reported once, by `recv`.
+    #[test]
+    fn a_compositor_that_went_away_is_a_close_not_an_error() {
+        let (client, compositor) = Stream::pair().expect("socketpair");
+        let mut conn = Connection::over(client);
+        conn.send(title("one"), |_| None).expect("send while open");
+        drop(compositor);
+        conn.send(title("two"), |_| None).expect("send after the close");
+        conn.send(title("three"), |_| None).expect("dropped once closed");
+        assert_eq!(conn.recv(), Ok(None));
+        assert_eq!(conn.recv(), Ok(None));
     }
 }
