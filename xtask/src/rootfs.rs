@@ -26,6 +26,8 @@
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
+//! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen}/`  the
+//!   licence texts of what the image contains (`licence::image_files`)
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`, `/run` (init's Angel record)
 
@@ -148,6 +150,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/fstest".into(), read(&bins.fstest)?),
     ];
     files.extend(static_files()?);
+    files.extend(crate::licence::image_files()?);
     // The demo home the file manager opens (`/home/user`).
     for (rel, text) in sovereign_fs_ux::demo::FILES {
         files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), text.as_bytes().to_vec()));

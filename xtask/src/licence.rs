@@ -17,6 +17,9 @@
 //!    starts with a copyright line and the SPDX tag of its crate. The
 //!    generated Spleen glyph files keep their own `BSD-2-Clause` header.
 //!
+//! Images carry the licence texts of what they contain under [`IMAGE_DIR`]
+//! ([`image_files`]); the QEMU smoke test checks them on the guest.
+//!
 //! The dependency gate (`deps`) checks the same licences in Cargo's metadata,
 //! keeps GPL, LGPL, AGPL and every other copyleft licence out of user space,
 //! and keeps the SDK crates' dependency graph free of `MPL-2.0` crates.
@@ -46,6 +49,39 @@ const APACHE_SHA256: &str = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb0
 const MIT_NOTICE: &str = "Copyright (c) 2026 Bobby \"Zero\" Spicer and The Sovereign OS Project Developers";
 /// Documents the repository must carry.
 const DOCUMENTS: &[&str] = &["LICENSING.md", "NOTICE", "TRADEMARKS.md", "CONTRIBUTING.md", "DCO", "SECURITY.md"];
+
+/// Where an image keeps the licence texts of what it contains, one
+/// directory per component.
+pub const IMAGE_DIR: &str = "/usr/share/licenses";
+/// Sovereign OS's own texts on an image (`IMAGE_DIR/sovereign-os/`): the
+/// MPL-2.0, the project's notices, and the MIT and Apache-2.0 texts of the
+/// SDK crates compiled into its programs.
+const IMAGE_OWN: &[&str] =
+    &["LICENSE", "NOTICE", "LICENSING.md", "TRADEMARKS.md", "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE"];
+/// The Aetherion kernel's texts, from the pinned submodule: the GPL-2.0 and
+/// `LICENSING.md`, which holds its Syscall, User-Space & Firmware Boundary
+/// Exception.
+const IMAGE_AETHERION: &[&str] = &["LICENSE", "LICENSING.md"];
+
+/// The licence texts an image carries, `(path on the image, contents)`:
+/// Sovereign OS's own, the Aetherion kernel's, Limine's (its `BOOTX64.EFI`
+/// boots the image) and Spleen's (its glyphs are in every program that
+/// draws text). Limine's and Spleen's are checked against their pinned
+/// BLAKE3; the submodule is pinned and pristine (`guard`).
+pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
+    let read = |rel: &str| fs::read(root().join(rel)).map_err(|e| format!("{rel}: {e}"));
+    let mut out = Vec::new();
+    for rel in IMAGE_OWN {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        out.push((format!("{IMAGE_DIR}/sovereign-os/{name}"), read(rel)?));
+    }
+    for name in IMAGE_AETHERION {
+        out.push((format!("{IMAGE_DIR}/aetherion/{name}"), read(&format!("kernel/aetherion/{name}"))?));
+    }
+    out.push((format!("{IMAGE_DIR}/limine/LICENSE"), crate::limine::licence()?));
+    out.push((format!("{IMAGE_DIR}/spleen/LICENSE"), crate::fonts::licence()?));
+    Ok(out)
+}
 
 /// The licence crate `krate` (a directory under `crates/`) must declare.
 pub fn expected(krate: &str) -> &'static str {

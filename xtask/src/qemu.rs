@@ -48,7 +48,7 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, out_dir, tls_serve, web_serve};
+use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, licence, out_dir, tls_serve, web_serve};
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
 pub const ECHO_ADDR: &str = "10.0.2.100";
@@ -563,6 +563,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
         ],
     )?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.4.0 (Phase 4)\"")])?;
+    licence_steps(s)?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
@@ -660,6 +661,30 @@ fn smoke_steps(s: &mut Smoke) -> Result {
 /// the test page over HTTPS (TLS 1.3 in the browser's process against the
 /// TEST-ONLY CA, through the net angel). Each frame must be the one the
 /// pinned binary renders on the host, byte for byte.
+/// The licence texts on the image (`licence::IMAGE_DIR`): every
+/// component's directory is there, and every file has the lines, words and
+/// bytes the host's copy has, as the shell's `wc` counts them.
+fn licence_steps(s: &mut Smoke) -> Result {
+    let files = licence::image_files()?;
+    let mut dirs: Vec<&str> = files
+        .iter()
+        .filter_map(|(p, _)| p.strip_prefix(licence::IMAGE_DIR)?.trim_start_matches('/').split('/').next())
+        .collect();
+    dirs.dedup();
+    s.step(&format!("ls -1 {}", licence::IMAGE_DIR), &dirs.iter().map(|d| line(d)).collect::<Vec<_>>())?;
+    for (path, data) in &files {
+        s.step(&format!("wc {path}"), &[line(&wc(data))])?;
+    }
+    Ok(())
+}
+
+/// `lines words bytes`, as `sovereign-sh`'s `wc` prints them for `data`.
+fn wc(data: &[u8]) -> String {
+    let lines = data.iter().filter(|&&b| b == b'\n').count();
+    let words = String::from_utf8_lossy(data).split_whitespace().count();
+    format!("{lines} {words} {}", data.len())
+}
+
 fn browser_steps(s: &mut Smoke) -> Result {
     let page = web_serve::test_page().ok_or("the pinned release has no test.html")?;
     let sum = format!("{} bytes, fnv1a {:016x}", page.len(), tls_serve::fnv1a(&page));
@@ -953,6 +978,13 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wc_counts() {
+        assert_eq!(wc(b""), "0 0 0");
+        assert_eq!(wc(b"MIT License\n\nCopyright (c) 2026\n"), "3 5 32");
+        assert_eq!(wc(b"no newline"), "0 2 10");
+    }
 
     #[test]
     fn line_matching() {

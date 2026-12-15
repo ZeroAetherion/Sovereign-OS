@@ -15,6 +15,9 @@ const REPO: &str = "https://github.com/limine-bootloader/limine.git";
 pub const COMMIT: &str = "aad3edd370955449717a334f0289dee10e2c5f01";
 /// BLAKE3 of the pinned `BOOTX64.EFI`.
 pub const BOOTX64_BLAKE3: &str = "54065f9ad15155715f188b42e0e96d4bc5ea85745a5edecfb51d90c023d2f407";
+/// BLAKE3 of the pinned `LICENSE` (BSD-2-Clause), which images carry as
+/// `/usr/share/licenses/limine/LICENSE`.
+pub const LICENSE_BLAKE3: &str = "1d4ef6c4229affccf9f860d8e668d29d9f4c380aaafee058013b6314c84e12fc";
 
 /// Where Limine lives: `$LIMINE_DIR`, else `target/limine`.
 pub fn dir() -> PathBuf {
@@ -36,6 +39,24 @@ pub fn bootx64() -> Result<Vec<u8>> {
     if got != BOOTX64_BLAKE3 {
         return Err(format!(
             "{}: BLAKE3 {got} does not match the pinned {BOOTX64_BLAKE3}; delete {} and run `cargo xtask fetch-limine`",
+            path.display(),
+            dir().display()
+        ));
+    }
+    Ok(data)
+}
+
+/// Limine's `LICENSE`, verified.
+pub fn licence() -> Result<Vec<u8>> {
+    let path = dir().join("LICENSE");
+    if !path.exists() {
+        fetch()?;
+    }
+    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let got = digest(&data);
+    if got != LICENSE_BLAKE3 {
+        return Err(format!(
+            "{}: BLAKE3 {got} does not match the pinned {LICENSE_BLAKE3}; delete {} and run `cargo xtask fetch-limine`",
             path.display(),
             dir().display()
         ));

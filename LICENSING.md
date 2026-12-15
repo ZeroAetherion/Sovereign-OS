@@ -71,7 +71,9 @@ combination.
 with its exception: its source for the pinned tag must be available to your recipients, which it
 is at `https://github.com/ZeroAetherion/Aetherion`), Limine (`BSD-2-Clause`) and the prebuilt
 Sovereign Browser bundle (`MPL-2.0` and its components' licenses, listed in its SBOM and
-`LICENSES.txt`). Keep their license texts with the image.
+`LICENSES.txt`). Keep their license texts with the image: every image built by `cargo xtask`
+already carries them in `/usr/share/licenses/` (`sovereign-os/`, `aetherion/`, `limine/`,
+`spleen/`), and the browser's in `/usr/share/sovereign-browser/`.
 
 ## What user space may depend on
 

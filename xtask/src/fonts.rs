@@ -160,6 +160,19 @@ fn source(size: &str, bdf: &Bdf, bdf_digest: &str) -> String {
     s
 }
 
+/// Spleen's licence as `generate` committed it
+/// (`crates/sovereign-gfx/LICENSE-SPLEEN`), checked against the pinned
+/// BLAKE3. Images carry it as `/usr/share/licenses/spleen/LICENSE`.
+pub fn licence() -> Result<Vec<u8>> {
+    let path = root().join("crates").join("sovereign-gfx").join("LICENSE-SPLEEN");
+    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let got = digest(&data);
+    if got != LICENSE_BLAKE3 {
+        return Err(format!("{}: BLAKE3 {got} is not the pinned Spleen licence's {LICENSE_BLAKE3}", path.display()));
+    }
+    Ok(data)
+}
+
 /// Fetch the pinned Spleen and regenerate the baked fonts.
 pub fn generate() -> Result {
     let src = fetch()?;
