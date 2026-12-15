@@ -22,9 +22,24 @@ pub fn commit_stamp() -> &'static str {
     &crate::guard::AETHERION_COMMIT[..12]
 }
 
-/// The kernel's release line, e.g. `aetherion   v4.0.1 (6824f5888b75)`.
+/// The version the pinned kernel reports: `v` + its workspace
+/// `Cargo.toml` version (a pin between releases keeps the last one).
+pub fn version() -> String {
+    let manifest = fs::read_to_string(aetherion_dir().join("Cargo.toml")).unwrap_or_default();
+    let mut in_package = false;
+    for l in manifest.lines().map(str::trim) {
+        if l.starts_with('[') {
+            in_package = l == "[workspace.package]";
+        } else if in_package && let Some(v) = l.strip_prefix("version = ") {
+            return format!("v{}", v.trim_matches('"'));
+        }
+    }
+    "v?".into()
+}
+
+/// The kernel's release line, e.g. `aetherion   v4.0.1 (73694ecb7b21)`.
 pub fn version_line() -> String {
-    format!("aetherion   {} ({})", crate::guard::AETHERION_TAG, commit_stamp())
+    format!("aetherion   {} ({})", version(), commit_stamp())
 }
 
 /// Build the kernel; returns the ELF.

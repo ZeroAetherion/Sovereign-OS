@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/aetherion` is pinned to v4.0.1 (`6824f58`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to `v4.1-hardening` (`73694ec`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -30,10 +30,13 @@ use std::process::Command;
 
 use crate::{Result, aetherion_dir, root};
 
-/// The Aetherion release Sovereign OS builds on.
-pub const AETHERION_TAG: &str = "v4.0.1";
+/// The Aetherion revision Sovereign OS builds on: a release tag, or (as
+/// now) a branch of `ZeroAetherion/Aetherion` whose commit is pinned below.
+/// The version the kernel prints is its own `Cargo.toml`'s
+/// ([`crate::kernel::version`]).
+pub const AETHERION_PIN: &str = "v4.1-hardening";
 /// Its commit.
-pub const AETHERION_COMMIT: &str = "6824f5888b758065971610d5fb9b316f0ad32e27";
+pub const AETHERION_COMMIT: &str = "73694ecb7b215040e8d5db338b701cc88b8b219c";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 
@@ -54,7 +57,7 @@ pub fn check_submodule() -> Result {
     let head = git(&dir, &["rev-parse", "HEAD"])?;
     if head != AETHERION_COMMIT {
         return Err(format!(
-            "kernel/aetherion is at {head}, not Aetherion {AETHERION_TAG} ({AETHERION_COMMIT}); \
+            "kernel/aetherion is at {head}, not Aetherion {AETHERION_PIN} ({AETHERION_COMMIT}); \
              run `git submodule update` (never move the pin outside a reviewed commit)"
         ));
     }
@@ -186,11 +189,12 @@ pub fn check() -> Result {
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
     println!(
-        "xtask: check  kernel/aetherion pinned at {AETHERION_TAG} and pristine; unsafe guardrails ok; \
+        "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; \
          licences per LICENSING.md (MPL-2.0 core, MIT OR Apache-2.0 SDK, {headers} source headers); \
          {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
          Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",
+        &AETHERION_COMMIT[..7],
         crate::browser::TAG
     );
     Ok(())

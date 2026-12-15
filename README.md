@@ -186,10 +186,11 @@ The workspace has about 45,000 lines of Rust and about 280 host unit tests.
 | 1 | Bare-metal boot: Limine USB → kernel → init → interactive shell | Complete (`phase-1-complete`) |
 | 2 | Graphical desktop: compositor, client windows, terminal, monitor | Complete (`phase-2-complete`) |
 | 3 | Native networking, TLS, the Quick Box and the tiered assistant | Complete (`phase-3-complete`) |
-| 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | In progress: milestones 1-4 done and green in CI; first bare-metal run done; mouse fix in Aetherion v4.0.1 pinned; re-run pending |
+| 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | In progress: milestones 1-4 done and green in CI; two bare-metal runs done; the RTL8125D network fix and the boot stick's log partition are pinned (Aetherion `v4.1-hardening`); final bare-metal run pending |
 | 5 | Compatibility (`virtue-compat`): run existing static Linux programs, starting with standalone command-line tools | Planned |
 
-The kernel is pinned at **Aetherion v4.0.1**. Gaps found in the kernel are
+The kernel is pinned at **Aetherion `v4.1-hardening`** (`73694ec`, ahead of
+the v4.1.0 tag). Gaps found in the kernel are
 written up in [`docs/aetherion-upstream-issues.md`](docs/aetherion-upstream-issues.md)
 and filed upstream. They are never patched here. Open ones include:
 - no kernel log readable from user space;

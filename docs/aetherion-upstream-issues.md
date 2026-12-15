@@ -57,13 +57,18 @@ v4.0.0 (the rename, see above) is pinned with that fix. PUI-22 to PUI-24
 were found by the first bare-metal run of v4.0.0 on the 9800X3D (a USB
 mouse decoded with the wrong report layout; no kernel log and no USB
 inventory for the bare-metal probe) and were requested for **v4.0.1**
-(ZeroAetherion/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned) fixed
+(ZeroAetherion/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned until 2026-12-15) fixed
 PUI-22; PUI-23 and PUI-24 are not in it and stay open. PUI-16 is still
 open and not filed. PUI-25 (the RTL8125D never reaches the network) was
 found by the second bare-metal run on the 9800X3D (v4.0.1) and PUI-26 (Ring
 3 cannot write USB storage) while building the dev-only flight recorder and
 planning Phase 5's persistence; both were filed for **v4.1.0** on
-2026-12-14 as ZeroAetherion/Aetherion#26 and #27.
+2026-12-14 as ZeroAetherion/Aetherion#26 and #27. The branch
+`v4.1-hardening` (`73694ec`, pinned 2026-12-15 ahead of the v4.1.0 tag)
+fixes PUI-25 (#26, pending the 9800X3D run: QEMU has no RTL8125) and the
+first two parts of PUI-26 (#27a read-only USB mass storage, #27b the
+`SOVLOGS` record files written in place); #27c, the persistent AetherionFS
+data volume, stays queued.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -89,7 +94,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to dominion-bus intents, capability scopes or AetherionFS snapshots | P1 | **Fixed in v3.2.0** | ZeroAetherion/Aetherion#15 |
 | [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | ZeroAetherion/Aetherion#16 |
 | [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | ZeroAetherion/Aetherion#17 |
-| [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
+| [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=11 only) | P3 | **Open (not filed)** | — |
 | [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#18 |
 | [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#19 |
 | [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#20 |
@@ -98,8 +103,9 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | ZeroAetherion/Aetherion#23 |
 | [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | ZeroAetherion/Aetherion#24 |
 | [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | ZeroAetherion/Aetherion#25 |
-| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | Open | ZeroAetherion/Aetherion#26 |
-| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | Open | ZeroAetherion/Aetherion#27 |
+| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; bare-metal check on the 9800X3D pending | ZeroAetherion/Aetherion#26 |
+| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**; 26c (persistent AetherionFS data volume) queued | ZeroAetherion/Aetherion#27 (#27a, #27b; #27c queued) |
+| [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-logs-an-error) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` logs `not implemented` | P3 | **Draft (not filed)** | — |
 
 ---
 
@@ -1251,9 +1257,27 @@ and lists the input devices.
 
 **Priority:** P0 (Phase 4 closes, and Phase 3's deferred gate runs, only
 with live networking on the reference machine).
-**Status: filed 2026-12-14 as ZeroAetherion/Aetherion#26**, `[v4.1.0]
-RTL8125D (10ec:8125 rev 0c) never reaches the network: no out-of-band
-handover, PHY bring-up or RTL8125D start-up, and no XID at boot`.
+**Status: fixed in v4.1-hardening (`73694ec`, pinned 2026-12-15); the
+9800X3D bare-metal run that confirms it is pending** (QEMU has no RTL8125
+model, so only bare metal exercises it). Filed 2026-12-14 as
+ZeroAetherion/Aetherion#26, `[v4.1.0] RTL8125D (10ec:8125 rev 0c) never
+reaches the network: no out-of-band handover, PHY bring-up or RTL8125D
+start-up, and no XID at boot`.
+
+**Fix (`0b964f6`, `783e7d3`).** The RTL8125 family's bring-up is
+transcribed from Linux `r8169` per variant (8125A/B/D/CP/BP by the
+`TxConfig` XID; unknown XIDs driven as the 8125D): out-of-band mode cleared,
+RSS and multi-queue off, chip and link ASPM/CLKREQ off (on the device's bus
+and its upstream port), RXDV gate + FIFO drain, a clock-bounded soft reset,
+MAC-OCP and PHY-OCP access, the PHY woken from power-down with 10 M to
+2.5 G and pause advertised and auto-negotiation restarted when the PHY was
+down, the advertisement changed or the link is down (the state a Windows
+shutdown with Fast Startup and Wake-on-LAN leaves). Each step and timeout
+is reported on a `net <bdf> bring-up:` boot line and a second inventory
+`ethernet` line; none is fatal. AMD-Vi now programs IVRS DMA aliases, and
+a boot that blocked DMA shows a `dma faults` inventory line (IVMD-covered
+faults first). Host-tested against a mock RTL8125 (dirty firmware, a
+powered-down PHY, 100 M-only advertisement, stuck FIFOs).
 
 **Observed (v4.0.1, `6824f58`).** On the 9800X3D (Gigabyte B850M C, BIOS
 F5) Sovereign OS boots cleanly, mouse and keyboard included, but has no
@@ -1337,16 +1361,49 @@ Sovereign OS's `nettest status` shows a DHCP lease within 10 s of boot.
 --dev-probe`, `/bin/raphael-flight-angel`) records the Ring-3 side of the
 next run: the PCI function, whether the kernel drives a NIC for it, link
 state over time, the net angel's frame counters and lease, with findings.
-No Ring-3 workaround: the fix is the driver's.
+Since the `73694ec` pin it also writes each boot's record to the stick's
+`SOVLOGS` partition (PUI-26b), so the 9800X3D run's evidence survives
+power-off. No Ring-3 workaround: the fix is the driver's. PUI-23 still keeps
+the new `bring-up:` line out of Ring 3's reach; it shows on the screen.
 
 ## PUI-26: Ring 3 cannot write USB storage
 
 **Priority:** P1 (Phase 5 needs persistence that never touches the
 machine's Windows NVMe; bare-metal runs need a record that survives
 power-off).
-**Status: filed 2026-12-14 as ZeroAetherion/Aetherion#27**, `[v4.1.0] USB
-mass storage: a log partition and a persistent AetherionFS data volume on
-the boot stick`.
+**Status: parts a and b fixed in v4.1-hardening (`73694ec`, pinned
+2026-12-15); part c (the persistent AetherionFS data volume) queued.**
+Filed 2026-12-14 as ZeroAetherion/Aetherion#27, `[v4.1.0] USB mass
+storage: a log partition and a persistent AetherionFS data volume on the
+boot stick`, worked upstream as #27a, #27b and #27c.
+
+- **26a / #27a (`801297e`), fixed:** read-only USB mass storage. Bulk-Only
+  Transport + SCSI (`INQUIRY`, `TEST UNIT READY`, `REQUEST SENSE`,
+  `READ CAPACITY (10/16)`, `READ (10/16)`) behind the controller's IOMMU
+  domain, a strict GPT reader, and the boot disk found by identity: the GPT
+  disk GUID and partition GUID Limine reported must both match, and a
+  cloned stick (two matches) makes neither the boot disk.
+- **26b / #27b (`90299ca`), fixed:** the `SOVLOGS` record files written in
+  place. The partition named exactly `SOVLOGS` (basic data, FAT32 with at
+  least 65525 clusters, mirrored FATs agreeing) on the boot disk only; its
+  preallocated root-directory files are served as
+  `/dev/aetherion-logs/<name>` (`docs/abi/aetherion-logs.md`), gated by the
+  new `Object::Logs` capability (`PR_AETHERION_CAPS` kind 11: READ to read,
+  READ | WRITE to write, checked on every call). Writes are in place only:
+  no create (`EROFS`), truncate (`EPERM`), growth or append (`ENOSPC`), or
+  `mmap` (`ENODEV`); each write is synchronous (`WRITE (10/16)` then
+  `SYNCHRONIZE CACHE`). The USB driver refuses any block outside the files'
+  extents before sending a command: the GPT, the ESP, the FAT metadata,
+  other USB disks and every NVMe drive are never written. Aetherion's own
+  `xtask --logs` makes the layout (40 MiB, 512-byte clusters,
+  `RECORD00.LOG` .. `RECORD07.LOG`, 256 KiB, zeroed).
+- **26c / #27c, queued:** the persistent AetherionFS data partition on the
+  boot stick (Phase 5's `/var/lib/virtue-compat`). Not in `73694ec`.
+
+Documentation note for upstream (not a new issue): `docs/abi/aetherion-bus.md`
+section 2 and the `RESTRICT` / `SET_CHILD_SCOPE` rows still list kinds
+1..=10; the code (`virtue-linux/src/caps.rs`, `kind::LAST = LOGS`) and
+`aetherion-logs.md` take kind 11 as well.
 
 **Observed (v4.0.1, `6824f58`).** `seraph-usb` enumerates a USB stick but
 only names its class (`spec.rs` line 517, `0x08 => "mass storage"`): there
@@ -1385,9 +1442,19 @@ image file; the ESP's bytes are unchanged; a second stick attached is never
 written; the foreign NVMe stays byte-identical. A data partition survives a
 reboot with its files.
 
-**Sovereign side.** `cargo xtask usb-image --dev-probe` builds the
-partition; `raphael-flight-angel` keeps its record on the RAM root and
-writes SOVLOGS once this ships (`TODO(PUI-26)`).
+**Sovereign side (since the `73694ec` pin).** `cargo xtask usb-image
+--logs` (implied by `--dev-probe`) builds Aetherion's exact layout
+(`xtask/src/esp.rs` follows Aetherion's `usb.rs`). `dominion-init` sets
+every child's `Logs` scope to nothing and opens it, READ | WRITE, only for
+the fork of `raphael-flight-angel`, which keeps `Logs` when it narrows its
+capabilities and writes one boot per record file
+(`sovereign-flight-slot/1`: a header with a sequence number and the
+payload's SHA-256, `boot-latest.md`, the `aetherion-hw-probe/1` bundle,
+`boot-latest.json`, an end line, zeros after it); the stick keeps the last
+eight boots. `cargo xtask flight-logs` unpacks them on the host. `cargo
+xtask ci`'s `[logs]` stage boots such a stick twice on QEMU and checks that
+only `RECORD00.LOG` and `RECORD01.LOG` changed, that the console shell is
+refused the records, and that the foreign NVMe is unchanged.
 
 ## Phase 5 M1 checklist: drafts PUI-27 to PUI-31 (not filed)
 
@@ -1396,7 +1463,8 @@ writes SOVLOGS once this ships (`TODO(PUI-26)`).
 `virtue-linux`. It comes from the host measurement in
 `docs/phase5-m1-spike.md`. Each item is confirmed on the QEMU guest under
 `virtue-compat` before it is filed, and the user approves the list first.
-Aetherion's current focus is #26 and #27; these wait behind them.
+Aetherion's current focus is #27c (#26, #27a and #27b are in
+`v4.1-hardening`); these wait behind it.
 
 | Draft | Gap | Needed by | Priority (proposed) |
 |---|---|---|---|
@@ -1482,3 +1550,33 @@ Aetherion's current focus is #26 and #27; these wait behind them.
 
 Not in M1: the 32-bit user code segment (M2), and writable + executable
 memory, which stays refused (Gemini runs on Bun without it).
+
+## PUI-32: `pwritev2` is `ENOSYS`, so every musl `pwrite` logs an error
+
+**Priority:** P3 (nothing fails; the console log fills).
+**Status: draft, not filed** (found 2026-12-15 by the `[logs]` stage on
+`v4.1-hardening`, `73694ec`; filed only with the user's approval).
+
+**Observed.** The first in-place write of a `SOVLOGS` record file
+(`raphael-flight-angel`, Rust `FileExt::write_all_at`) logs
+`linux: pid 3 (raphael-flight-): system call 328 not implemented (ENOSYS)`,
+then succeeds. The musl that Rust's `x86_64-unknown-linux-musl` target
+bundles (pinned toolchain `nightly-2026-12-10`) implements `pwrite()` as
+`pwritev2(fd, iov, 1, off, RWF_NOAPPEND)` (syscall 328, flag `0x20`) and
+falls back to `pwrite64` on `ENOSYS` or `EOPNOTSUPP` (read from the
+disassembly of a static musl binary). So every `pwrite` of every musl
+program costs a refused system call and a console line; the flight
+recorder rewrites its record at every change and at least every 5 minutes.
+
+**Proposed change.** `virtue-linux` implements `pwritev2` and `preadv2`
+(327) as Linux does for flags 0 and `RWF_NOAPPEND` (on a file opened
+`O_APPEND`, write at the given offset), and returns `EOPNOTSUPP` for flags
+it does not support. `RWF_HIPRI`, `RWF_DSYNC`/`RWF_SYNC` and `RWF_NOWAIT`
+can be `EOPNOTSUPP` at first (musl falls back on it too).
+
+**How to accept.** A static musl program's `pwrite` logs no `not
+implemented` line, and Sovereign OS's `[logs]` stage log has none.
+
+**Sovereign side.** Nothing to change: the fallback works, and the guest
+log line is the only symptom. No Ring-3 workaround (such as calling the
+system call directly).

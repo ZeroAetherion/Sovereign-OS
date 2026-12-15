@@ -17,13 +17,17 @@
 //! kept (`redact_macs`), and the probe it embeds reads no MAC address or
 //! drive serial either.
 //!
+//! The files live on the RAM root, and (Aetherion v4.1, a `--dev-probe`
+//! stick) each boot's record also goes to one record file of the stick's
+//! `SOVLOGS` partition ([`slot`]), so it survives power-off; where it went is
+//! [`Recorder::set_storage`]'s line in both documents.
+//!
 //! Gaps in the kernel are reported, never worked around: the kernel log
 //! (`net … not attached` and the inventory's `ethernet` line) is not
-//! readable from Ring 3 (TODO(PUI-23)), and Ring 3 cannot write the boot
-//! stick's `SOVLOGS` partition (TODO(PUI-26)), so the files live on the RAM
-//! root until Aetherion can.
+//! readable from Ring 3 (TODO(PUI-23)).
 
 pub mod bundle;
+pub mod slot;
 
 use std::fmt::Write as _;
 
@@ -43,9 +47,11 @@ pub const JSON_NAME: &str = "boot-latest.json";
 pub const MD_NAME: &str = "boot-latest.md";
 /// The marker `cargo xtask usb-image --dev-probe` puts on a dev image.
 pub const DEV_MARKER: &str = "/etc/sovereign/dev-probe";
-/// The boot stick's log partition (GPT name and FAT label), written by
-/// `cargo xtask usb-image --dev-probe`.
+/// The boot stick's log partition (GPT name and FAT label), made by
+/// `cargo xtask usb-image --dev-probe` (or `--logs`).
 pub const STICK_PARTITION: &str = "SOVLOGS";
+/// Where the record is when nothing else is known (no stick write yet).
+pub const RAM_ONLY: &str = "RAM root only";
 
 /// Seconds of link without a received frame before the receive path is
 /// suspected.
@@ -245,6 +251,8 @@ pub struct Recorder {
     first_rx_ms: Option<u64>,
     /// When a lease was first held.
     lease_ms: Option<u64>,
+    /// Where the record is kept besides the RAM root.
+    storage: Option<String>,
 }
 
 fn nic_line(n: &Nic) -> String {
@@ -492,13 +500,21 @@ impl Recorder {
         f
     }
 
+    /// Say where the record is kept (shown in both documents).
+    pub fn set_storage(&mut self, line: impl Into<String>) {
+        self.storage = Some(line.into());
+    }
+
+    /// Where the record is kept.
+    pub fn storage(&self) -> &str {
+        self.storage.as_deref().unwrap_or(RAM_ONLY)
+    }
+
     /// The kernel gaps that limit this record.
     pub fn gaps() -> Vec<&'static str> {
         vec![
             "PUI-23: Ring 3 cannot read the kernel log, so the inventory's `ethernet` line and any \
              `net ... not attached` line are not in this record",
-            "PUI-26: Ring 3 cannot write the boot stick, so this record is on the RAM root (gone at power-off), \
-             not on the SOVLOGS partition",
         ]
     }
 
@@ -514,6 +530,7 @@ impl Recorder {
             "schema": SCHEMA,
             "image": image,
             "kernel": report.release,
+            "storage": self.storage(),
             "recorded": {
                 "uptime_ms": s.map(|s| s.uptime_ms),
                 "first_ms": self.first.as_ref().map(|s| s.uptime_ms),
@@ -545,8 +562,10 @@ impl Recorder {
         let _ = writeln!(m, "# Sovereign OS flight record ({SCHEMA})\n");
         let _ = writeln!(
             m,
-            "- image: {image}\n- kernel: {}\n- recorded at uptime {at}, {} samples\n",
-            report.release, self.samples
+            "- image: {image}\n- kernel: {}\n- recorded at uptime {at}, {} samples\n- stored: {}\n",
+            report.release,
+            self.samples,
+            self.storage()
         );
         let _ = writeln!(m, "## Findings\n");
         for l in self.findings() {
@@ -763,9 +782,19 @@ mod tests {
         assert_eq!(j["network"]["kernel_nics"][0]["driver"], "rtl8125");
         assert_eq!(j["network"]["net_angel"]["state"], "configuring");
         assert!(j["timeline"].as_array().is_some_and(|t| !t.is_empty()));
-        assert_eq!(j["gaps"].as_array().map(Vec::len), Some(2));
+        assert_eq!(j["gaps"].as_array().map(Vec::len), Some(1));
+        assert_eq!(j["storage"], RAM_ONLY);
         let md = r.markdown("dev-probe", &report);
-        assert!(md.contains("## Findings") && md.contains("## Timeline") && md.contains("PUI-26"), "{md}");
+        assert!(md.contains("## Findings") && md.contains("## Timeline") && md.contains("PUI-23"), "{md}");
+        assert!(md.contains("- stored: RAM root only"), "{md}");
+        r.set_storage("RAM root and the boot stick's SOVLOGS RECORD03.LOG (boot 4)");
+        assert_eq!(
+            r.json("dev-probe", &report)["storage"],
+            "RAM root and the boot stick's SOVLOGS RECORD03.LOG (boot 4)"
+        );
+        assert!(
+            r.markdown("dev-probe", &report).contains("- stored: RAM root and the boot stick's SOVLOGS RECORD03.LOG")
+        );
         for text in [j.to_string(), md] {
             assert!(redact_macs(&text) == text, "a MAC address in the record: {text}");
         }

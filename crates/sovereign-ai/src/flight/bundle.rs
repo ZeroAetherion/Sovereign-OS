@@ -55,7 +55,7 @@ pub const KERNEL_MATCH: [&str; 14] = [
 ];
 
 /// What the collector read beyond [`Source`]'s text files: the kernel
-/// offers none of it to Ring 3 on Aetherion v4.0.1.
+/// offers none of it to Ring 3 on Aetherion v4.1-hardening (`73694ec`).
 #[derive(Debug, Default, Clone)]
 pub struct Extra {
     /// The ACPI table signatures listed (`None`: no table directory).
@@ -66,6 +66,9 @@ pub struct Extra {
     pub kernel_log: Option<String>,
     /// The kernel's inventory screen.
     pub inventory: Option<String>,
+    /// Where the bundle is kept besides the RAM root (`None`: RAM only),
+    /// e.g. a record file of the boot stick's `SOVLOGS` partition.
+    pub storage: Option<String>,
 }
 
 /// `(ISO 8601, folder stamp)` for `secs` since the Unix epoch, in UTC:
@@ -214,11 +217,10 @@ pub fn files(src: &dyn Source, nics: &[Nic], extra: &Extra, utc: &str) -> Vec<(S
         ),
     }
     notes.push("Sovereign OS policy: no MAC address in this bundle".into());
-    notes.push(format!(
-        "written on the RAM root ({}); the stick's {} partition waits on PUI-26 (ZeroAetherion/Aetherion#27)",
-        super::DIR,
-        super::STICK_PARTITION
-    ));
+    notes.push(match &extra.storage {
+        Some(at) => format!("written on the RAM root ({}) and to {at}", super::DIR),
+        None => format!("written on the RAM root ({}) only", super::DIR),
+    });
 
     let elevated = src
         .read("/proc/self/status")
@@ -322,8 +324,8 @@ mod tests {
         assert_eq!(lines.next(), Some("utc = 2026-12-15T04:30:05Z"));
         assert_eq!(lines.next(), Some("elevated = True"));
         assert_eq!(lines.next(), Some("kernel = 6.6.0-aetherion"));
-        // Every gap of v4.0.1 is a note.
-        for gap in ["acpi/:", "log/kernel.txt", "inventory.txt", "no MAC", "PUI-26", "board and bios"] {
+        // Every gap of v4.1-hardening is a note.
+        for gap in ["acpi/:", "log/kernel.txt", "inventory.txt", "no MAC", "RAM root", "board and bios"] {
             assert!(m.lines().any(|l| l.starts_with("note = ") && l.contains(gap)), "{gap}: {m}");
         }
         // One sorted file line per other file, with its hash and size.
@@ -348,6 +350,7 @@ mod tests {
                     .into(),
             ),
             inventory: Some("ethernet rtl8125 bring-up: link down\n".into()),
+            storage: Some("the boot stick's SOVLOGS RECORD02.LOG (sovereign-flight-slot/1, boot 3)".into()),
         };
         let files = files(&machine(), &[rtl()], &extra, "2026-12-15T04:30:05Z");
         let get = |p: &str| files.iter().find(|(n, _)| n == p).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
@@ -356,6 +359,14 @@ mod tests {
         assert_eq!(get("acpi/tables.txt").as_deref(), Some("APIC\nIVRS\nMSDM\n"));
         let m = get("MANIFEST.txt").unwrap_or_default();
         assert!(m.contains("note = acpi/DMAR.bin: not present on this machine"), "{m}");
+        assert!(
+            m.contains(
+                "note = written on the RAM root (/var/log/sovereign/flight) and to the boot stick's SOVLOGS \
+                 RECORD02.LOG (sovereign-flight-slot/1, boot 3)\n"
+            ),
+            "{m}"
+        );
+        assert!(m.contains("note = Sovereign OS policy: no MAC address in this bundle\n"), "{m}");
         let k = get("log/kernel-match.txt").unwrap_or_default();
         // The attach line (`rtl8125`), the diagnostic line (`bring-up`, no
         // driver word) and AMD-Vi (any case); not the keyboard.

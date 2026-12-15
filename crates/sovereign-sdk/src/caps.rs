@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The kernel capabilities this process holds (Aetherion v3.2.0+,
 //! `prctl(PR_AETHERION_CAPS)`): list them, drop rights for good, and choose
-//! what processes forked from here may hold.
+//! what processes forked from here may hold. Kind 11, [`Kind::Logs`] (the
+//! boot stick's record files, `docs/abi/aetherion-logs.md`), is Aetherion
+//! v4.1's.
 //!
 //! On any other kernel every call fails (`EINVAL`): [`supported`] says
 //! whether the scopes exist.
@@ -42,13 +44,16 @@ pub enum Kind {
     NetPolicy,
     /// Registering `app.*` bus intents.
     AppNamespace,
+    /// The boot stick's record files (`/dev/aetherion-logs/<name>`): READ
+    /// to read them, READ | WRITE to overwrite them in place.
+    Logs,
     /// Calling one bus intent.
     Intent,
 }
 
 impl Kind {
     /// Every kind `RESTRICT` takes (all but [`Kind::Intent`]).
-    pub const RESTRICTABLE: [Self; 10] = [
+    pub const RESTRICTABLE: [Self; 11] = [
         Self::Volume,
         Self::Gpu,
         Self::Ntsync,
@@ -59,6 +64,7 @@ impl Kind {
         Self::Net,
         Self::NetPolicy,
         Self::AppNamespace,
+        Self::Logs,
     ];
 
     /// The ABI's number.
@@ -74,6 +80,7 @@ impl Kind {
             Self::Net => 8,
             Self::NetPolicy => 9,
             Self::AppNamespace => 10,
+            Self::Logs => 11,
             Self::Intent => 16,
         }
     }
@@ -96,6 +103,7 @@ impl Kind {
             Self::Net => "net",
             Self::NetPolicy => "net-policy",
             Self::AppNamespace => "app-namespace",
+            Self::Logs => "logs",
             Self::Intent => "intent",
         }
     }
@@ -176,7 +184,8 @@ mod tests {
         for k in Kind::RESTRICTABLE.into_iter().chain([Kind::Intent]) {
             assert_eq!(Kind::from_code(k.code()), Some(k));
         }
-        assert_eq!(Kind::from_code(11), None);
+        assert_eq!(Kind::from_code(11), Some(Kind::Logs));
+        assert_eq!(Kind::from_code(12), None);
         let mut e = [0u8; 16];
         e[0] = 8;
         e[4] = 5;

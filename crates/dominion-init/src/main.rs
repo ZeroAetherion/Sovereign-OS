@@ -29,9 +29,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dominion_init::{
-    Angel, CHILD_ENV, Decision, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session, Supervisor, Why, first_session,
+    Angel, CHILD_ENV, Decision, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session, Supervisor, Why,
+    first_session, logs_scope,
 };
 use sovereign_choir::{Archangel, ArchangelSpec, Choir, MANIFEST_DIR, STATUS_PATH, status};
+use sovereign_sdk::caps::{self, Kind};
 use sovereign_sdk::power::{self, PowerAction};
 use sovereign_sdk::{drm, process, sysinfo};
 
@@ -44,6 +46,7 @@ macro_rules! log {
 fn main() -> ExitCode {
     banner();
     check_root();
+    scope_records();
 
     let display = Path::new(drm::CARD0).exists();
     let compositor = is_file(Session::Desktop.program().path);
@@ -137,22 +140,55 @@ fn check_root() {
     }
 }
 
-/// Start the program at `path` as `argv0` (an Angel reads nothing from the
-/// console); its pid, or why it did not start.
-fn spawn(path: &str, argv0: &str, angel: bool) -> Result<u32, String> {
+/// Where Aetherion serves the boot stick's record files.
+const RECORDS: &str = "/dev/aetherion-logs";
+
+/// Give no child the boot stick's record files ([`logs_scope`] opens them
+/// for one fork at a time) and say what the kernel serves.
+fn scope_records() {
+    let served = fs::read_dir(RECORDS).map(|d| d.filter_map(Result::ok).count());
+    match caps::set_child_scope(Some(Kind::Logs), 0) {
+        Ok(()) => match served {
+            Ok(n) => log!(
+                "boot-stick records: {RECORDS} serves {n} record files; only {} may write them",
+                LOGS_WRITERS.join(", ")
+            ),
+            Err(_) => log!("boot-stick records: none served (no SOVLOGS partition on the boot disk)"),
+        },
+        Err(e) => log!("warning: cannot scope the boot-stick records ({RECORDS}) for children: {e}"),
+    }
+}
+
+/// Start the program at `path` as `argv0`; its pid, or why it did not
+/// start. An Angel (`angel` = its name) reads nothing from the console, and
+/// only an Angel [`logs_scope`] names gets the boot stick's record files:
+/// init is single-threaded, so the scope it opens covers this fork alone.
+fn spawn(path: &str, argv0: &str, angel: Option<&str>) -> Result<u32, String> {
     let mut cmd = Command::new(path);
     cmd.arg0(argv0).env_clear().envs(CHILD_ENV.iter().copied()).current_dir("/");
-    if angel {
+    if angel.is_some() {
         cmd.stdin(Stdio::null());
     }
+    let logs = logs_scope(angel);
+    if logs != 0
+        && let Err(e) = caps::set_child_scope(Some(Kind::Logs), logs)
+    {
+        log!("warning: cannot give {argv0} the boot-stick records: {e}");
+    }
     // The child is reaped through `reap_any`, never through `Child`.
-    cmd.spawn().map(|child| child.id()).map_err(|e| format!("cannot start {path}: {e}"))
+    let started = cmd.spawn().map(|child| child.id()).map_err(|e| format!("cannot start {path}: {e}"));
+    if logs != 0
+        && let Err(e) = caps::set_child_scope(Some(Kind::Logs), 0)
+    {
+        log!("warning: cannot close the boot-stick records after {argv0}: {e}");
+    }
+    started
 }
 
 /// Start `session`'s program; its pid and start time.
 fn start(session: Session, run: u32) -> Option<(u32, Instant)> {
     let p = session.program();
-    let pid = match spawn(p.path, p.argv0, false) {
+    let pid = match spawn(p.path, p.argv0, None) {
         Ok(pid) => pid,
         Err(e) => {
             log!("{e}");
@@ -224,7 +260,7 @@ fn start_due(angels: &mut [Angel]) {
     for a in angels.iter_mut().filter(|a| a.is_due(now)) {
         changed = true;
         let (name, archangel) = (a.spec().name.clone(), a.spec().archangel);
-        match spawn(&a.spec().exec, a.spec().binary(), true) {
+        match spawn(&a.spec().exec, a.spec().binary(), Some(&name)) {
             Ok(pid) => {
                 a.started(pid, now, uptime_ms());
                 log!("{archangel}: started angel {name} (pid {pid})");

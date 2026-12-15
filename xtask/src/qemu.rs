@@ -8,7 +8,10 @@
 //!   Intel VT-d by default, AMD-Vi with `--amd-iommu`;
 //! * the USB image `readonly=on` as `usb-storage` on `qemu-xhci`, booted;
 //!   Limine loads its `/boot/rootfs.img` module, which Aetherion copies into
-//!   RAM and mounts as the root (writable, volatile);
+//!   RAM and mounts as the root (writable, volatile). An image with a
+//!   `SOVLOGS` partition (`--logs`, `--dev-probe`) boots as a writable copy
+//!   (`target/sovereign/run/stick-<tag>.img`), whose record files the
+//!   kernel overwrites in place;
 //! * `usb-kbd` and `usb-mouse` on root ports of the same xHCI (the
 //!   console's input; evdev `event0` / `event1`);
 //! * no NVMe, or with `--foreign-nvme` one drive that holds no AetherionFS
@@ -33,6 +36,12 @@
 //! networking (`nettest`: lease, DNS, sinkhole, TCP echo, TLS 1.3 HTTPS,
 //! deny list, the kernel's policy);
 //! returns to the desktop and powers off from its menu.
+//!
+//! [`logs_smoke`] (ci's `[logs]` stage) boots a dev image with `SOVLOGS`
+//! twice (AMD-Vi, foreign NVMe): the flight recorder writes boot 1 into
+//! `RECORD00.LOG` and boot 2 into `RECORD01.LOG`, the console shell is
+//! refused the records, and afterwards every changed byte of the stick lies
+//! inside those two files, whose slots decode with their bundles checked.
 
 mod desktop;
 mod web;
@@ -48,7 +57,7 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, ai_mock, image, kernel, licence, out_dir, tls_serve, web_serve};
+use crate::{Artifacts, Opts, Result, ai_mock, devprobe, esp, image, kernel, licence, out_dir, tls_serve, web_serve};
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
 pub const ECHO_ADDR: &str = "10.0.2.100";
@@ -169,7 +178,20 @@ fn prepare(opts: &Opts, tag: &str) -> Result<RunFiles> {
     Ok(files)
 }
 
-fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
+/// The stick QEMU boots: the image itself (`readonly=on`), or for an image
+/// with `SOVLOGS` a fresh writable copy in the run directory.
+fn stick(art: &Artifacts, tag: &str) -> Result<(PathBuf, bool)> {
+    if !art.logs {
+        return Ok((art.usb.clone(), false));
+    }
+    let copy = out_dir().join("run").join(format!("stick-{tag}.img"));
+    let _ = fs::remove_file(&copy);
+    fs::copy(&art.usb, &copy).map_err(|e| format!("copy {} -> {}: {e}", art.usb.display(), copy.display()))?;
+    fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(|e| e.to_string())?;
+    Ok((copy, true))
+}
+
+fn command(opts: &Opts, stick: (&Path, bool), files: &RunFiles) -> Result<Command> {
     let code = find_firmware(
         "OVMF_CODE",
         &["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd"],
@@ -187,8 +209,13 @@ fn command(opts: &Opts, art: &Artifacts, files: &RunFiles) -> Result<Command> {
     } else {
         c.args(["-device", "intel-iommu"]);
     }
+    let (stick, writable) = stick;
     c.arg("-drive")
-        .arg(format!("if=none,id=stick,format=raw,readonly=on,file={}", art.usb.display()))
+        .arg(format!(
+            "if=none,id=stick,format=raw,{}file={}",
+            if writable { "" } else { "readonly=on," },
+            stick.display()
+        ))
         .args(["-device", "qemu-xhci,id=xhci"])
         .args(["-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0"])
         .args(["-device", "usb-kbd,bus=xhci.0"])
@@ -228,14 +255,16 @@ pub fn run(opts: &Opts, art: &Artifacts) -> Result {
         (true, true) => "amd-foreign-nvme",
     };
     let files = prepare(opts, tag)?;
-    let mut cmd = command(opts, art, &files)?;
+    let (usb, writable) = stick(art, tag)?;
+    let mut cmd = command(opts, (&usb, writable), &files)?;
     if opts.smoke {
         return smoke(cmd, &files, tag);
     }
     println!(
-        "xtask: booting {} ({} IOMMU, root volume in RAM{}). Type in the QEMU window, or type lines here (sent \
+        "xtask: booting {}{} ({} IOMMU, root volume in RAM{}). Type in the QEMU window, or type lines here (sent \
          as USB key presses; a line `^C`, `^D` or `^U` sends that control key). Ctrl+C here quits QEMU.",
-        art.usb.display(),
+        usb.display(),
+        if writable { " (a writable copy: its SOVLOGS records take the kernel's writes)" } else { "" },
         if opts.amd_iommu { "AMD-Vi" } else { "Intel VT-d" },
         if opts.foreign_nvme { ", plus a foreign NVMe drive" } else { "" }
     );
@@ -973,6 +1002,228 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
     s.wait_for(from, &[text("drmtest: Esc pressed"), text("drmtest: done")], Duration::from_secs(20), "Esc")?;
     s.step("echo back-$SMOKE", &[line("back-passed")])?;
     Ok(())
+}
+
+/// The init line of a stick that serves the record files.
+const RECORDS_SERVED: &str =
+    "dominion-init: boot-stick records: /dev/aetherion-logs serves 8 record files; only raphael-flight may write them";
+/// The guest's MAC address in any case: never in a record.
+fn has_mac(b: &[u8]) -> bool {
+    String::from_utf8_lossy(b).to_ascii_lowercase().contains(MAC)
+}
+
+/// ci's `[logs]` stage: boot `art` (a dev image with `SOVLOGS`) twice from
+/// one writable copy, under AMD-Vi with a foreign NVMe drive.
+pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
+    let tag = "logs";
+    let started = Instant::now();
+    let opts = Opts { smoke: true, headless: true, amd_iommu: true, foreign_nvme: true, no_kvm, ..Opts::default() };
+    let base = fs::read(&art.usb).map_err(|e| format!("{}: {e}", art.usb.display()))?;
+    let files = prepare(&opts, tag)?;
+    let (usb, writable) = stick(art, tag)?;
+    if !writable {
+        return Err("the [logs] stage needs an image with SOVLOGS".into());
+    }
+    for boot in 1..=2u64 {
+        let cmd = command(&opts, (&usb, true), &files)?;
+        logs_boot(cmd, &files, boot)?;
+    }
+    let mut problems = Vec::new();
+    if let Some((disk, before)) = &files.foreign {
+        match fs::read(disk) {
+            Ok(b) if image::blake3_hex(&b) == *before => {}
+            Ok(_) => problems.push(format!("the foreign NVMe drive {} was WRITTEN", disk.display())),
+            Err(e) => problems.push(format!("{}: {e}", disk.display())),
+        }
+    }
+    let after = fs::read(&usb).map_err(|e| format!("{}: {e}", usb.display()))?;
+    let records = esp::log_records(&base)?;
+    if esp::log_records(&after)? != records {
+        problems.push("the SOVLOGS layout (names, sizes, chains) changed".into());
+    }
+    // Only the two record files may differ from the image as built.
+    let allowed: Vec<&esp::LogRecord> =
+        records.iter().filter(|r| r.name == "RECORD00.LOG" || r.name == "RECORD01.LOG").collect();
+    let mut changed = 0usize;
+    if after.len() != base.len() {
+        problems.push("the stick changed size".into());
+    } else {
+        for (i, (a, b)) in after.chunks(512).zip(base.chunks(512)).enumerate() {
+            if a != b {
+                changed += 1;
+                let off = (i * 512) as u64;
+                if !allowed.iter().any(|r| r.covers(off, 512)) {
+                    problems.push(format!("the stick changed outside RECORD00/01.LOG, at byte {off}"));
+                    break;
+                }
+            }
+        }
+    }
+    let out = out_dir().join("flight-logs-smoke");
+    let named: Vec<(String, Vec<u8>)> = records.iter().map(|r| (r.name.clone(), r.read(&after))).collect();
+    match devprobe::unpack(&named, &out) {
+        Ok(found) => {
+            for u in &found {
+                let want = match u.record.as_str() {
+                    "RECORD00.LOG" => Some(1),
+                    "RECORD01.LOG" => Some(2),
+                    _ => None,
+                };
+                let Some(slot) = &u.slot else {
+                    if want.is_some() {
+                        problems.push(format!("{}: no boot wrote it", u.record));
+                    }
+                    continue;
+                };
+                if want != Some(slot.seq) {
+                    problems.push(format!("{} holds boot {} (expected {want:?})", u.record, slot.seq));
+                }
+                let get = |suffix: &str| {
+                    slot.files.iter().find(|(p, _)| p.ends_with(suffix)).map(|(_, b)| String::from_utf8_lossy(b))
+                };
+                let stored =
+                    format!("the boot stick's SOVLOGS {} (sovereign-flight-slot/1, boot {})", u.record, slot.seq);
+                match get("boot-latest.md") {
+                    Some(md) if md.contains(&format!("- stored: RAM root and {stored}")) => {}
+                    _ => problems.push(format!("{}: boot-latest.md does not say it is stored there", u.record)),
+                }
+                match get("-aetherion/MANIFEST.txt") {
+                    Some(m)
+                        if m.contains(&format!("and to {stored}\n"))
+                            && m.contains("note = Sovereign OS policy: no MAC address in this bundle\n") => {}
+                    _ => problems.push(format!("{}: MANIFEST.txt lacks its storage or MAC-policy note", u.record)),
+                }
+                if !slot.files.iter().any(|(p, _)| p == "boot-latest.json") {
+                    problems.push(format!("{}: no boot-latest.json", u.record));
+                }
+                if slot.files.iter().any(|(_, b)| has_mac(b)) {
+                    problems.push(format!("{}: a record holds the NIC's MAC address", u.record));
+                }
+                println!(
+                    "xtask: smoke  [{tag}] {}: boot {} rev {}, {} files{}, bundle checked -> {}",
+                    u.record,
+                    slot.seq,
+                    slot.rev,
+                    slot.files.len(),
+                    if slot.omitted.is_empty() { String::new() } else { format!(" ({} omitted)", slot.omitted.len()) },
+                    u.dir.as_ref().map_or_else(String::new, |d| d.display().to_string())
+                );
+            }
+        }
+        Err(e) => problems.push(e),
+    }
+    if problems.is_empty() {
+        println!(
+            "xtask: smoke  [{tag}] PASS in {}s: two boots recorded on SOVLOGS ({changed} blocks changed, all inside \
+             RECORD00/01.LOG; GPT, ESP and FAT metadata identical), foreign NVMe drive unchanged",
+            started.elapsed().as_secs()
+        );
+        Ok(())
+    } else {
+        Err(format!("smoke [{tag}] FAILED:\n  {}", problems.join("\n  ")))
+    }
+}
+
+/// One boot of the `[logs]` stage: the recorder takes slot `boot - 1` and
+/// writes it; the console shell cannot read the records; power off.
+fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
+    let tag = format!("logs-boot{boot}");
+    let log_path = out_dir().join(format!("smoke-{tag}.log"));
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let log = Log(Arc::new(Mutex::new(Vec::new())));
+    let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
+    let sink = log.clone();
+    let reader = std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut g) = sink.0.lock() {
+                g.extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
+    let mut s = Smoke { tag: tag.clone(), child, log: log.clone(), qmp: None, qmp_path: files.qmp.clone() };
+    println!("xtask: smoke  [{tag}] booting the SOVLOGS stick...");
+    let record = format!("RECORD{:02}.LOG", boot - 1);
+    let steps = (|| -> Result {
+        s.wait_for(
+            0,
+            &[
+                text(BANNER),
+                text(RECORDS_SERVED),
+                text("dominion-init: Raphael: started angel raphael-flight (pid "),
+                text(&format!(
+                    "raphael-flight-angel: boot stick: this boot's record goes to SOVLOGS {record} (boot {boot}, \
+                     sovereign-flight-slot/1, 256 KiB, overwritten in place)"
+                )),
+                text(&format!(
+                    "raphael-flight-angel: record written to the boot stick: {record} (boot {boot}, rev 1, "
+                )),
+                text(desktop::READY),
+            ],
+            Duration::from_secs(180),
+            "boot and the first record on the stick",
+        )?;
+        println!("xtask: smoke  [{tag}] {record} written by the flight recorder; Ctrl+Alt+Backspace");
+        let from = s.log.len();
+        s.qmp()?.chord(&["ctrl", "alt", "backspace"])?;
+        s.wait_for(from, &[text(SH_READY), text("# ")], Duration::from_secs(45), "switch to the console")?;
+        // The shell (forked by init with an empty Logs scope) holds no Logs
+        // capability: not even READ.
+        s.step(
+            "cat /dev/aetherion-logs/RECORD00.LOG",
+            &[line("cat: /dev/aetherion-logs/RECORD00.LOG: Permission denied")],
+        )?;
+        let from = s.log.len();
+        println!("xtask: smoke  $ poweroff");
+        s.qmp()?.type_text("poweroff\n")?;
+        s.wait_for(from, &[text("dominion-init: shutdown requested: ")], Duration::from_secs(30), "poweroff")
+    })();
+    if steps.is_err() {
+        let _ = s.child.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exit = loop {
+        match s.child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() > deadline => {
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break None,
+        }
+    };
+    let _ = reader.join();
+    let text = log.text();
+    let _ = fs::File::create(&log_path).and_then(|mut f| f.write_all(text.as_bytes()));
+    let mut problems = Vec::new();
+    match (steps, exit) {
+        (Err(e), _) => problems.push(e),
+        (Ok(()), Some(st)) if st.success() => {}
+        (Ok(()), _) => problems.push("QEMU did not power off cleanly".into()),
+    }
+    for bad in FORBIDDEN.iter().chain(&["boot stick: cannot write", "record not kept on the stick"]) {
+        if text.contains(bad) {
+            problems.push(format!("log contains {bad:?}"));
+        }
+    }
+    if problems.is_empty() {
+        println!("xtask: smoke  [{tag}] ok (log {})", log_path.display());
+        Ok(())
+    } else {
+        let tail: Vec<&str> = text.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        eprintln!("---- last lines of {} ----\n{}\n----", log_path.display(), tail.join("\n"));
+        Err(format!("smoke [{tag}] FAILED:\n  {}", problems.join("\n  ")))
+    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ license = "GPL-2.0-only"
 publish.workspace = true
 
 [dependencies]
-# Read-only path dependency into the pinned kernel submodule (Aetherion v4.0.1: `cherub-fs` writes AetherionFS, superblock `AETHERFS`).
+# Read-only path dependency into the pinned kernel submodule (Aetherion v4.1-hardening, `73694ec`: `cherub-fs` writes AetherionFS, superblock `AETHERFS`).
 cherub-fs = { path = "../kernel/aetherion/crates/cherub-fs" }
 # What drmtest draws (colour bars, pointer square), and the compositor's
 # desktop model and renderer with its clients' (shell, terminal, monitor):

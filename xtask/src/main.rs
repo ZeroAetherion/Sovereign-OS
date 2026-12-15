@@ -66,7 +66,16 @@ commands:
                  the fonts baked into sovereign-gfx (src/font/spleen_*.{rs,bin})
   ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
                  AMD-Vi with a foreign NVMe drive; desktop, console and drmtest,
-                 checked against reference frames in QMP screenshots)
+                 checked against reference frames in QMP screenshots), then the
+                 [logs] stage: a dev image with SOVLOGS booted twice (AMD-Vi, foreign
+                 NVMe): the flight recorder writes boot 1 and boot 2 into RECORD00/01,
+                 the shell is refused the records, and every changed byte of the
+                 stick lies inside those two files
+  logs-smoke     only ci's [logs] stage (builds its dev image, boots it twice)
+  flight-logs PATH [--out DIR]
+                 unpack the flight recorder's boots from a stick image or from a
+                 directory of RECORDnn.LOG files copied off its SOVLOGS partition
+                 (default target/sovereign/flight-logs/boot-<n>/)
 
 options:
   --release      release kernel (user space is always built --release)
@@ -87,10 +96,13 @@ options:
   --dev-probe    (usb-image, qemu without --smoke) a DEV image, never a release: adds
                  Raphael's flight recorder (/bin/raphael-flight-angel), which records
                  the network bring-up into /var/log/sovereign/flight/boot-latest.json
-                 and .md on the RAM root (local only, nothing is sent), and (usb-image)
-                 a FAT32 SOVLOGS partition after the ESP for those files (written once
-                 Aetherion lets Ring 3 write USB storage: PUI-26).
+                 and .md on the RAM root and each boot into one record file of the
+                 stick's SOVLOGS partition (local only, nothing is sent); implies --logs.
                  Default target/sovereign/sovereign-usb-dev-probe.img; refused by build and ci
+  --logs         (usb-image, qemu without --smoke) a 40 MiB FAT32 SOVLOGS partition
+                 after the ESP with RECORD00.LOG..RECORD07.LOG (256 KiB each, zeroed),
+                 Aetherion's layout: the kernel overwrites them in place and writes
+                 nothing else on the stick; qemu then boots a writable copy
 ";
 
 /// Parsed command-line options.
@@ -108,6 +120,14 @@ pub struct Opts {
     pub force: bool,
     pub secrets: Option<PathBuf>,
     pub dev_probe: bool,
+    pub logs: bool,
+}
+
+impl Opts {
+    /// Whether the stick gets a `SOVLOGS` partition.
+    pub fn with_logs(&self) -> bool {
+        self.logs || self.dev_probe
+    }
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts> {
@@ -128,6 +148,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--force" => o.force = true,
             "--secrets" => o.secrets = Some(PathBuf::from(value(a)?)),
             "--dev-probe" => o.dev_probe = true,
+            "--logs" => o.logs = true,
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
         }
     }
@@ -140,15 +161,33 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::FAILURE;
     };
+    if cmd == "flight-logs" {
+        let result = match &args[1..] {
+            [path] => devprobe::flight_logs(Path::new(path), None),
+            [path, flag, dir] if flag == "--out" => devprobe::flight_logs(Path::new(path), Some(Path::new(dir))),
+            _ => Err(format!("usage: cargo xtask flight-logs PATH [--out DIR]\n\n{USAGE}")),
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("xtask: error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = parse_opts(&args[1..]).and_then(|opts| {
         if opts.secrets.is_some() && cmd != "usb-image" {
             return Err("--secrets is accepted by usb-image only (never by build, qemu or ci)".into());
         }
-        // A dev image is never what CI tests or a release ships.
+        // A dev image is never what a release ships or the release smoke
+        // test boots (ci's [logs] stage builds its own).
         if opts.dev_probe && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke)) {
             return Err("--dev-probe is accepted by usb-image and qemu (without --smoke) only; \
                         build, ci and the smoke test always use the release image"
                 .into());
+        }
+        if opts.logs && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke)) {
+            return Err("--logs is accepted by usb-image and qemu (without --smoke) only".into());
         }
         Ok(opts)
     });
@@ -166,6 +205,11 @@ fn main() -> ExitCode {
         "tls-serve" => tls_serve::run(),
         "ai-mock" => ai_mock::run(),
         "web-serve" => web_serve::run(),
+        // ci's [logs] stage alone (kernel + the stage's dev image + two boots).
+        "logs-smoke" => guard::check().and_then(|()| {
+            let logs = logs_stage_image(&kernel::build(opts.release)?)?;
+            qemu::logs_smoke(&logs, opts.no_kvm)
+        }),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())
@@ -219,6 +263,8 @@ pub fn status(cmd: &mut Command) -> Result {
 pub struct Artifacts {
     pub kernel: PathBuf,
     pub usb: PathBuf,
+    /// The stick has a `SOVLOGS` partition (QEMU boots a writable copy).
+    pub logs: bool,
 }
 
 fn build(opts: &Opts) -> Result<Artifacts> {
@@ -228,18 +274,33 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let rootfs = out_dir().join("rootfs.img");
     let mut extra = browser::rootfs_files(&browser::fetch()?)?;
     let name = if opts.dev_probe {
-        // `qemu --dev-probe`: the recorder on the root volume (QEMU's stick
-        // needs no SOVLOGS partition: nothing writes it yet).
+        // `qemu --dev-probe`: the recorder on the root volume.
         extra.extend(devprobe::root_files(&bins.flight)?);
         devprobe::DEV_IMAGE_NAME
+    } else if opts.logs {
+        "sovereign-usb-logs.img"
     } else {
         image::DEFAULT_NAME
     };
     rootfs::make(&rootfs, &bins, &extra)?;
-    let usb = image::write(&kernel, &rootfs, &out_dir().join(name), false, None)?;
+    let logs = opts.with_logs().then(devprobe::log_spec);
+    let usb = image::write(&kernel, &rootfs, &out_dir().join(name), false, logs.as_ref())?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
-    Ok(Artifacts { kernel, usb })
+    Ok(Artifacts { kernel, usb, logs: logs.is_some() })
+}
+
+/// ci's `[logs]` stage image: the release user space plus the dev-probe
+/// files, with `SOVLOGS` (`target/sovereign/smoke-logs.img`).
+fn logs_stage_image(kernel: &Path) -> Result<Artifacts> {
+    let bins = user::build()?;
+    let rootfs = out_dir().join("rootfs-logs.img");
+    let mut extra = browser::rootfs_files(&browser::fetch()?)?;
+    extra.extend(devprobe::root_files(&bins.flight)?);
+    rootfs::make(&rootfs, &bins, &extra)?;
+    let usb = image::write(kernel, &rootfs, &out_dir().join("smoke-logs.img"), false, Some(&devprobe::log_spec()))?;
+    let _ = std::fs::remove_file(&rootfs);
+    Ok(Artifacts { kernel: kernel.to_path_buf(), usb, logs: true })
 }
 
 fn usb_image(opts: &Opts) -> Result {
@@ -253,18 +314,18 @@ fn usb_image(opts: &Opts) -> Result {
     let extra: Vec<(String, Vec<u8>)> = keys.into_iter().map(|k| (secrets::IMAGE_PATH.to_string(), k)).collect();
     let has_keys = !extra.is_empty();
     let dev = if opts.dev_probe { devprobe::root_files(&bins.flight)? } else { Vec::new() };
-    let sovlogs = if opts.dev_probe { Some(devprobe::sovlogs_volume()?) } else { None };
+    let logs = opts.with_logs().then(devprobe::log_spec);
     rootfs::make(&rootfs, &bins, &[browser, extra, dev].concat())?;
     let name = if opts.dev_probe { devprobe::DEV_IMAGE_NAME } else { image::DEFAULT_NAME };
     let out = opts.out.clone().unwrap_or_else(|| out_dir().join(name));
-    let written = image::write(&kernel, &rootfs, &out, opts.force, sovlogs.as_deref());
+    let written = image::write(&kernel, &rootfs, &out, opts.force, logs.as_ref());
     if has_keys {
         // The intermediate root volume holds the keys too: do not leave it.
         let _ = std::fs::remove_file(&rootfs);
     }
     let out = written?;
     guard::check_submodule()?;
-    image::print_flash_instructions(&out);
+    image::print_flash_instructions(&out, logs.is_some());
     Ok(())
 }
 
@@ -302,6 +363,10 @@ fn ci(opts: &Opts) -> Result {
         };
         qemu::run(&o, &art)?;
     }
+    // [logs]: a dev image whose SOVLOGS the flight recorder writes, booted
+    // twice; only its two record files may change.
+    let logs = logs_stage_image(&art.kernel)?;
+    qemu::logs_smoke(&logs, opts.no_kvm)?;
     println!("xtask: ci passed");
     Ok(())
 }

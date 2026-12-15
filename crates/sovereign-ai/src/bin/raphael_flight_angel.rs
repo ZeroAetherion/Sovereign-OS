@@ -16,12 +16,21 @@
 //! bundles of the same machine. `--once DIR` takes one sample and writes
 //! all of it into `DIR`.
 //!
-//! It keeps only the volume (to write its files) and READ on
-//! `/dev/aetherion-net` (to list the NICs); its child scope is empty. It
-//! sends nothing anywhere. TODO(PUI-26): also write the boot stick's
-//! SOVLOGS partition once Aetherion lets Ring 3 write it.
+//! On a stick made with `--dev-probe` (Aetherion v4.1 serves its `SOVLOGS`
+//! record files as `/dev/aetherion-logs/RECORDnn.LOG`) each boot's record
+//! also goes to one record file, overwritten in place ([`flight::slot`]:
+//! `boot-latest.md`, the bundle with its `MANIFEST.txt`, `boot-latest.json`),
+//! when it changes and at least every 5 minutes, so it survives power-off;
+//! the stick keeps the last eight boots.
+//!
+//! It keeps only the volume (to write its files), READ on
+//! `/dev/aetherion-net` (to list the NICs) and READ | WRITE on the record
+//! files (`Logs`, which init gives no other program); its child scope is
+//! empty. It sends nothing anywhere.
 #![forbid(unsafe_code)]
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -29,7 +38,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use sovereign_ai::flight::bundle::{self, Extra};
-use sovereign_ai::flight::{self, Angel, Nic, Recorder, Sample};
+use sovereign_ai::flight::{self, Angel, Nic, Recorder, Sample, slot};
 use sovereign_ai::probe::{self, Live};
 use sovereign_sdk::caps::{self, Kind};
 
@@ -40,6 +49,9 @@ const FAST: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(15);
 /// Rewrite at least this often.
 const REFRESH: Duration = Duration::from_secs(30);
+/// Rewrite the boot stick's record at least this often (it changes with
+/// every event or finding anyway; this spares the flash).
+const STICK_REFRESH: Duration = Duration::from_secs(300);
 /// How long one status question to the net angel may take.
 const NET_WAIT: Duration = Duration::from_secs(2);
 
@@ -69,7 +81,7 @@ fn main() -> ExitCode {
             let mut rec = Recorder::new();
             rec.observe(sample(&mut net));
             let folder = bundle::folder(&bundle::utc(now_secs()).1);
-            match write(&rec, Path::new(dir), &folder) {
+            match documents(&rec, &folder, None).and_then(|docs| put_all(Path::new(dir), &docs)) {
                 Ok(()) => {
                     println!(
                         "{NAME}: wrote {dir}/{}, {dir}/{} and {dir}/{folder}/",
@@ -95,8 +107,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Keep the volume (READ | WRITE) and READ on the network device; drop
-/// everything else and empty the child scope.
+/// Keep the volume (READ | WRITE), READ on the network device and READ |
+/// WRITE on the boot stick's record files; drop everything else and empty
+/// the child scope.
 fn narrow() {
     if !caps::supported() {
         say!("kernel capability scopes unavailable");
@@ -104,7 +117,7 @@ fn narrow() {
     }
     for k in Kind::RESTRICTABLE {
         let keep = match k {
-            Kind::Volume => caps::READ | caps::WRITE,
+            Kind::Volume | Kind::Logs => caps::READ | caps::WRITE,
             Kind::Net => caps::READ,
             _ => 0,
         };
@@ -122,18 +135,36 @@ fn narrow() {
 fn serve() {
     let dir = PathBuf::from(flight::DIR);
     say!(
-        "dev flight recorder (Raphael): recording the network bring-up into {}/{} and {} (RAM root; \
-         the stick's {} partition waits on PUI-26)",
+        "dev flight recorder (Raphael): recording the network bring-up into {}/{} and {} (RAM root)",
         flight::DIR,
         flight::JSON_NAME,
         flight::MD_NAME,
-        flight::STICK_PARTITION
     );
     let folder = bundle::folder(&bundle::utc(now_secs()).1);
     say!("hardware-probe bundle ({}): {}/{folder}/", bundle::SCHEMA, flight::DIR);
-    let mut net = NetAsker::default();
     let mut rec = Recorder::new();
+    let mut stick = match Stick::open() {
+        Ok(s) => {
+            say!(
+                "boot stick: this boot's record goes to {} {} (boot {}, {}, {} KiB, overwritten in place)",
+                flight::STICK_PARTITION,
+                s.name,
+                s.seq,
+                slot::SCHEMA,
+                s.size / 1024
+            );
+            rec.set_storage(format!("RAM root and {}", s.describe()));
+            Some(s)
+        }
+        Err(e) => {
+            say!("boot stick: record not kept on the stick: {e}");
+            rec.set_storage(format!("{} (boot stick: {e})", flight::RAM_ONLY));
+            None
+        }
+    };
+    let mut net = NetAsker::default();
     let mut written: Option<Instant> = None;
+    let mut on_stick: Option<Instant> = None;
     let mut last_findings = Vec::new();
     loop {
         let s = sample(&mut net);
@@ -144,15 +175,49 @@ fn serve() {
         }
         let findings = rec.findings();
         let changed = !events.is_empty() || findings != last_findings;
-        if changed || written.is_none_or(|t| t.elapsed() >= REFRESH) {
-            match write(&rec, &dir, &folder) {
-                Ok(()) => {
-                    if written.is_none() {
-                        say!("first record written ({} events)", rec.events().len());
+        let stick_due = stick.is_some() && (changed || on_stick.is_none_or(|t| t.elapsed() >= STICK_REFRESH));
+        if changed || stick_due || written.is_none_or(|t| t.elapsed() >= REFRESH) {
+            let storage = stick.as_ref().map(Stick::describe);
+            match documents(&rec, &folder, storage) {
+                Ok(docs) => {
+                    match put_all(&dir, &docs) {
+                        Ok(()) => {
+                            if written.is_none() {
+                                say!("first record written ({} events)", rec.events().len());
+                            }
+                            written = Some(Instant::now());
+                        }
+                        Err(e) => say!("cannot write the record: {e}"),
                     }
-                    written = Some(Instant::now());
+                    if stick_due && let Some(st) = stick.as_mut() {
+                        match st.write(&stick_order(&docs, &folder), uptime) {
+                            Ok(w) => {
+                                if on_stick.is_none() {
+                                    say!(
+                                        "record written to the boot stick: {} (boot {}, rev {}, {} bytes, {} files, {} \
+                                         omitted)",
+                                        st.name,
+                                        st.seq,
+                                        st.rev,
+                                        w.bytes,
+                                        w.files,
+                                        w.omitted
+                                    );
+                                }
+                                on_stick = Some(Instant::now());
+                            }
+                            Err(e) => {
+                                say!(
+                                    "boot stick: cannot write {}: {e}; keeping the record on the RAM root only",
+                                    st.name
+                                );
+                                rec.set_storage(format!("{} (boot stick write failed: {e})", flight::RAM_ONLY));
+                                stick = None;
+                            }
+                        }
+                    }
                 }
-                Err(e) => say!("cannot write the record: {e}"),
+                Err(e) => say!("cannot build the record: {e}"),
             }
         }
         if findings != last_findings {
@@ -250,7 +315,7 @@ fn extra() -> Extra {
         }
         None => Vec::new(),
     };
-    Extra { acpi_listed, acpi, kernel_log: None, inventory: None }
+    Extra { acpi_listed, acpi, kernel_log: None, inventory: None, storage: None }
 }
 
 /// Write `bytes` to `path` whole: a temporary file renamed into place.
@@ -263,19 +328,109 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Write both documents into `dir`, then the hardware-probe bundle into
-/// `dir/folder` (its `MANIFEST.txt` last), each file whole.
-fn write(rec: &Recorder, dir: &Path, folder: &str) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// Both documents, then the hardware-probe bundle under `folder/` (its
+/// `MANIFEST.txt` last), as paths relative to the record's directory.
+/// `storage`: where the bundle is kept besides the RAM root.
+fn documents(rec: &Recorder, folder: &str, storage: Option<String>) -> Result<Vec<(String, Vec<u8>)>, String> {
     let report = probe::collect(&Live);
     let image = image();
     let json = serde_json::to_string_pretty(&rec.json(&image, &report)).map_err(|e| e.to_string())?;
-    for (name, text) in [(flight::JSON_NAME, json + "\n"), (flight::MD_NAME, rec.markdown(&image, &report))] {
-        put(&dir.join(name), text.as_bytes())?;
+    let mut docs = vec![
+        (flight::JSON_NAME.to_string(), (json + "\n").into_bytes()),
+        (flight::MD_NAME.to_string(), rec.markdown(&image, &report).into_bytes()),
+    ];
+    let extra = Extra { storage, ..extra() };
+    for (rel, bytes) in bundle::files(&Live, &rec.nics(), &extra, &bundle::utc(now_secs()).0) {
+        docs.push((format!("{folder}/{rel}"), bytes));
     }
-    let root = dir.join(folder);
-    for (rel, bytes) in bundle::files(&Live, &rec.nics(), &extra(), &bundle::utc(now_secs()).0) {
-        put(&root.join(rel), &bytes)?;
+    Ok(docs)
+}
+
+/// Write every document under `dir`, each file whole, in order.
+fn put_all(dir: &Path, docs: &[(String, Vec<u8>)]) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    docs.iter().try_for_each(|(rel, bytes)| put(&dir.join(rel), bytes))
+}
+
+/// The documents in the order a slot keeps them when it runs out of room:
+/// the summary, the bundle's manifest, the rest of the bundle, the JSON.
+fn stick_order(docs: &[(String, Vec<u8>)], folder: &str) -> Vec<(String, Vec<u8>)> {
+    let manifest = format!("{folder}/MANIFEST.txt");
+    let rank = |p: &str| match p {
+        p if p == flight::MD_NAME => 0,
+        p if p == manifest => 1,
+        p if p == flight::JSON_NAME => 3,
+        _ => 2,
+    };
+    let mut out = docs.to_vec();
+    out.sort_by_key(|(p, _)| rank(p)); // stable: the bundle keeps its order
+    out
+}
+
+/// What one stick write stored.
+struct Written {
+    bytes: usize,
+    files: usize,
+    omitted: usize,
+}
+
+/// This boot's slot: one record file of the boot stick's `SOVLOGS`
+/// partition, overwritten in place (never created, grown, truncated or
+/// mapped; `docs/abi/aetherion-logs.md`).
+struct Stick {
+    file: fs::File,
+    name: String,
+    size: usize,
+    seq: u64,
+    rev: u64,
+    /// The furthest any write of this boot reached.
+    high: usize,
+}
+
+impl Stick {
+    /// Choose this boot's slot ([`slot::choose`]) among the record files
+    /// the kernel serves, and open it for writing.
+    fn open() -> Result<Self, String> {
+        let dir = Path::new(slot::DIR);
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        let seqs: Vec<Option<u64>> = names
+            .iter()
+            .map(|n| {
+                let f = fs::File::open(dir.join(n)).ok()?;
+                let mut head = vec![0u8; slot::HEADER_MAX];
+                let got = f.read_at(&mut head, 0).ok()?;
+                slot::parse_header(&head[..got]).map(|(h, _)| h.seq)
+            })
+            .collect();
+        let (i, seq) = slot::choose(&seqs).ok_or_else(|| format!("{} lists no record file", dir.display()))?;
+        let path = dir.join(&names[i]);
+        // Read and write, in place: no create, no truncate, no append.
+        let file =
+            OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let size = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+        let size = usize::try_from(size).map_err(|e| e.to_string())?;
+        Ok(Self { file, name: names[i].clone(), size, seq, rev: 0, high: 0 })
     }
-    Ok(())
+
+    /// Where the record is, for the documents.
+    fn describe(&self) -> String {
+        format!("the boot stick's {} {} ({}, boot {})", flight::STICK_PARTITION, self.name, slot::SCHEMA, self.seq)
+    }
+
+    /// Rewrite the slot with `files`: on the stick when this returns.
+    fn write(&mut self, files: &[(String, Vec<u8>)], uptime_ms: u64) -> Result<Written, String> {
+        let rev = self.rev + 1;
+        let mut b = slot::encode(self.seq, rev, &bundle::utc(now_secs()).0, uptime_ms, files, self.size)?;
+        let len = b.len();
+        b.resize(slot::cover(len, self.high, self.size), 0);
+        self.file.write_all_at(&b, 0).map_err(|e| e.to_string())?;
+        self.rev = rev;
+        self.high = self.high.max(len);
+        let (h, _) = slot::parse_header(&b).ok_or("the slot just written has no header")?;
+        Ok(Written { bytes: len, files: h.files, omitted: h.omitted })
+    }
 }

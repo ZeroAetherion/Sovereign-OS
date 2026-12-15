@@ -26,6 +26,11 @@
 //! restarted with back-off when they end (Raphael's crash recovery), are
 //! never switched or stopped by a session, and init publishes what it
 //! supervises for `angelctl` ([`Angel::record`]).
+//!
+//! The boot stick's record files (`/dev/aetherion-logs`, Aetherion v4.1,
+//! capability kind 11) go to one program only: init sets its children's
+//! `Logs` scope to nothing and opens it, READ | WRITE, just for the fork of
+//! an Angel in [`LOGS_WRITERS`] ([`logs_scope`]).
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +41,23 @@ use sovereign_choir::status::{Record, State};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::process::Exit;
 use sovereign_sdk::session::Handoff;
+
+/// The Angels that may overwrite the boot stick's record files in place
+/// (`/dev/aetherion-logs`): Raphael's flight recorder, which only a
+/// `--dev-probe` image carries. No other program init starts (the sessions,
+/// every other Angel, and everything they start) holds a `Logs` capability.
+pub const LOGS_WRITERS: [&str; 1] = ["raphael-flight"];
+
+/// The `Logs` rights a child of init may hold (its child scope for kind
+/// 11 at the fork): READ | WRITE for an Angel named in [`LOGS_WRITERS`],
+/// nothing for any other Angel (`Some(name)`) or a session (`None`).
+pub fn logs_scope(angel: Option<&str>) -> u8 {
+    use sovereign_sdk::caps::{READ, WRITE};
+    match angel {
+        Some(name) if LOGS_WRITERS.contains(&name) => READ | WRITE,
+        _ => 0,
+    }
+}
 
 /// A program init runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +333,15 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(30);
     const QUICK: Duration = Duration::from_millis(10);
+
+    #[test]
+    fn only_the_flight_recorder_gets_the_record_files() {
+        use sovereign_sdk::caps::{READ, WRITE};
+        assert_eq!(logs_scope(Some("raphael-flight")), READ | WRITE);
+        for other in [Some("gabriel-net"), Some("uriel-index"), Some("raphael-flight-angel"), Some(""), None] {
+            assert_eq!(logs_scope(other), 0, "{other:?}");
+        }
+    }
 
     #[test]
     fn healthy_runs_restart_immediately() {
