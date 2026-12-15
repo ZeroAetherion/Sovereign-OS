@@ -1,0 +1,11 @@
+# Raphael's dev-only flight recorder: samples the network bring-up (PCI network
+# functions, the kernel's NICs, the net angel's lease and frame counters, the
+# Angels) and keeps /var/log/sovereign/flight/boot-latest.json and .md up to
+# date on the RAM root. Only `cargo xtask usb-image --dev-probe` (or `qemu
+# --dev-probe`) puts this manifest and its program on an image; it never lives
+# in rootfs/, and release images never carry it. It sends nothing anywhere.
+name = raphael-flight
+choir = angels
+archangel = raphael
+exec = /bin/raphael-flight-angel
+description = dev-only flight recorder: network bring-up into /var/log/sovereign/flight (never on a release image)

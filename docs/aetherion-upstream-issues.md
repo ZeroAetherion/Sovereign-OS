@@ -60,7 +60,10 @@ mouse decoded with the wrong report layout; no kernel log and no USB
 inventory for the bare-metal probe) and were requested for **v4.0.1**
 (Zero19-85/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned) fixed
 PUI-22; PUI-23 and PUI-24 are not in it and stay open. PUI-16 is still
-open and not filed.
+open and not filed. PUI-25 (the RTL8125D never reaches the network) was
+found by the second bare-metal run on the 9800X3D (v4.0.1) and PUI-26 (Ring
+3 cannot write USB storage) while building the dev-only flight recorder and
+planning Phase 5's persistence; both are drafts, **not filed yet**.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -92,6 +95,11 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Aetherion#20 |
 | [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Aetherion#21 |
 | [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | Zero19-85/Aetherion#22 |
+| [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | Zero19-85/Aetherion#23 |
+| [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | Zero19-85/Aetherion#24 |
+| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | Zero19-85/Aetherion#25 |
+| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Draft (not filed)** | — |
+| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **Draft (not filed)** | — |
 
 ---
 
@@ -1238,3 +1246,145 @@ hub's children appear under their port path.
 **Sovereign side.** `baremetal-probe` already reads that layout when it
 exists; until then it says `no /sys/bus/usb on this kernel (TODO(PUI-24))`
 and lists the input devices.
+
+## PUI-25: The RTL8125D never reaches the network
+
+**Priority:** P0 (Phase 4 closes, and Phase 3's deferred gate runs, only
+with live networking on the reference machine).
+**Status: draft, not filed.** Proposed title: `[v4.0.2] RTL8125D (10ec:8125
+rev 0c) never reaches the network: no out-of-band handover, PHY power-up or
+RTL8125D start-up configuration`.
+
+**Observed (v4.0.1, `6824f58`).** On the 9800X3D (Gigabyte B850M C, BIOS
+F5) Sovereign OS boots cleanly, mouse and keyboard included, but has no
+live network: no DHCP lease. The board's 2.5 GbE port, as Windows reports it
+on the same machine: `PCI\VEN_10EC&DEV_8125&SUBSYS_E0001458&REV_0C`
+(Realtek PCIe 2.5GbE Family Controller, Windows driver 1125.28.20.1224 of
+2025-12-23), PCI bus 7, link up at 2.5 Gbps full duplex. Windows leaves it
+armed for wake-up when it shuts down: Fast Startup on
+(`HiberbootEnabled = 1`), Wake on Magic Packet and on pattern match on,
+**Shutdown Wake-On-LAN enabled with `WOL & Shutdown Link Speed` = `10 Mbps
+First`**, Green Ethernet on, EEE and Advanced EEE off. The kernel's boot
+lines for the NIC were not captured (no serial port; Ring 3 cannot read
+the kernel log, PUI-23), so it is not yet known whether the NIC failed to
+attach, attached with the link down, or attached with a link that passes
+no frames. The XID (0x688 or 0x689) cannot be read from Windows; both
+are RTL8125D.
+
+In the driver (`power-net-mesh/src/rtl8125.rs`), compared with Linux's
+`r8169`:
+- The module documentation (line 30): "The PHY keeps its power-on
+  auto-negotiation; no PHY firmware is loaded." The driver never touches the
+  PHY: there is no MDIO/PHY OCP access in the crate, so a PHY that firmware
+  or another OS left powered down (`BMCR.PDOWN`) or advertising 10 Mb/s only
+  stays that way. `r8169`'s `rtl8169_init_phy` calls `phy_init_hw`,
+  `phy_resume`, `r8169_hw_phy_config` (the chip's PHY parameters and, for
+  the RTL8125D, the firmware patch `rtl_nic/rtl8125d-1.fw` for XID 0x688 or
+  `rtl8125d-2.fw` for 0x689), `phy_speed_up` and `genphy_soft_reset`.
+- `reset` (line 327) soft-resets the MAC through `ChipCmd` only. There is no
+  handover from the out-of-band (wake-up) firmware: `r8169`'s
+  `rtl_hw_init_8125` (run for every chip from `RTL_GIGA_MAC_VER_61` on,
+  before anything else) enables the RXDV gate, clears `CmdTxEnb | CmdRxEnb`,
+  waits 1 ms, clears `NOW_IS_OOB` (bit 7) in the `MCU` register, clears bit
+  14 of MAC OCP `0xe8de`, waits for `MCU.LINK_LIST_RDY` (the shared FIFO),
+  writes MAC OCP `0xc0aa = 0x07d0`, `0xc0a6 = 0x0150`, `0xc01e = 0x5555`
+  and waits for `LINK_LIST_RDY` again (checked verbatim against Linux
+  master's `r8169_main.c`, 2026-12-14). A NIC that Windows armed for
+  Shutdown Wake-On-LAN is exactly in that state.
+- `bring_up` (line 352) has none of `rtl_hw_start_8125_common`'s start-up
+  writes (verbatim in `r8169`: `rtl_pcie_state_l2l3_disable`,
+  `RTL_W16(tp, 0x382, 0x221b)`, UPS off through MAC OCP `0xd40a`, `0xe614`,
+  `0xe098`, the `0xe00e` wait, then `rtl_disable_rxdvgate`), and
+  `RX_CONFIG` (line 177) lacks `RX_PAUSE_SLOT_ON`, which `r8169` sets for
+  every chip from `RTL_GIGA_MAC_VER_63` on (the RTL8125D is VER_64).
+- `chip_name` maps XID 0x688 and 0x689 to the same "RTL8125D" (as `r8169`
+  does: `xid = (TxConfig >> 20) & 0xfcf`, matched under mask `0x7cf`; both
+  are `RTL_GIGA_MAC_VER_64`, started by `rtl_hw_start_8125d`) and the boot
+  line prints only the name, so the XID (which selects the firmware) is not
+  visible anywhere; `NIC_INFO` carries no chip identity for Ring 3 either.
+- QEMU has no RTL8125 model: this driver has run only against
+  `rtl_tests.rs`'s mock register file, never on silicon.
+
+**Why Sovereign OS needs it.** The RTL8125D is the reference machine's only
+wired NIC (its other network function, `10ec:8922` Wi-Fi 7, has no Aetherion
+driver: Phase 6). Phase 4's close-out, Phase 3's deferred bare-metal gate
+(a Tier-2 action over live networking) and every Phase 5 milestone need it.
+
+**Proposed change.**
+1. Identity first: print the raw `TxConfig` XID, `PHYstatus` and whether
+   the NIC came up in out-of-band mode on the boot line and the inventory
+   screen, and add the XID to `NIC_INFO`, so a run records exactly which
+   chip it was.
+2. Out-of-band handover at attach, as `rtl_hw_init_8125`: leave OOB mode
+   (`MCU.NOW_IS_OOB`), wait for the shared FIFO, disable UPS and wake-up
+   (PME) left armed by firmware or Windows, then the MAC OCP set-up.
+3. The PHY: OCP/MDIO access, power it up and reset it, the RTL8125D's PHY
+   parameters (and the firmware patch for its XID if the PHY needs it,
+   with its licence reviewed for the image), restart auto-negotiation
+   advertising 10 to 2500 Mb/s, and follow link changes from the
+   interrupt.
+4. `rtl_hw_start_8125d`'s start-up writes and `RxConfig` with the pause
+   slot for VER_63 and later.
+5. Host tests on the mock register file for each step (OOB set at attach,
+   a powered-down PHY, a 10 Mb/s-only advertisement left by Windows).
+
+**How to accept.** On the 9800X3D after a Windows shutdown with Fast
+Startup and Shutdown Wake-On-LAN on, and again after a cold power cycle: the
+boot line shows the RTL8125D's XID and link up at 2500 (or 1000) Mb/s, and
+Sovereign OS's `nettest status` shows a DHCP lease within 10 s of boot.
+
+**Sovereign side.** The dev-only flight recorder (`cargo xtask usb-image
+--dev-probe`, `/bin/raphael-flight-angel`) records the Ring-3 side of the
+next run: the PCI function, whether the kernel drives a NIC for it, link
+state over time, the net angel's frame counters and lease, with findings.
+No Ring-3 workaround: the fix is the driver's.
+
+## PUI-26: Ring 3 cannot write USB storage
+
+**Priority:** P1 (Phase 5 needs persistence that never touches the
+machine's Windows NVMe; bare-metal runs need a record that survives
+power-off).
+**Status: draft, not filed.** Proposed title: `[v4.1.0] USB mass storage:
+a log partition and a persistent AetherionFS data volume on the boot
+stick`.
+
+**Observed (v4.0.1, `6824f58`).** `seraph-usb` enumerates a USB stick but
+only names its class (`spec.rs` line 517, `0x08 => "mass storage"`): there
+is no Bulk-Only or UAS transport and no SCSI command set, so no block device
+exists for it. Storage is NVMe namespace 1 or the RAM copy of the boot
+module (`aetherion-kernel/src/storage.rs` `RamDisk`), whose module bytes
+are never written. Ring 3 has no way to write anything that survives
+power-off except an AetherionFS volume on an NVMe drive.
+
+**Why Sovereign OS needs it.**
+1. The dev-only flight recorder writes its record (`boot-latest.json`,
+   `boot-latest.md`) on the RAM root; a dev image already carries a FAT32
+   `SOVLOGS` partition (GPT name `SOVLOGS`, Microsoft basic data) with the
+   two files preallocated at 256 KiB each, so the record could be read on
+   another computer after the run.
+2. Phase 5 persists installed programs and their sign-ins
+   (`/var/lib/virtue-compat`) on a dedicated AetherionFS data partition on
+   the boot stick or a second test drive, never on the Windows NVMe
+   (Sovereign OS guardrail 4).
+
+**Proposed change.** USB mass storage (Bulk-Only Transport; `TEST UNIT
+READY`, `INQUIRY`, `READ CAPACITY (16)`, `READ (10)`, `WRITE (10)`,
+`REQUEST SENSE`) in `seraph-usb` behind the controller's IOMMU domain, and a
+strict policy for what is served: only the disk Limine booted from, and on
+it only GPT partitions of two kinds:
+- an AetherionFS **data** partition (a type GUID of Aetherion's), mounted as
+  a second volume with its own capability (the RAM root stays the root);
+- a **log** partition (named `SOVLOGS`, basic data) served raw within its
+  bounds to a process holding a new capability kind, for in-place writes of
+  preallocated files (the FAT stays Ring 3's business);
+never the ESP (read-only) and never another USB disk.
+
+**How to accept.** On QEMU with the dev image as `usb-storage`: the recorder
+writes `boot-latest.json` into SOVLOGS and the host reads it back from the
+image file; the ESP's bytes are unchanged; a second stick attached is never
+written; the foreign NVMe stays byte-identical. A data partition survives a
+reboot with its files.
+
+**Sovereign side.** `cargo xtask usb-image --dev-probe` builds the
+partition; `raphael-flight-angel` keeps its record on the RAM root and
+writes SOVLOGS once this ships (`TODO(PUI-26)`).

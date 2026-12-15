@@ -33,6 +33,7 @@ pub mod config;
 pub mod decks;
 pub mod diff;
 pub mod engine;
+pub mod flight;
 pub mod history;
 pub mod http;
 pub mod ipc;

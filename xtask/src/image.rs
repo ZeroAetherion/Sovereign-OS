@@ -114,7 +114,9 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
 
 /// Assemble the image for `kernel` + `rootfs` and write it to `out`
 /// (read-only file). Returns the output path.
-pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool) -> Result<PathBuf> {
+/// With `sovlogs` (`--dev-probe`), the disk also gets the SOVLOGS
+/// partition after the ESP ([`crate::devprobe::add_partition`]).
+pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool, sovlogs: Option<&[u8]>) -> Result<PathBuf> {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     let target_dir = fs::canonicalize(root().join("target")).unwrap_or_else(|_| root().join("target"));
@@ -132,7 +134,10 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool) -> Result<Pa
         ("boot/aetherion-kernel", read(kernel)?),
         (ROOTFS_MODULE, read(rootfs)?),
     ];
-    let bytes = esp::build_image(&files, MIN_MIB)?;
+    let mut bytes = esp::build_image(&files, MIN_MIB)?;
+    if let Some(vol) = sovlogs {
+        bytes = crate::devprobe::add_partition(&bytes, vol)?;
+    }
     // Write a temporary file next to it, then rename: never a partial image.
     let tmp = out.with_extension("img.partial");
     let _ = fs::remove_file(&tmp);
@@ -143,10 +148,11 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool) -> Result<Pa
     }
     fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
-        "xtask: image  {} ({} MiB, GPT + FAT32 ESP, UEFI only, root volume /{ROOTFS_MODULE}, read-only file)\n\
+        "xtask: image  {} ({} MiB, GPT + FAT32 ESP{}, UEFI only, root volume /{ROOTFS_MODULE}, read-only file)\n\
          \x20             BLAKE3 {}",
         out.display(),
         bytes.len() >> 20,
+        if sovlogs.is_some() { " + FAT32 SOVLOGS (dev-probe)" } else { "" },
         blake3_hex(&bytes)
     );
     Ok(out)

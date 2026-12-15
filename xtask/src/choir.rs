@@ -5,7 +5,9 @@
 //!    (`sovereign_choir`): its Choir is one init supervises (the Angels, or
 //!    the Powers under Michael), its name starts with its Archangel (or
 //!    `power-`), and its program (`/bin/<name>-angel`) is a binary of a
-//!    workspace crate; every binary named `*-angel` has a manifest.
+//!    workspace crate; every binary named `*-angel` has a manifest. The
+//!    dev-only Angels' manifests live in `xtask/dev-probe` (put on an image
+//!    only by `--dev-probe`) and never in `rootfs/etc/angels`.
 //! 2. No crate or program is named in the Unix `*d` style: a crate or binary
 //!    name ending in `d` must be an ordinary word listed in [`WORDS_ENDING_IN_D`].
 //! 3. Nothing git would commit (outside `kernel/aetherion`, which is
@@ -84,16 +86,36 @@ fn check_names(problems: &mut Vec<String>) -> Result<usize> {
             ));
         }
     }
-    let (specs, refused) = sovereign_choir::load_dir(&root().join("rootfs/etc/angels"));
-    problems.extend(refused.iter().map(|e| format!("rootfs/etc/angels/{e}")));
-    for s in &specs {
-        if !programs.iter().any(|(_, n)| n == s.binary()) {
-            problems.push(format!("rootfs/etc/angels/{}.angel: no crate builds `{}`", s.name, s.binary()));
+    let mut specs = Vec::new();
+    for dir in ["rootfs/etc/angels", crate::devprobe::MANIFEST_DIR] {
+        let (found, refused) = sovereign_choir::load_dir(&root().join(dir));
+        problems.extend(refused.iter().map(|e| format!("{dir}/{e}")));
+        for s in &found {
+            if !programs.iter().any(|(_, n)| n == s.binary()) {
+                problems.push(format!("{dir}/{}.angel: no crate builds `{}`", s.name, s.binary()));
+            }
+            if specs.iter().any(|(_, o): &(&str, sovereign_choir::AngelSpec)| o.name == s.name) {
+                problems.push(format!(
+                    "{dir}/{}.angel: declared twice (a dev-only Angel never goes into rootfs/etc/angels)",
+                    s.name
+                ));
+            }
         }
+        specs.extend(found.into_iter().map(|s| (dir, s)));
+    }
+    let dev_manifest = crate::devprobe::MANIFEST.rsplit('/').next().unwrap_or_default();
+    if root().join("rootfs/etc/angels").join(dev_manifest).exists() {
+        problems.push(format!(
+            "rootfs/etc/angels/{dev_manifest}: dev-only, it belongs in {}",
+            crate::devprobe::MANIFEST_DIR
+        ));
     }
     for (krate, name) in &programs {
-        if name.ends_with(sovereign_choir::BINARY_SUFFIX) && !specs.iter().any(|s| s.binary() == name) {
-            problems.push(format!("crates/{krate}: `{name}` has no manifest in rootfs/etc/angels"));
+        if name.ends_with(sovereign_choir::BINARY_SUFFIX) && !specs.iter().any(|(_, s)| s.binary() == name) {
+            problems.push(format!(
+                "crates/{krate}: `{name}` has no manifest in rootfs/etc/angels or {}",
+                crate::devprobe::MANIFEST_DIR
+            ));
         }
     }
     Ok(specs.len())

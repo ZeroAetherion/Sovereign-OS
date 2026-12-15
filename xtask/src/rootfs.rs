@@ -152,6 +152,8 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), text.as_bytes().to_vec()));
     }
     files.extend(extra.iter().cloned());
+    // Dev-only files reach an image only through `--dev-probe`, all together.
+    crate::devprobe::check_root(&files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>())?;
 
     if let Some(parent) = img.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

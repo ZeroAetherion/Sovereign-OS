@@ -25,5 +25,10 @@ path = "src/main.rs"
 name = "baremetal-probe"
 path = "src/bin/baremetal_probe.rs"
 
+# Dev images only (`cargo xtask usb-image --dev-probe`), never a release image.
+[[bin]]
+name = "raphael-flight-angel"
+path = "src/bin/raphael_flight_angel.rs"
+
 [lints]
 workspace = true

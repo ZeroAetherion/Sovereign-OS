@@ -8,6 +8,7 @@ mod ai_mock;
 mod browser;
 mod choir;
 mod deps;
+mod devprobe;
 mod elf;
 mod esp;
 mod fonts;
@@ -78,6 +79,13 @@ options:
                  lines) on the image as /etc/sovereign-ai/keys. Never in CI; a FILE
                  inside the repository must be git-ignored. The image then holds
                  your API keys: keep it to yourself
+  --dev-probe    (usb-image, qemu without --smoke) a DEV image, never a release: adds
+                 Raphael's flight recorder (/bin/raphael-flight-angel), which records
+                 the network bring-up into /var/log/sovereign/flight/boot-latest.json
+                 and .md on the RAM root (local only, nothing is sent), and (usb-image)
+                 a FAT32 SOVLOGS partition after the ESP for those files (written once
+                 Aetherion lets Ring 3 write USB storage: PUI-26).
+                 Default target/sovereign/sovereign-usb-dev-probe.img; refused by build and ci
 ";
 
 /// Parsed command-line options.
@@ -94,6 +102,7 @@ pub struct Opts {
     pub out: Option<PathBuf>,
     pub force: bool,
     pub secrets: Option<PathBuf>,
+    pub dev_probe: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts> {
@@ -113,6 +122,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--out" => o.out = Some(PathBuf::from(value(a)?)),
             "--force" => o.force = true,
             "--secrets" => o.secrets = Some(PathBuf::from(value(a)?)),
+            "--dev-probe" => o.dev_probe = true,
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
         }
     }
@@ -128,6 +138,12 @@ fn main() -> ExitCode {
     let result = parse_opts(&args[1..]).and_then(|opts| {
         if opts.secrets.is_some() && cmd != "usb-image" {
             return Err("--secrets is accepted by usb-image only (never by build, qemu or ci)".into());
+        }
+        // A dev image is never what CI tests or a release ships.
+        if opts.dev_probe && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke)) {
+            return Err("--dev-probe is accepted by usb-image and qemu (without --smoke) only; \
+                        build, ci and the smoke test always use the release image"
+                .into());
         }
         Ok(opts)
     });
@@ -205,8 +221,17 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
-    rootfs::make(&rootfs, &bins, &browser::rootfs_files(&browser::fetch()?)?)?;
-    let usb = image::write(&kernel, &rootfs, &out_dir().join(image::DEFAULT_NAME), false)?;
+    let mut extra = browser::rootfs_files(&browser::fetch()?)?;
+    let name = if opts.dev_probe {
+        // `qemu --dev-probe`: the recorder on the root volume (QEMU's stick
+        // needs no SOVLOGS partition: nothing writes it yet).
+        extra.extend(devprobe::root_files(&bins.flight)?);
+        devprobe::DEV_IMAGE_NAME
+    } else {
+        image::DEFAULT_NAME
+    };
+    rootfs::make(&rootfs, &bins, &extra)?;
+    let usb = image::write(&kernel, &rootfs, &out_dir().join(name), false, None)?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
     Ok(Artifacts { kernel, usb })
@@ -222,9 +247,12 @@ fn usb_image(opts: &Opts) -> Result {
     let browser = browser::rootfs_files(&browser::fetch()?)?;
     let extra: Vec<(String, Vec<u8>)> = keys.into_iter().map(|k| (secrets::IMAGE_PATH.to_string(), k)).collect();
     let has_keys = !extra.is_empty();
-    rootfs::make(&rootfs, &bins, &[browser, extra].concat())?;
-    let out = opts.out.clone().unwrap_or_else(|| out_dir().join(image::DEFAULT_NAME));
-    let written = image::write(&kernel, &rootfs, &out, opts.force);
+    let dev = if opts.dev_probe { devprobe::root_files(&bins.flight)? } else { Vec::new() };
+    let sovlogs = if opts.dev_probe { Some(devprobe::sovlogs_volume()?) } else { None };
+    rootfs::make(&rootfs, &bins, &[browser, extra, dev].concat())?;
+    let name = if opts.dev_probe { devprobe::DEV_IMAGE_NAME } else { image::DEFAULT_NAME };
+    let out = opts.out.clone().unwrap_or_else(|| out_dir().join(name));
+    let written = image::write(&kernel, &rootfs, &out, opts.force, sovlogs.as_deref());
     if has_keys {
         // The intermediate root volume holds the keys too: do not leave it.
         let _ = std::fs::remove_file(&rootfs);
