@@ -262,7 +262,8 @@ pub fn run(opts: &Opts, art: &Artifacts) -> Result {
     }
     println!(
         "xtask: booting {}{} ({} IOMMU, root volume in RAM{}). Type in the QEMU window, or type lines here (sent \
-         as USB key presses; a line `^C`, `^D` or `^U` sends that control key). Ctrl+C here quits QEMU.",
+         as USB key presses; a line `^C`, `^D` or `^U` sends that control key, `^chord ctrl-alt-backspace` a key \
+         chord and `^screendump PATH` saves the screen). Ctrl+C here quits QEMU.",
         usb.display(),
         if writable { " (a writable copy: its SOVLOGS records take the kernel's writes)" } else { "" },
         if opts.amd_iommu { "AMD-Vi" } else { "Intel VT-d" },
@@ -287,9 +288,17 @@ fn forward_stdin(qmp: &Path) {
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { return };
-        let r = match line.trim().strip_prefix('^').map(|k| k.chars().collect::<Vec<_>>()) {
-            Some(k) if k.len() == 1 && k[0].is_ascii_alphabetic() => q.ctrl(k[0]),
-            _ => q.type_text(&format!("{line}\n")),
+        let t = line.trim();
+        let r = if let Some(keys) = t.strip_prefix("^chord ") {
+            // A QEMU key chord, e.g. `^chord ctrl-alt-backspace` or `^chord meta_l`.
+            q.chord(&keys.trim().split('-').collect::<Vec<_>>())
+        } else if let Some(path) = t.strip_prefix("^screendump ") {
+            q.screendump(Path::new(path.trim()))
+        } else {
+            match t.strip_prefix('^').map(|k| k.chars().collect::<Vec<_>>()) {
+                Some(k) if k.len() == 1 && k[0].is_ascii_alphabetic() => q.ctrl(k[0]),
+                _ => q.type_text(&format!("{line}\n")),
+            }
         };
         if let Err(e) = r {
             eprintln!("xtask: {e}");

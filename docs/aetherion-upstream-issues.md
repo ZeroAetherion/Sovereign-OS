@@ -71,8 +71,14 @@ mass storage, #27b the `SOVLOGS` record files written in place); the
 image, which closed Phase 4). #27c, the persistent AetherionFS data volume,
 stays queued. PUI-32 (`pwritev2`) was found by the `[logs]` smoke stage and
 PUI-33 (`MemTotal` over-counts RAM) by the 9800X3D's flight records; both
-are drafts and not filed, like the `aetherion-bus.md` kind-11 documentation
-note under PUI-26, until the user approves them.
+were filed on 2026-12-15 (#36, #37), and the `aetherion-bus.md` kind-11
+documentation note under PUI-26 was posted as a comment on #27.
+Phase 5 M1's kernel package (PUI-27 to PUI-29, PUI-31, PUI-34 to PUI-37 and
+a comment for #27c) was re-checked against `73694ec` and measured on the QEMU
+guest on 2026-12-15 (step 0), and filed the same day, with the user's
+approval, as one `[v4.2.0]` batch with PUI-32 and PUI-33 (#28-#37). The guest
+run found a new blocker (PUI-37: Bun's start-up check of page 0) and showed
+that musl's loader works, so PUI-30 is not filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -109,8 +115,17 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | ZeroAetherion/Aetherion#25 |
 | [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; confirmed on the 9800X3D (2026-12-15) | ZeroAetherion/Aetherion#26 |
 | [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**, confirmed on the 9800X3D (2026-12-15); 26c (persistent AetherionFS data volume) queued | ZeroAetherion/Aetherion#27 (#27a, #27b; #27c queued) |
-| [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-logs-an-error) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` logs `not implemented` | P3 | **Draft (not filed)** | — |
-| [PUI-33](#pui-33-memtotal-counts-the-physical-address-span-not-ram) | `MemTotal` (and `sysinfo`'s `totalram`) counts the physical address span up to the top of RAM, holes included: 34046 MiB on a 32 GiB machine | P3 | **Draft (not filed)** | — |
+| [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-is-refused-first) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` costs a refused call (and the boot log one `not implemented` line) | P3 | **Open**, filed 2026-12-15 | ZeroAetherion/Aetherion#36 |
+| [PUI-33](#pui-33-memtotal-counts-the-physical-address-span-not-ram) | `MemTotal` (and `sysinfo`'s `totalram`) counts the physical address span up to the top of RAM, holes included: 34046 MiB on a 32 GiB machine | P3 | **Open**, filed 2026-12-15 | ZeroAetherion/Aetherion#37 |
+| [PUI-37](#pui-37-madvise-and-msync-succeed-on-unmapped-ranges-and-mincore-is-enosys) | `madvise`/`msync` succeed on unmapped ranges and `mincore` is `ENOSYS`: the musl `claude` (Bun) refuses to start | **P0** | **Open**, filed 2026-12-15, M1 package; seen on the guest | ZeroAetherion/Aetherion#28 |
+| [PUI-27](#pui-27-af_inet-sockets-for-unmodified-linux-programs) | `AF_INET` sockets for unmodified programs: loopback in the kernel, the rest through a registered Ring-3 provider | **P0** | **Open**, filed 2026-12-15, Phase 5 M1 package | ZeroAetherion/Aetherion#29 |
+| [PUI-28](#pui-28-asynchronous-signals-to-user-handlers) | Asynchronous signals to user handlers (`SIGCHLD`, `SIGWINCH` on resize, ...), `rt_sigsuspend` | **P1** | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#31 |
+| [PUI-29](#pui-29-utimensat-close_range-and-the-other-calls-the-linux-ai-clis-make) | `utimensat`, `close_range`, `epoll_pwait2`, `membarrier`, `sendmmsg`/`recvmmsg` | P2-P3 | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#33 |
+| [PUI-30](#pui-30-musls-dynamic-loader-not-filed-it-works) | musl's dynamic loader | — | **Not needed**: works on the guest (2026-12-15) | — |
+| [PUI-31](#pui-31-pr_set_mdwe-and-pr_get_mdwe) | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` answer `EINVAL` (tolerated) | P3 | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#35 |
+| [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#30 |
+| [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#32 |
+| [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#34 |
 
 ---
 
@@ -1418,8 +1433,8 @@ boot stick`, worked upstream as #27a, #27b and #27c.
 - **26c / #27c, queued:** the persistent AetherionFS data partition on the
   boot stick (Phase 5's `/var/lib/virtue-compat`). Not in `73694ec`.
 
-Documentation note for upstream (not a new issue; a draft, not filed
-until the user approves it): `docs/abi/aetherion-bus.md`
+Documentation note for upstream (not a new issue; posted as a comment on
+#27 on 2026-12-15): `docs/abi/aetherion-bus.md`
 section 2 and the `RESTRICT` / `SET_CHILD_SCOPE` rows still list kinds
 1..=10; the code (`virtue-linux/src/caps.rs`, `kind::LAST = LOGS`) and
 `aetherion-logs.md` take kind 11 as well.
@@ -1487,117 +1502,501 @@ flight-logs`, every bundle file matching its `MANIFEST.txt`, no MAC
 address. The stick's GPT and ESP were not compared on bare metal (the
 `[logs]` stage checks them on QEMU).
 
-## Phase 5 M1 checklist: drafts PUI-27 to PUI-31 (not filed)
+## Phase 5 M1 kernel package: PUI-27 to PUI-29, PUI-31, PUI-34 to PUI-37 (filed 2026-12-15 as #28-#35)
 
-**Status: drafts only, not filed.** This is what running the official Linux
-`claude` (M1a) and Gemini CLI on Bun (M1b) unmodified needs from
-`virtue-linux`. It comes from the host measurement in
-`docs/phase5-m1-spike.md`. Each item is confirmed on the QEMU guest under
-`virtue-compat` before it is filed, and the user approves the list first.
-Aetherion's current focus is #27c (#26, #27a and #27b are in
-`v4.1-hardening`); these wait behind it.
+**Status: filed on 2026-12-15 as one `[v4.2.0]` batch, with the user's
+approval:** PUI-37 = #28, PUI-27 = #29, PUI-34 = #30, PUI-28 = #31,
+PUI-35 = #32, PUI-29 = #33, PUI-36 = #34, PUI-31 = #35, and with them PUI-32
+= #36 and PUI-33 = #37; the kind-11 note and the #27c note were posted as
+comments on #27. The sections below are the drafts as reviewed; the issues
+carry the same content, written for Aetherion's readers. Running the vendor's own Linux `claude`, unmodified, inside
+`virtue-compat` (Phase 5 M1a), signed in with a Claude subscription through
+Sovereign Browser, needs the items below from `virtue-linux`. They were
+checked again on 2026-12-15 against the pinned `v4.1-hardening` (`73694ec`):
+every line number below is from that commit. The evidence comes from four
+sources:
+- the host traces in `docs/phase5-m1-spike.md`;
+- host traces of `claude` 2.1.347 on 2026-12-15, with a throw-away `HOME`:
+  - `claude auth login` (`linux-x64`, with a stand-in `xdg-open`; no
+    sign-in was completed);
+  - the musl build (`linux-x64-musl`, SHA-256 checked against the release
+    manifest) on musl 1.2.6 (Alpine v3.25 `musl-1.2.6-r7`, SHA-256 checked
+    against the package index), with every call Aetherion lacks answered
+    as Aetherion answers it (strace fault injection, `/proc/sys` hidden in a
+    user and mount namespace);
+- **the musl `claude` on the QEMU guest** (step 0, 2026-12-15): a
+  development image (`cargo xtask qemu --compat-dev`, never released) with
+  musl's loader as two regular files (`/lib/ld-musl-x86_64.so.1` and
+  `/lib/libc.musl-x86_64.so.1`, since AetherionFS has no links) and the
+  vendor's binary on the RAM root, booted under AMD-Vi with 4 GiB;
+- reading the personality's source.
 
-| Draft | Gap | Needed by | Priority (proposed) |
-|---|---|---|---|
-| PUI-27 | `AF_INET`/`AF_INET6` sockets for unmodified programs | both CLIs (API calls, sign-in) | P1 |
-| PUI-28 | Asynchronous signals delivered to user handlers | both (`SIGCHLD` for Bun/libuv child exits, `SIGWINCH`, `SIGINT`, `SIGTERM`) | P1 |
-| PUI-29 | `sendmmsg` and the missing calls the CLIs make | `claude` on glibc (DNS) | P1 (`sendmmsg`), P3 (rest) |
-| PUI-30 | Real dynamic loaders (`ld-musl` first, glibc `ld.so` later) | the musl `claude`, Bun's musl build | P1 (musl), P3 (glibc) |
-| PUI-31 | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` accepted | `claude` | P3 |
+**What step 0 settled.**
+- **musl's loader works on Aetherion.** The guest ran the musl `claude`
+  through `PT_INTERP` into Bun's own start-up code. PUI-30 is not filed.
+- **A new blocker, PUI-37.** Bun refuses to run its compiled code because
+  it cannot tell that page 0 is unmapped: `madvise` and `msync` succeed on
+  unmapped ranges, `mincore` is `ENOSYS` and there is no
+  `/proc/sys/vm/mmap_min_addr`. The message and the cause were reproduced
+  exactly on the host. With a working `mincore` and everything else as
+  Aetherion answers it today, `claude --version` and `claude --help` run.
+- **The vendor's installer needs symbolic links** (PUI-34 becomes P1).
+- **`PR_SET_MDWE` refused with `EINVAL` is tolerated** (PUI-31 stays P3).
+- The musl `claude` makes no `sendmmsg` call and opens no `AF_NETLINK`
+  socket, and its event loop stops calling `epoll_pwait2` after the first
+  `ENOSYS`.
+- The kernel logs only the **first** refusal of each system call number per
+  boot (`syscalls.rs` lines 887-892), so no refused call floods the console.
+  PUI-29 and PUI-32 are corrected accordingly.
 
-**PUI-27: `AF_INET` sockets for unmodified Linux programs.**
-- **Observed:** `socket_kind` (`virtue-linux/src/unix.rs` line 342) refuses
-  every domain but `AF_UNIX` with `EAFNOSUPPORT`. Both CLIs open
-  `AF_INET`/`AF_INET6` TCP sockets (HTTPS on 443) and UDP sockets (DNS on
-  53). `claude` also lists interfaces through `AF_NETLINK`.
-- **Proposed:** the personality serves `socket(AF_INET, SOCK_STREAM | SOCK_DGRAM)`
-  with `connect`, `send*`, `recv*`, `sendmmsg`, `getsockopt`/`setsockopt`
-  (the common options), `getsockname`/`getpeername`, `shutdown`, and
-  readiness in `poll`/`epoll`. It does so through a kernel-brokered channel
-  to a registered Ring-3 network service (Sovereign's `gabriel-net-angel`),
-  so programs keep calling Linux and nothing is loaded into them. Loopback
-  `127.0.0.1` is needed for sign-in callbacks. `AF_NETLINK` `RTM_GETLINK`/
-  `RTM_GETADDR` can either be answered or refused cleanly, whichever the
-  guest run shows is enough. `AF_INET6` may answer `EAFNOSUPPORT` if the
-  CLIs fall back to IPv4 (to measure).
-- **Accept:** on QEMU's user network, the musl `claude --version` and a
-  `getaddrinfo` + HTTPS fetch through the personality, with Sovereign's
-  deny list and DNS sinkhole still applied.
+**Filing plan (approved and carried out 2026-12-15).**
+1. Step 0 is done (above). `compat-probe`, our own static Rust test
+   program, stays in the plan as the regression check of each accepted fix.
+2. Then the batch is filed together on `ZeroAetherion/Aetherion`. The
+   proposed target is `[v4.2.0]`, so that #27c keeps v4.1.0 to itself.
+3. With the batch, the earlier drafts are filed or posted:
+   - PUI-32 and PUI-33, as `[v4.2.0]` issues;
+   - the kind-11 note, as a comment on #27;
+   - the #27c note below, as a comment on #27.
+4. Every body follows the house style: it opens with "Found during
+   Sovereign-OS Phase 5 M1 ...", it is self-contained, and it links to no
+   Sovereign branch or document.
 
-**PUI-28: Asynchronous signals to user handlers.**
-- **Observed:** `signals.rs` (module documentation, lines 1-20) delivers
-  handlers only for Syscall-User-Dispatch `SIGSYS` and synchronous faults.
-  "Every other signal still takes its default action (`kill` of a process
-  that installed a handler terminates it)". Both CLIs install handlers for
-  `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGUSR1/2`, `SIGALRM`, `SIGIO`
-  and `SIGCHLD` (Gemini/Bun).
-- **Proposed:** deliver any unblocked signal with a handler at the next
-  return to user mode, with the existing frame, mask, `SA_NODEFER`,
-  `SA_RESTART` (`EINTR` otherwise) and `sigaltstack` logic, and
-  `rt_sigsuspend`.
-- **Accept:** a test program sees `SIGCHLD` for an exited child, `SIGWINCH`
-  on `TIOCSWINSZ` and `SIGINT` from `^C`, and an interrupted `read`
-  restarts.
+| Draft | GitHub title (proposed) | Priority | Blocks | Evidence |
+|---|---|---|---|---|
+| PUI-37 (#28) | `[v4.2.0] madvise and msync succeed on unmapped ranges and mincore is ENOSYS: Bun-compiled programs refuse to start` | **P0** | the musl `claude` starting at all | **guest**: the start-up error; reproduced on the host |
+| PUI-27 (#29) | `[v4.2.0] AF_INET sockets for unmodified programs: loopback in the kernel, everything else through a registered Ring-3 network provider` | **P0** | API calls, DNS, the sign-in callback | source (`EAFNOSUPPORT`); host trace |
+| PUI-34 (#30) | `[v4.2.0] Symbolic links on AetherionFS (hard links later)` | **P1** symbolic, P3 hard | the vendor's `claude install` (it stops without `symlink`), updates, `ln -s`, archives, Bun's `node_modules/.bin` (M1b) | source (`ENOSYS`); host trace of `claude install` |
+| PUI-28 (#31) | `[v4.2.0] Asynchronous signals to user handlers: SIGCHLD, SIGWINCH on a size change, SIGINT/SIGTERM/SIGHUP; rt_sigsuspend` | **P1** | child exits seen by Bun's event loop, resizes, clean exits | source; host trace (`rt_sigsuspend`) |
+| PUI-35 (#32) | `[v4.2.0] Landlock for Linux programs, backed by directory-scoped volume capabilities (Cherubim)` | **P1** | keeping a third-party CLI and its model-driven shell away from Sovereign's keys | source (`ENOSYS`) |
+| PUI-29 (#33) | `[v4.2.0] utimensat, close_range, epoll_pwait2, membarrier, sendmmsg/recvmmsg and the other calls the Linux AI CLIs make` | P2 (`utimensat`), P3 (rest) | lock-file and archive mtimes; one console line each per boot | host trace of the musl `claude` |
+| PUI-36 (#34) | `[v4.2.0] The console terminal types nothing for arrows, Home/End, Delete or F-keys` | P2 | `sovereign-sh` line editing on the console (the recovery shell) | source (`hid.rs`) |
+| PUI-31 (#35) | `[v4.2.0] Accept prctl(PR_SET_MDWE) and PR_GET_MDWE` | P3 | nothing (the `EINVAL` is tolerated) | host trace |
+| ~~PUI-30~~ | not filed: musl's dynamic loader works | none | none | **guest** |
 
-**PUI-29: `sendmmsg` and the other missing calls.**
-- **Observed:** the default arm answers `ENOSYS`. The host trace with each
-  one answered `ENOSYS` shows:
-  - **`sendmmsg` is required:** without it, glibc's resolver fails
-    (`EAI_AGAIN`), so `claude` (glibc) cannot reach its API.
-  - **Survivable:** the programs got past these with `ENOSYS`:
-    `close_range`, `epoll_pwait2`, `pidfd_open`, `signalfd4`, `inotify_*`,
-    `link`, `utimensat`, `preadv2`, `capget`, `io_uring_*`, `rseq`, and
-    `statx` (which is `ENOSYS` by design).
-  - **To ask for:** `utimensat` and `link`, because file tools use them.
-- **Accept:** the glibc `claude -p` reaches its API on the guest. Each
-  survivable call is checked again on the guest.
+### PUI-37: `madvise` and `msync` succeed on unmapped ranges and `mincore` is `ENOSYS`
 
-**PUI-30: Real dynamic loaders.**
-- **Observed:** `elf.rs` loads programs with a `PT_INTERP`, but no real
-  loader has been run yet. The musl `claude` needs only musl's `libc.so`
-  (MIT, also its loader). Bun's standard build needs glibc's `ld.so` with
-  `libc`, `libpthread`, `libdl` and `libm`. glibc is LGPL, so user space
-  prefers Bun's own musl build (`bun-linux-x64-musl`), which needs only
-  musl. The glibc loader matters only for programs with no musl build.
-- **Proposed:** run both loaders as Linux does:
-  - the auxiliary vector (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`,
-    `AT_PAGESZ`, `AT_HWCAP`);
-  - private executable file mappings of the libraries (already W^X-clean);
-  - `PT_TLS` set up by the loader through `arch_prctl(ARCH_SET_FS)`;
-  - `PT_GNU_RELRO` through `mprotect` to read-only.
-- **Accept:** a dynamically linked musl hello world, then the musl `claude
-  --version`, then the musl Bun's `--version`.
+**Observed on the guest (`73694ec`, 2026-12-15).** The vendor's musl
+`claude` 2.1.347, run unmodified from the console shell, logs:
 
-**PUI-31: `PR_SET_MDWE` and `PR_GET_MDWE`.**
-- **Observed:** `prctl` (`syscalls.rs` line 1045) answers `EINVAL` for
-  options 65 and 66. `claude` sets `PR_MDWE_REFUSE_EXEC_GAIN | NO_INHERIT`
-  itself. It most likely tolerates `EINVAL`, as on Linux before 6.3; to
-  confirm on the guest.
-- **Proposed:** accept and record the flags, since Aetherion already
-  enforces W^X, and refuse `RW -> RX` for a process that asked
-  `REFUSE_EXEC_GAIN`, as Linux does.
-- **Accept:** `PR_GET_MDWE` returns what was set; the musl `claude`
-  starts.
+```
+linux: pid 9 (claude): system call 436 not implemented (ENOSYS)
+linux: pid 9 (claude): system call 27 not implemented (ENOSYS)
+error: can't run this executable's compiled code: it needs the lowest pages of the address space to be unmapped, and this system maps them or doesn't let a program ask
+```
 
-Not in M1: the 32-bit user code segment (M2), and writable + executable
-memory, which stays refused (Gemini runs on Bun without it).
+and exits with status 1. The program is Bun with its code compiled ahead of
+time into the executable. Before it maps that code, Bun checks that pages
+`0x0`, `0x1000`, `0x2000` and `0x3000` are unmapped, so that its compiled
+null checks fault. It first reads `/proc/sys/vm/mmap_min_addr`; when that
+is missing it asks about each page in turn (host trace):
+1. `madvise(page, 4096, MADV_NORMAL)`; Linux answers `ENOMEM` for an
+   unmapped page;
+2. if that succeeded, `msync(page, 4096, MS_ASYNC)`; Linux answers
+   `ENOMEM`;
+3. if that succeeded too, `mincore(page, 4096, vec)`; Linux answers
+   `ENOMEM`;
+4. then `mmap(page, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS |
+   MAP_FIXED)`, which must fail (Linux: `EPERM` below `mmap_min_addr`).
 
-## PUI-32: `pwritev2` is `ENOSYS`, so every musl `pwrite` logs an error
+On Aetherion:
+- there is no `/proc/sys` (`procfs.rs`);
+- `madvise` answers 0 for any range (`syscalls.rs` line 631);
+- `msync` answers 0 for an unmapped range (`shm.rs` lines 464-488: it only
+  writes back the file caches mapped in the range);
+- `mincore` (27) is not named, so it answers `ENOSYS`;
+- `mmap` with `MAP_FIXED` below `USER_BOTTOM` (`0x1_0000`) answers `ENOMEM`
+  (`mm.rs` line 996). Bun accepts that.
+
+So step 3 has no answer, and Bun stops.
+
+**Reproduced on the host.** The same binary on Linux 6.6 with `/proc/sys`
+hidden, `madvise` and `msync` answered 0 and `mincore` answered `ENOSYS`
+prints the same error. Any one of the answers Linux gives is enough:
+`madvise` answering `ENOMEM`, `msync` answering `ENOMEM`, `mincore`
+answering `ENOMEM`, or a readable `mmap_min_addr`. With a working `mincore`
+and everything else answered as Aetherion answers it today (every call
+PUI-29 lists `ENOSYS`, `prctl` options 65/66 `EINVAL`, `madvise` and `msync`
+0, the `MAP_FIXED` probes `ENOMEM`), `claude --version` and `claude --help`
+run.
+
+**Proposed change.** Linux's answers for unmapped memory:
+- `madvise` answers `ENOMEM` when any part of the range is unmapped (Linux
+  applies the advice to the mapped parts first); it keeps answering 0 for
+  a mapped range;
+- `msync` answers `ENOMEM` when any part of the range is unmapped;
+- `mincore`: `EINVAL` for an unaligned `addr`, `ENOMEM` for a range with an
+  unmapped page, otherwise one byte per page with bit 0 set when the page is
+  resident (filled in);
+- a read-only `/proc/sys/vm/mmap_min_addr` that reads `65536` (the
+  personality's `USER_BOTTOM`);
+- optional: `MAP_FIXED` below `USER_BOTTOM` answers `EPERM`, as Linux does
+  below `mmap_min_addr`.
+
+**How to accept.**
+- A test program sees `ENOMEM` from `madvise`, `msync` and `mincore` on page
+  0 and on a range that ends in an unmapped page, and 0 on a mapped range.
+- `mincore` sets bit 0 for a touched anonymous page and clears it for an
+  untouched one.
+- `cat /proc/sys/vm/mmap_min_addr` prints `65536`.
+- The vendor's musl `claude --version` prints its version on the guest.
+
+**Sovereign side.** Nothing to change: the binary is the vendor's,
+unmodified, and its check is right. No Ring-3 workaround (such as a
+patched binary or a forced `BUN_*` setting; this build ignores
+`BUN_JSC_useAOT`).
+
+### PUI-27: `AF_INET` sockets for unmodified Linux programs
+
+**Observed (`73694ec`).**
+- `socket_kind` (`virtue-linux/src/unix.rs` lines 341-343) answers every
+  domain but `AF_UNIX` with `EAFNOSUPPORT`. TCP/IP lives in Ring 3, in
+  Sovereign's network service on a raw lane of `/dev/aetherion-net`
+  (PUI-11).
+- Measured on the host:
+  - `claude auth login` binds `AF_INET` `127.0.0.1` port 0, calls
+    `listen(fd, 512)`, and runs `xdg-open` with an authorize address whose
+    `redirect_uri` is `http://localhost:<that port>/callback`. The
+    sign-in returns to it.
+  - `claude` reaches its API over TCP port 443.
+  - It looks names up over UDP port 53, at the `nameserver` that
+    `/etc/resolv.conf` names (the musl build with `sendto`, never
+    `sendmmsg`).
+  - The glibc build binds an `AF_NETLINK` socket (the interface list). The
+    musl build opens none.
+  - The musl build's only `AF_INET6` use is musl's address-selection probe
+    (a UDP `connect` to `::1`), which treats a failure as "no IPv6".
+  - It also binds an `AF_UNIX` path, `/tmp/cc-socks/<pid>.sock`, which
+    the personality already supports (`unix.rs` lines 6-12).
+
+**Proposed change.** Programs keep calling Linux. No library is loaded into
+them, and none could be: the programs are static, or are loaded by musl.
+1. **Loopback in the kernel.** Sockets bound or connected to `127.0.0.0/8`
+   are served wholly by the personality, in the same way as its `AF_UNIX`
+   streams and datagrams:
+   - `bind`, port 0 included (an ephemeral port), and `getsockname`;
+   - `listen` and `accept4`;
+   - `connect`, non-blocking (`EINPROGRESS`, then `SO_ERROR`);
+   - the `send*`/`recv*` family and `shutdown`;
+   - `SO_REUSEADDR`; `TCP_NODELAY` and `SO_KEEPALIVE` accepted;
+   - `EADDRINUSE`, `ECONNREFUSED`;
+   - readiness in `poll`/`epoll`.
+
+   No Ring-3 service is involved. Loopback still works while the network
+   service restarts, and costs no round trip.
+2. **Everything else through a registered Ring-3 provider.** A new device
+   and ABI document (for example `/dev/aetherion-inet`, `aetherion-inet.md`):
+   - One process holding a new capability kind (for example 12,
+     `InetProvider`) registers as the provider.
+   - Every operation on a non-loopback `AF_INET` socket becomes a request on
+     the provider's ring: the caller's pid, a socket id, the operation and
+     the address. The provider answers with a completion or an errno, and
+     moves payload through per-socket byte rings.
+   - Blocking, `EINTR`, `O_NONBLOCK` and `epoll` readiness stay the
+     kernel's.
+   - With no provider registered, `connect`/`sendto` answer `ENETUNREACH`.
+   - Leaving loopback requires the caller to hold `NET` (kind 8); otherwise
+     `connect`/`sendto` answer `EACCES`. Loopback needs no capability.
+   - The provider may refuse with an errno, which is how a deny list
+     applies.
+3. **`AF_NETLINK`** can stay `EAFNOSUPPORT`: the musl build opens none.
+   `NETLINK_ROUTE` (`RTM_GETLINK`/`RTM_GETADDR` with `lo` plus the
+   provider's interface) is for glibc programs later.
+4. **`AF_INET6`** can stay `EAFNOSUPPORT`: musl's address selection takes
+   it as "no IPv6" and the program uses IPv4. `::1` loopback is optional.
+
+**How to accept.** With a test program:
+- a loopback TCP echo between two processes; an ephemeral `bind` whose port
+  `getsockname` reports; readiness through `epoll`;
+- a UDP datagram over loopback;
+- with no provider, `ENETUNREACH`;
+- with a test provider registered, a TCP connection to a QEMU user-network
+  address, and `EACCES` for a caller without `NET` while its loopback still
+  works.
+
+**Sovereign side.**
+- `gabriel-net-angel` becomes the provider, so its deny list, DNS sinkhole
+  and ad/tracker blocklist apply to every program.
+- It serves a stub resolver at `127.0.0.53:53` (UDP and TCP) on the kernel's
+  loopback. That stub also closes the `TC`-fallback backlog item.
+- When the browser asks the net angel to connect to `localhost`, the angel
+  opens a kernel loopback connection, so the sign-in redirect reaches
+  `claude`.
+
+### PUI-28: Asynchronous signals to user handlers
+
+**Observed (`73694ec`).**
+- `signals.rs` (module documentation, lines 3-19) runs handlers only for a
+  Syscall-User-Dispatch `SIGSYS` and for synchronous faults: "Every other
+  signal still takes its default action (`kill` of a process that installed
+  a handler terminates it)".
+- `Linux::deliver` (`tty.rs` lines 555-569) drops `SIGCHLD`, `SIGCONT`,
+  `SIGURG` and `SIGWINCH` and ends the process for every other signal,
+  unless it is `SIG_IGN`.
+- `TIOCSWINSZ` sends no `SIGWINCH` (`input.rs` line 32).
+- `rt_sigsuspend` (130) is not named, so the default arm answers `ENOSYS`
+  (`syscalls.rs` line 1629).
+- Both CLIs install handlers for `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`,
+  `SIGUSR1`/`2`, `SIGALRM`, `SIGIO` and `SIGCHLD`, and the spike traced
+  `claude` calling `rt_sigsuspend`.
+
+**Proposed change.**
+- Deliver any unblocked signal that has a handler at the thread's next
+  return to user mode. Use the frame, mask, `SA_NODEFER`, `SA_RESETHAND`
+  and `sigaltstack` logic that exists for faults.
+- A process-directed signal picks a thread that does not block it.
+- `SA_RESTART` restarts `read`, `write`, `wait4`, `futex` and the socket
+  calls. Without it they answer `EINTR`, and `epoll_wait`/`poll`/`nanosleep`
+  answer `EINTR` as in Linux.
+- `SIGCHLD` goes to the parent when a child exits or stops.
+- `SIGWINCH` goes to a tty's foreground process group when `TIOCSWINSZ`
+  changes the size (the pty slave and the console).
+- Add `rt_sigsuspend`, `rt_sigpending` and `rt_sigtimedwait`.
+
+**How to accept.**
+- A test program sees `SIGCHLD` for an exited child.
+- It sees `SIGWINCH` after a `TIOCSWINSZ` on its pty.
+- It sees `SIGINT` from `^C` on a pty in cooked mode.
+- A `read` interrupted under `SA_RESTART` resumes; without `SA_RESTART` it
+  answers `EINTR`.
+- `rt_sigsuspend` returns after the handler runs.
+
+### PUI-29: `utimensat`, `close_range` and the other calls the Linux AI CLIs make
+
+**Observed (`73694ec`).** None of the calls below is named, so the default
+arm answers `ENOSYS` (`syscalls.rs` line 1629). The first refusal of each
+number in a boot logs `linux: pid N (...): system call N not implemented
+(ENOSYS)` on the console (lines 887-892); later ones are only counted.
+
+The musl `claude` 2.1.347 on the host, with each call answered `ENOSYS`
+(its interface drew the same, and its configuration was written):
+- **`utimensat` (280):** it sets the mtime of `~/.claude.json.lock`; file
+  tools and archive extraction set mtimes with it too. P2.
+- **`close_range` (436):** the first call of its start-up, and the
+  process-spawn path; it falls back to closing each descriptor. P3.
+- **`epoll_pwait2` (441):** the event loop calls it about 300 times a run
+  when it works; after one `ENOSYS` it uses `epoll_pwait` for good. P3.
+- **`membarrier` (324), `pidfd_open` (434), `inotify_init1` (294)/
+  `inotify_add_watch`/`inotify_rm_watch`:** all have fallbacks. P3.
+- **`sendmmsg` (307)/`recvmmsg` (299):** the musl build never calls them
+  (musl's resolver uses `sendto`). glibc's resolver needs `sendmmsg`, and
+  without it lookups fail with `EAI_AGAIN`. P3 for M1.
+- **`signalfd4` (289) and `rt_sigtimedwait` (128)** came only from helper
+  programs (`timeout`), never from `claude`; `rt_sigsuspend` is PUI-28.
+- `statx` stays `ENOSYS` by design (line 521; musl falls back to `fstatat`);
+  `preadv2`/`pwritev2` are PUI-32; `link` is PUI-34; `mincore` is PUI-37.
+
+**Proposed change.** Implement `utimensat` (AetherionFS keeps mtime;
+`UTIME_NOW`/`UTIME_OMIT`, `AT_EMPTY_PATH` for `futimens`), `close_range`
+(with `CLOSE_RANGE_CLOEXEC`), `epoll_pwait2` (the `epoll_pwait` path with a
+`timespec`), `membarrier` (`MEMBARRIER_CMD_QUERY` and the private expedited
+commands), and `sendmmsg`/`recvmmsg` (loops over `sendmsg`/`recvmsg`, for
+`AF_UNIX` and, with PUI-27, `AF_INET`). `pidfd_open` and `inotify` can wait.
+
+**How to accept.**
+- A test program calls each of these calls with Linux's results.
+- The guest log of `claude --version` and `claude -p` has no
+  `not implemented` line for them.
+
+### PUI-30: musl's dynamic loader (not filed: it works)
+
+**Observed on the guest (`73694ec`, 2026-12-15).** `execve` loads a
+`PT_INTERP` interpreter at its own base and starts it with `AT_PHDR`,
+`AT_ENTRY` and `AT_BASE` (`jobs.rs` lines 1152-1170). The musl `claude`
+names `/lib/ld-musl-x86_64.so.1` and needs only `libc.musl-x86_64.so.1`
+(`readelf -d`: one `NEEDED`; its C++ runtime is linked in statically, so no
+`libstdc++.so.6` or `libgcc_s.so.1`; its five undefined symbols musl lacks
+are all weak). Both names are musl's one `libc.so` (MIT, musl 1.2.6), placed
+as two regular files because AetherionFS has no links (PUI-34). On the
+guest the loader mapped the program, relocated it, set up its `PT_TLS` and
+ran it into Bun's own start-up code, where PUI-37 stopped it. Nothing to
+file. If a later run shows a loader failure, this number is reused.
+
+### PUI-31: `PR_SET_MDWE` and `PR_GET_MDWE`
+
+**Observed (`73694ec`).**
+- `prctl` (`syscalls.rs` lines 1045-1064) accepts options 1, 3, 4, 15, 16,
+  Syscall User Dispatch and `0x53564d41`. It answers `EINVAL` for 65
+  (`PR_SET_MDWE`) and 66 (`PR_GET_MDWE`).
+- `claude` calls `PR_GET_MDWE`, then sets `PR_MDWE_REFUSE_EXEC_GAIN |
+  PR_MDWE_NO_INHERIT` itself. Measured on the host with both answered
+  `EINVAL` (as Linux before 6.3 answers): it carries on, and its interface
+  draws the same. So this is P3: the request is that a program which asks
+  for the protection gets it.
+
+**Proposed change.**
+- Accept and record the flags. Aetherion's W^X already refuses writable and
+  executable memory.
+- For a process that set `REFUSE_EXEC_GAIN`, also refuse `RW -> RX`
+  `mprotect` with `EACCES`, as Linux does.
+- `NO_INHERIT` clears the flags in children.
+- `PR_GET_MDWE` returns the flags.
+
+**How to accept.** `PR_GET_MDWE` returns what was set. After
+`REFUSE_EXEC_GAIN`, an `RW -> RX` `mprotect` answers `EACCES`. A child of a
+`NO_INHERIT` process reads 0.
+
+### PUI-34: Symbolic and hard links on AetherionFS
+
+**Observed (`73694ec`).**
+- The personality states that "nothing on the volume is a link"
+  (`syscalls.rs` line 482).
+- `symlink` (88), `symlinkat` (266), `link` (86) and `linkat` (265) are not
+  named, so they answer `ENOSYS`.
+- The vendor's install script downloads the binary, checks its SHA-256
+  against the release manifest and then runs `claude install`. On Linux that
+  command puts the version at `~/.local/share/claude/versions/<version>` and
+  makes `~/.local/bin/claude` a **symbolic link** to it; updates move the
+  link.
+- Measured on the host with `symlink`/`symlinkat`/`link`/`linkat` answered
+  `ENOSYS`: `claude install` stops with "Couldn't install Claude Code.
+  Failed to create executable at ~/.local/bin/claude". So the vendor's own
+  install and update path needs symbolic links (P1 for M1a). Hard links are
+  only used for `~/.claude.json` (a temporary file, then `link`), which
+  falls back to `rename` (P3).
+- Bun's package installs (M1b) put symlinks in `node_modules/.bin`, and
+  `ln -s` and archives are everyday shell-tool work.
+
+**Proposed change.**
+- Symbolic links in AetherionFS, as an inode kind (a format revision of
+  `cherub-fs`), with `symlink`/`symlinkat`, `readlink` of a real link,
+  `lstat`, `O_NOFOLLOW` and `AT_SYMLINK_NOFOLLOW`, and `ELOOP` after 40
+  hops.
+- Snapshots and rollback (`'P'`) carry links as links.
+- Hard links (`link`/`linkat`, `st_nlink`) are P3 and may come later.
+
+**How to accept.**
+- `ln -s` and `readlink` on the guest; a dangling link stats as a link.
+- A snapshot rolled back restores a link.
+- The vendor's `claude install` completes on the guest and
+  `~/.local/bin/claude --version` runs through the link.
+
+### PUI-35: Landlock, backed by the Cherubim's directory-scoped volume capabilities
+
+**Observed (`73694ec`).**
+- The `Volume` capability (kind 1, `caps.rs` line 52; `Object::Volume` in
+  `ophanim-agent/src/agent.rs`) covers the whole volume: READ, WRITE or
+  both, never a subtree.
+- `cherub-fs` already derives an `Object::File` capability from the volume
+  capability for every open (`service.rs` lines 13-17: the rights never
+  exceed the parent's, and revoking the parent closes the file). The
+  derivation chain exists, but no step in it narrows the reach to a part of
+  the tree.
+- `landlock_create_ruleset` (444), `landlock_add_rule` (445) and
+  `landlock_restrict_self` (446) answer `ENOSYS`.
+- So a process that may write its own data may also read every file of the
+  RAM root, Sovereign AI's API keys (`/etc/sovereign-ai/keys`) included.
+
+**Why Sovereign OS needs it.**
+- `virtue-compat` runs a third-party binary.
+- That binary's model-directed shell tool runs arbitrary commands.
+- It must reach only its own home and program tree, the musl loader, the
+  certificates, the resolver files and `/tmp`, and nothing of Sovereign's
+  state.
+
+**Proposed change.** Two layers, so that the kernel's native model stays the
+authority and Linux programs keep the Linux API.
+1. **The Cherubim: directory-scoped volume capabilities.** `cherub-cap`
+   derives an `Object::Volume` capability *scoped to a directory object*,
+   with a subset of the rights, as every derivation attenuates.
+   - `cherub-fs` checks the scope on every path resolution and open: the
+     target must lie beneath the scope's directory, `..` never leaves it, and
+     `rename`/`link` across scopes answer `EXDEV`.
+   - Files opened through a scoped capability derive from it, so revoking it
+     closes them.
+   - A process may hold several scoped capabilities; access is allowed when
+     one of them covers the path with the rights asked for.
+   - `PR_AETHERION_CAPS` `LIST` shows the scope, and `RESTRICT` can replace
+     the whole-volume capability by a set of scoped ones.
+2. **The Virtues: Linux's Landlock ABI on top.**
+   - `landlock_create_ruleset`/`add_rule` (`LANDLOCK_RULE_PATH_BENEATH`)
+     collect directory and rights pairs, with Linux's ABI 1-3 file-system
+     rights (read, write, execute, make, remove, refer, truncate) mapped onto
+     READ/WRITE/EXECUTE.
+   - `landlock_restrict_self` makes the process's volume capability that set
+     of directory-scoped derivations. It is irreversible (`no_new_privs`
+     semantics), inherited by children and across `execve`, and a second
+     restriction can only narrow.
+   - Paths with no rule are refused with `EACCES`.
+   - `LANDLOCK_ACCESS_NET_*` (ABI 4) is optional, because the provider in
+     PUI-27 already sees every connection.
+
+**How to accept.**
+- A process restricted to `/home/test` cannot open `/etc/sovereign-ai/keys`
+  (`EACCES`) and can create files under `/home/test`.
+- `..` out of the scope and `rename` across scopes are refused.
+- Its children are restricted too.
+- A second `landlock_restrict_self` can only narrow the access.
+- `PR_AETHERION_CAPS` `LIST` shows the scoped capabilities.
+- Revoking the personality's volume capability still reaches every file
+  opened through a scoped one.
+
+### PUI-36: The console terminal types nothing for arrows, Home/End, Delete or F-keys
+
+**Observed (`73694ec`).**
+- The console's typed bytes come from `seraph_usb::hid::typed`/`ascii`
+  (`seraph-usb/src/hid.rs` lines 117-160): letters, digits, punctuation,
+  Enter, Backspace, Tab, Esc and the Ctrl characters.
+- Every other key gives `None`: the arrows, Home/End, Insert/Delete,
+  PgUp/PgDn and F1-F12. It reaches evdev but never the terminal, so
+  `/dev/console` cannot carry a line editor's cursor keys.
+- Alt sends no `ESC` prefix.
+
+**Why Sovereign OS needs it.** `sovereign-sh` gains line editing (cursor
+movement, history) for the desktop terminal, where the terminal emulator
+produces the sequences. The console shell is the recovery path and must edit
+lines the same way.
+
+**Proposed change.** Linux's console keymap for those keys, typed through the
+console's line discipline:
+- `ESC [ A/B/C/D` for the arrows (`ESC O A..D` while the application asks for
+  cursor-key mode with `ESC [ ? 1 h`);
+- `ESC [ 1~`/`4~` (or `H`/`F`) for Home/End;
+- `ESC [ 2~`/`3~`/`5~`/`6~` for Insert/Delete/PgUp/PgDn;
+- `ESC [ [A..E` and `ESC [ 17~...` for F1-F12, as Linux's console does;
+- Alt+key as `ESC` + key.
+
+In canonical mode with `ECHOCTL` the `ESC` echoes as `^[`, as it does today.
+
+**How to accept.** In raw mode the console reads `1b 5b 41` for Up and `1b 5b
+33 7e` for Delete. A program in canonical mode sees them inside the line, as
+on Linux.
+
+### Comment for #27c (the persistent data volume; posted on #27 on 2026-12-15)
+
+Sovereign's Phase 5 will keep `/var/lib/virtue-compat` on #27c's volume:
+the installed `claude`, its versions, and the OAuth refresh token of a Claude
+subscription. Three requests while #27c is still being designed:
+1. **A fixed mount point** named in the ABI document (proposal: `/data`).
+   Ring 3 has no `mount(2)` and AetherionFS has no links, so Ring 3 cannot
+   place it itself.
+2. **Its own capability kind**, so that `dominion-init` and the launcher can
+   grant the data volume to compat programs alone.
+3. **Encryption at rest.** The stick is removable, and the volume holds
+   long-lived sign-in tokens. Proposal: a passphrase typed at boot (Argon2id
+   to a volume key, AES-256-XTS or a per-block AEAD with `cherub-crypto`).
+   Otherwise say that it is out of scope, so that Sovereign documents the
+   risk.
+
+## PUI-32: `pwritev2` is `ENOSYS`, so every musl `pwrite` is refused first
 
 **Priority:** P3 (nothing fails; the console log fills).
-**Status: draft, not filed** (found 2026-12-15 by the `[logs]` stage on
+**Status: filed 2026-12-15 as ZeroAetherion/Aetherion#36** (found 2026-12-15 by the `[logs]` stage on
 `v4.1-hardening`, `73694ec`; filed only with the user's approval).
 
 **Observed.** The first in-place write of a `SOVLOGS` record file
 (`raphael-flight-angel`, Rust `FileExt::write_all_at`) logs
 `linux: pid 3 (raphael-flight-): system call 328 not implemented (ENOSYS)`,
-then succeeds. The musl that Rust's `x86_64-unknown-linux-musl` target
+then succeeds. The line appears once per boot: the personality logs only
+the first refusal of each system call number (`syscalls.rs` lines
+887-892) and counts the rest. The musl that Rust's `x86_64-unknown-linux-musl` target
 bundles (pinned toolchain `nightly-2026-12-10`) implements `pwrite()` as
 `pwritev2(fd, iov, 1, off, RWF_NOAPPEND)` (syscall 328, flag `0x20`) and
 falls back to `pwrite64` on `ENOSYS` or `EOPNOTSUPP` (read from the
 disassembly of a static musl binary). So every `pwrite` of every musl
-program costs a refused system call and a console line; the flight
-recorder rewrites its record at every change and at least every 5 minutes.
+program costs a refused system call (two system calls instead of one), and
+the boot log carries one misleading `not implemented` line. The musl
+`claude` calls `preadv2` (327) as well.
 
 **Proposed change.** `virtue-linux` implements `pwritev2` and `preadv2`
 (327) as Linux does for flags 0 and `RWF_NOAPPEND` (on a file opened
@@ -1605,8 +2004,9 @@ recorder rewrites its record at every change and at least every 5 minutes.
 it does not support. `RWF_HIPRI`, `RWF_DSYNC`/`RWF_SYNC` and `RWF_NOWAIT`
 can be `EOPNOTSUPP` at first (musl falls back on it too).
 
-**How to accept.** A static musl program's `pwrite` logs no `not
-implemented` line, and Sovereign OS's `[logs]` stage log has none.
+**How to accept.** A static musl program's `pwrite` makes one system call
+and logs no `not implemented` line, and Sovereign OS's `[logs]` stage log
+has none.
 
 **Sovereign side.** Nothing to change: the fallback works, and the guest
 log line is the only symptom. No Ring-3 workaround (such as calling the
@@ -1616,7 +2016,7 @@ system call directly).
 
 **Priority:** P3 (nothing fails; every memory figure Ring 3 shows is too
 high).
-**Status: draft, not filed** (found 2026-12-15 by the 9800X3D's flight
+**Status: filed 2026-12-15 as ZeroAetherion/Aetherion#37** (found 2026-12-15 by the 9800X3D's flight
 records on `v4.1-hardening`, `73694ec`; filed only with the user's
 approval).
 
@@ -1646,6 +2046,10 @@ available) is about 1.25 GiB higher than it is.
 `totalram` = the usable (plus reclaimed) ranges of the memory map, as
 Linux's `totalram_pages` (which also leaves out memory the kernel reserved
 for itself). The bitmap can keep spanning `top_of_ram`.
+
+Also seen on QEMU (2026-12-15): a guest with 4 GiB (`-m 4G`, which QEMU
+splits into RAM below the 4 GiB hole and RAM above it) reports about
+5600 MiB.
 
 **How to accept.** On the 9800X3D, `MemTotal` is at most 32768 MiB (Linux
 on the same machine reports about 31 GiB); a QEMU guest with `-m 2G`

@@ -8,6 +8,7 @@
 mod ai_mock;
 mod browser;
 mod choir;
+mod compat_dev;
 mod deps;
 mod devprobe;
 mod elf;
@@ -103,6 +104,11 @@ options:
                  after the ESP with RECORD00.LOG..RECORD07.LOG (256 KiB each, zeroed),
                  Aetherion's layout: the kernel overwrites them in place and writes
                  nothing else on the stick; qemu then boots a writable copy
+  --compat-dev DIR (qemu without --smoke) a local DEV image for Phase 5 measurements:
+                 DIR/ld-musl-x86_64.so.1 as /lib/ld-musl-x86_64.so.1 and
+                 /lib/libc.musl-x86_64.so.1, every other file DIR/NAME as
+                 /var/lib/virtue-compat/dev/NAME (programs you installed; never
+                 shipped). target/sovereign/sovereign-usb-compat-dev.img
 ";
 
 /// Parsed command-line options.
@@ -121,6 +127,7 @@ pub struct Opts {
     pub secrets: Option<PathBuf>,
     pub dev_probe: bool,
     pub logs: bool,
+    pub compat_dev: Option<PathBuf>,
 }
 
 impl Opts {
@@ -149,6 +156,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--secrets" => o.secrets = Some(PathBuf::from(value(a)?)),
             "--dev-probe" => o.dev_probe = true,
             "--logs" => o.logs = true,
+            "--compat-dev" => o.compat_dev = Some(PathBuf::from(value(a)?)),
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
         }
     }
@@ -185,6 +193,14 @@ fn main() -> ExitCode {
             return Err("--dev-probe is accepted by usb-image and qemu (without --smoke) only; \
                         build, ci and the smoke test always use the release image"
                 .into());
+        }
+        // Third-party programs for local measurements: an interactive QEMU
+        // boot only, never a stick, a build, CI or the smoke test.
+        if opts.compat_dev.is_some() && !(cmd == "qemu" && !opts.smoke) {
+            return Err("--compat-dev is accepted by qemu (without --smoke) only".into());
+        }
+        if opts.compat_dev.is_some() && opts.dev_probe {
+            return Err("--compat-dev and --dev-probe make different images: use one".into());
         }
         if opts.logs && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke)) {
             return Err("--logs is accepted by usb-image and qemu (without --smoke) only".into());
@@ -277,6 +293,10 @@ fn build(opts: &Opts) -> Result<Artifacts> {
         // `qemu --dev-probe`: the recorder on the root volume.
         extra.extend(devprobe::root_files(&bins.flight)?);
         devprobe::DEV_IMAGE_NAME
+    } else if let Some(dir) = &opts.compat_dev {
+        // `qemu --compat-dev DIR`: the user's musl loader and programs.
+        extra.extend(compat_dev::root_files(dir)?);
+        compat_dev::IMAGE_NAME
     } else if opts.logs {
         "sovereign-usb-logs.img"
     } else {
