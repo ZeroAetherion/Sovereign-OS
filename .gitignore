@@ -23,3 +23,16 @@ secrets/
 sovereign-secrets*
 .env
 .env.*
+
+# The sovereign-ai keys file, if one is ever written inside the tree
+/keys
+*.keys
+
+# Local logs, QEMU disks and screenshots outside target/
+*.log
+*.qcow2
+*.ppm
+
+# Editor / IDE folders
+.vscode/
+.idea/
