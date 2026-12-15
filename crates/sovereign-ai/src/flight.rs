@@ -21,6 +21,8 @@
 //! stick's `SOVLOGS` partition (TODO(PUI-26)), so the files live on the RAM
 //! root until Aetherion can.
 
+pub mod bundle;
+
 use std::fmt::Write as _;
 
 use serde::Serialize;
@@ -261,6 +263,11 @@ impl Recorder {
     /// Samples taken.
     pub fn samples(&self) -> u64 {
         self.samples
+    }
+
+    /// The kernel's NICs in the latest sample (none if unread).
+    pub fn nics(&self) -> Vec<Nic> {
+        self.last.as_ref().and_then(|s| s.nics.as_ref().ok()).cloned().unwrap_or_default()
     }
 
     /// The timeline.

@@ -8,8 +8,11 @@
 //! second for the first two minutes of uptime, then every 15 s, and
 //! rewrites `/var/log/sovereign/flight/boot-latest.{json,md}` whenever
 //! something changed (at least every 30 s), each file written whole and
-//! renamed into place. `--once DIR` takes one sample and writes both files
-//! into `DIR`.
+//! renamed into place. Beside them it keeps Aetherion's hardware-probe
+//! bundle of this boot, `hw-probe-<UTC>-aetherion/` (`aetherion-hw-probe/1`,
+//! [`flight::bundle`]), so the boot diffs against the Windows and Linux
+//! bundles of the same machine. `--once DIR` takes one sample and writes
+//! all of it into `DIR`.
 //!
 //! It keeps only the volume (to write its files) and READ on
 //! `/dev/aetherion-net` (to list the NICs); its child scope is empty. It
@@ -23,6 +26,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use sovereign_ai::flight::bundle::{self, Extra};
 use sovereign_ai::flight::{self, Angel, Nic, Recorder, Sample};
 use sovereign_ai::probe::{self, Live};
 use sovereign_sdk::caps::{self, Kind};
@@ -48,7 +52,7 @@ macro_rules! say {
 const USAGE: &str = "usage: raphael-flight-angel [--once DIR]\n\
   (no option)  Raphael's dev-only flight recorder: samples the network bring-up and keeps\n\
                /var/log/sovereign/flight/boot-latest.json and .md up to date\n\
-  --once DIR   one sample, both files written into DIR";
+  --once DIR   one sample: both files and the hw-probe bundle written into DIR";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -62,9 +66,14 @@ fn main() -> ExitCode {
             let mut net = NetAsker::default();
             let mut rec = Recorder::new();
             rec.observe(sample(&mut net));
-            match write(&rec, Path::new(dir)) {
+            let folder = bundle::folder(&bundle::utc(now_secs()).1);
+            match write(&rec, Path::new(dir), &folder) {
                 Ok(()) => {
-                    println!("{NAME}: wrote {dir}/{} and {dir}/{}", flight::JSON_NAME, flight::MD_NAME);
+                    println!(
+                        "{NAME}: wrote {dir}/{}, {dir}/{} and {dir}/{folder}/",
+                        flight::JSON_NAME,
+                        flight::MD_NAME
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -118,6 +127,8 @@ fn serve() {
         flight::MD_NAME,
         flight::STICK_PARTITION
     );
+    let folder = bundle::folder(&bundle::utc(now_secs()).1);
+    say!("hardware-probe bundle ({}): {}/{folder}/", bundle::SCHEMA, flight::DIR);
     let mut net = NetAsker::default();
     let mut rec = Recorder::new();
     let mut written: Option<Instant> = None;
@@ -132,7 +143,7 @@ fn serve() {
         let findings = rec.findings();
         let changed = !events.is_empty() || findings != last_findings;
         if changed || written.is_none_or(|t| t.elapsed() >= REFRESH) {
-            match write(&rec, &dir) {
+            match write(&rec, &dir, &folder) {
                 Ok(()) => {
                     if written.is_none() {
                         say!("first record written ({} events)", rec.events().len());
@@ -214,17 +225,55 @@ fn image() -> String {
         .unwrap_or_else(|| "unknown image (no dev-probe marker)".into())
 }
 
-/// Write both documents into `dir`, each whole and renamed into place.
-fn write(rec: &Recorder, dir: &Path) -> Result<(), String> {
+/// Seconds since the Unix epoch (0 if the clock is before it).
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What Ring 3 can read beyond text files: the ACPI tables, if the kernel
+/// offers them. TODO(PUI-23): the kernel log and inventory screen.
+fn extra() -> Extra {
+    let base = Path::new("/sys/firmware/acpi/tables");
+    let acpi_listed = fs::read_dir(base).ok().map(|d| {
+        let mut v: Vec<String> = d
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n != "dynamic" && n != "data")
+            .collect();
+        v.sort();
+        v
+    });
+    let acpi = match acpi_listed {
+        Some(_) => {
+            bundle::ACPI_TABLES.iter().filter_map(|s| fs::read(base.join(s)).ok().map(|b| (s.to_string(), b))).collect()
+        }
+        None => Vec::new(),
+    };
+    Extra { acpi_listed, acpi, kernel_log: None, inventory: None }
+}
+
+/// Write `bytes` to `path` whole: a temporary file renamed into place.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("{}: no parent", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = parent.join(format!(".{name}.tmp"));
+    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Write both documents into `dir`, then the hardware-probe bundle into
+/// `dir/folder` (its `MANIFEST.txt` last), each file whole.
+fn write(rec: &Recorder, dir: &Path, folder: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let report = probe::collect(&Live);
     let image = image();
     let json = serde_json::to_string_pretty(&rec.json(&image, &report)).map_err(|e| e.to_string())?;
     for (name, text) in [(flight::JSON_NAME, json + "\n"), (flight::MD_NAME, rec.markdown(&image, &report))] {
-        let path = dir.join(name);
-        let tmp = dir.join(format!(".{name}.tmp"));
-        fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        put(&dir.join(name), text.as_bytes())?;
+    }
+    let root = dir.join(folder);
+    for (rel, bytes) in bundle::files(&Live, &rec.nics(), &extra(), &bundle::utc(now_secs()).0) {
+        put(&root.join(rel), &bytes)?;
     }
     Ok(())
 }

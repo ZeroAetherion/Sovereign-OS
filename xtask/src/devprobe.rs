@@ -17,9 +17,13 @@
 //! ci` and `build` refuse `--dev-probe`, and a dev image has its own file
 //! name ([`DEV_IMAGE_NAME`]).
 //!
-//! The recorder writes nothing but its RAM-root files today: Aetherion does
-//! not let Ring 3 write USB storage, so SOVLOGS carries placeholders until
-//! it does (TODO(PUI-26)). Nothing is ever sent off the machine.
+//! The recorder writes `boot-latest.{json,md}` and, beside them, the boot's
+//! hardware-probe bundle `hw-probe-<UTC>-aetherion/` (Aetherion's
+//! `aetherion-hw-probe/1`, the layout its Windows and Linux collectors
+//! use). It writes them on the RAM root today: Aetherion does not let Ring 3
+//! write USB storage, so SOVLOGS carries placeholders (the two record files
+//! and [`PENDING_BUNDLE`]'s `MANIFEST.txt`) until it does (TODO(PUI-26)).
+//! Nothing is ever sent off the machine.
 
 use std::fs;
 use std::path::Path;
@@ -103,20 +107,41 @@ fn placeholder(name: &str) -> Vec<u8> {
 pub fn sovlogs_volume() -> Result<Vec<u8>> {
     let readme = format!(
         "SOVLOGS: the Sovereign OS dev-probe image's log partition.\r\n\r\n\
-         {} and {} are preallocated ({} KiB each) for Raphael's flight recorder.\r\n\
-         Until Aetherion lets Ring 3 write USB storage (PUI-26) they hold placeholders,\r\n\
-         and the record of a run stays on the RAM root (/var/log/sovereign/flight).\r\n\
-         Nothing here is ever sent anywhere.\r\n",
+         {} and {} are preallocated ({} KiB each) for Raphael's flight recorder,\r\n\
+         and each boot's hardware-probe bundle goes in a folder hw-probe-<UTC>-aetherion\r\n\
+         (aetherion-hw-probe/1: MANIFEST.txt, system.txt, pci/devices.txt, ...), the\r\n\
+         layout of Aetherion's Windows and Linux collectors, so they diff.\r\n\
+         Until Aetherion lets Ring 3 write USB storage (PUI-26) these are placeholders\r\n\
+         ({}/MANIFEST.txt says so), and the record of a run stays on the RAM root\r\n\
+         (/var/log/sovereign/flight). Nothing here is ever sent anywhere.\r\n",
         RECORD_FILES[0],
         RECORD_FILES[1],
-        RECORD_FILE_BYTES / 1024
+        RECORD_FILE_BYTES / 1024,
+        PENDING_BUNDLE
     );
+    let pending = format!("{PENDING_BUNDLE}/MANIFEST.txt");
     let mut files: Vec<(&str, Vec<u8>)> = RECORD_FILES.iter().map(|n| (*n, placeholder(n))).collect();
+    files.push((pending.as_str(), pending_manifest()));
     files.push(("README.txt", readme.into_bytes()));
     // A whole disk from the ESP writer; its one partition is the volume.
     let disk = esp::build_image(&files, 64)?;
     let (first, last) = partition(&disk, 0)?;
     Ok(disk[(first * SECTOR) as usize..((last + 1) * SECTOR) as usize].to_vec())
+}
+
+/// The placeholder bundle folder on SOVLOGS (a real bundle is named
+/// `hw-probe-<UTC yyyyMMddTHHmmssZ>-aetherion`).
+pub const PENDING_BUNDLE: &str = "hw-probe-pending-aetherion";
+
+/// The placeholder bundle's `MANIFEST.txt` (`aetherion-hw-probe/1`
+/// `key = value` lines; no files yet).
+fn pending_manifest() -> Vec<u8> {
+    "schema = aetherion-hw-probe/1\n\
+     collector = aetherion\n\
+     note = placeholder: Aetherion cannot write USB storage from Ring 3 yet (PUI-26, ZeroAetherion/Aetherion#27); \
+     this boot's bundle is /var/log/sovereign/flight/hw-probe-<UTC>-aetherion/ on the RAM root\n"
+        .as_bytes()
+        .to_vec()
 }
 
 fn u64_at(b: &[u8], o: usize) -> u64 {
@@ -214,6 +239,16 @@ pub fn add_partition(boot: &[u8], volume: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pending_bundle_is_a_schema_manifest_naming_the_gap() {
+        let m = String::from_utf8(pending_manifest()).unwrap_or_default();
+        let mut lines = m.lines();
+        assert_eq!(lines.next(), Some("schema = aetherion-hw-probe/1"));
+        assert_eq!(lines.next(), Some("collector = aetherion"));
+        assert!(lines.next().is_some_and(|l| l.starts_with("note = ") && l.contains("PUI-26")));
+        assert!(!m.contains('\r') && !m.contains("file = "));
+    }
 
     fn u32_at(b: &[u8], o: usize) -> u32 {
         u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
