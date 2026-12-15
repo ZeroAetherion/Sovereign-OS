@@ -24,6 +24,55 @@ const TCP_BUFFER: usize = 64 << 10;
 const MAX_QUERIES: usize = 8;
 /// First local port for outgoing connections.
 const FIRST_PORT: u16 = 49152;
+/// The largest UDP payload a DNS query may advertise. Aetherion's mesh
+/// drops IPv4 fragments before any lane sees them (`power-net-mesh`
+/// `proto::classify`), so an answer larger than one frame never arrives;
+/// 1232 (DNS Flag Day 2020) fits any path with an MTU of 1280. smoltcp
+/// 0.14's queries carry no EDNS0 OPT record, so servers answer in at most
+/// the classic 512 bytes ([`dns_udp_payload`]); an OPT added later must
+/// advertise no more than this (`selftest` checks every query on the wire).
+pub const DNS_UDP_PAYLOAD_MAX: u16 = 1232;
+
+/// The UDP payload size a DNS query advertises: its EDNS0 OPT record's
+/// CLASS (RFC 6891, at least 512), or 512 without one (RFC 1035). `None`: not
+/// a well-formed query (truncated, a response, two OPT records, compressed
+/// names out of bounds).
+pub fn dns_udp_payload(msg: &[u8]) -> Option<u16> {
+    let be16 = |i: usize| Some(u16::from_be_bytes([*msg.get(i)?, *msg.get(i + 1)?]));
+    // Past a (possibly compressed) name at `i`.
+    let skip_name = |mut i: usize| -> Option<usize> {
+        loop {
+            let n = *msg.get(i)?;
+            match n {
+                0 => return Some(i + 1),
+                0xc0.. => return msg.get(i + 1).map(|_| i + 2),
+                1..=63 => i += 1 + usize::from(n),
+                _ => return None,
+            }
+        }
+    };
+    if msg.len() < 12 || msg[2] & 0x80 != 0 {
+        return None;
+    }
+    let (qd, an, ns, ar) = (be16(4)?, be16(6)?, be16(8)?, be16(10)?);
+    let mut i = 12;
+    for _ in 0..qd {
+        i = skip_name(i)? + 4;
+    }
+    let mut opt = None;
+    for r in 0..u32::from(an) + u32::from(ns) + u32::from(ar) {
+        i = skip_name(i)?;
+        let (type_, class, len) = (be16(i)?, be16(i + 2)?, be16(i + 8)?);
+        i += 10 + usize::from(len);
+        if type_ == 41 {
+            if r < u32::from(an) + u32::from(ns) || opt.is_some() {
+                return None;
+            }
+            opt = Some(class.max(512));
+        }
+    }
+    (i <= msg.len()).then_some(opt.unwrap_or(512))
+}
 
 /// A refusal or failure: why, and detail for people.
 pub type Refusal = (ErrorKind, String);
@@ -353,5 +402,53 @@ impl<L: FrameLink> Stack<L> {
             self.iface.poll(now, &mut self.device, &mut self.sockets);
             self.sockets.remove(h);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smoltcp::wire::{DnsFlags, DnsOpcode, DnsPacket, DnsQueryType, DnsQuestion, DnsRepr};
+
+    use super::{DNS_UDP_PAYLOAD_MAX, dns_udp_payload};
+
+    /// The query smoltcp's DNS socket sends (its `dispatch`: the same
+    /// `Repr`, flags and opcode), for `name`.
+    fn smoltcp_query(name: &[u8]) -> Vec<u8> {
+        let repr = DnsRepr {
+            transaction_id: 0x1234,
+            flags: DnsFlags::RECURSION_DESIRED,
+            opcode: DnsOpcode::Query,
+            question: DnsQuestion { name, type_: DnsQueryType::A },
+        };
+        let mut b = vec![0u8; repr.buffer_len()];
+        repr.emit(&mut DnsPacket::new_unchecked(&mut b[..]));
+        b
+    }
+
+    /// `query` with an EDNS0 OPT record advertising `size` appended.
+    fn with_opt(mut query: Vec<u8>, size: u16) -> Vec<u8> {
+        query[11] += 1; // ARCOUNT
+        query.extend_from_slice(&[0, 0, 41]);
+        query.extend_from_slice(&size.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        query
+    }
+
+    #[test]
+    fn queries_never_advertise_more_than_one_unfragmented_frame() {
+        let q = smoltcp_query(b"\x04test\x09sovereign\x08internal\x00");
+        // What goes on the wire today: no OPT record, the classic 512.
+        assert_eq!(dns_udp_payload(&q), Some(512));
+        assert!(dns_udp_payload(&q).is_some_and(|n| n <= DNS_UDP_PAYLOAD_MAX));
+        // The check sees an EDNS0 buffer size, and refuses the common 4096.
+        assert_eq!(dns_udp_payload(&with_opt(q.clone(), 1232)), Some(1232));
+        assert_eq!(dns_udp_payload(&with_opt(q.clone(), 4096)), Some(4096));
+        assert_eq!(dns_udp_payload(&with_opt(q.clone(), 100)), Some(512), "RFC 6891: below 512 means 512");
+        // Not a query: a response, truncated, two OPT records.
+        let mut resp = q.clone();
+        resp[2] |= 0x80;
+        assert_eq!(dns_udp_payload(&resp), None);
+        assert_eq!(dns_udp_payload(&q[..q.len() - 1]), None);
+        assert_eq!(dns_udp_payload(&with_opt(with_opt(q, 1232), 1232)), None);
     }
 }

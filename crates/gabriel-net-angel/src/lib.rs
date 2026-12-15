@@ -64,6 +64,13 @@ pub fn selftest(socket: &str) -> Result<String, String> {
     check(wire.leases >= 1, "no DHCP acknowledgement went out")?;
     check(wire.queries.iter().any(|q| q == TEST_HOST), "the DNS server was never asked for the test host")?;
     check(!wire.queries.iter().any(|q| q.contains("telemetry")), "a sinkholed name reached the DNS server")?;
+    // Aetherion drops IPv4 fragments: no query may invite an answer larger
+    // than one unfragmented frame.
+    check(
+        wire.query_wire.iter().all(|q| stack::dns_udp_payload(q).is_some_and(|n| n <= stack::DNS_UDP_PAYLOAD_MAX)),
+        "a DNS query advertised a UDP payload above 1232 bytes (or was malformed)",
+    )?;
+    check(wire.truncated == 0, "a DNS answer was truncated")?;
     check(!wire.syns.iter().any(|(_, p)| *p == 4317), "a SYN to a denied port went out")?;
     check(log.iter().any(|l| l.starts_with("DHCP lease 10.0.2.15/24")), "no lease log line")?;
     Ok(summary)

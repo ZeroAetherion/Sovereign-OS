@@ -268,6 +268,11 @@ pub struct MockNet {
     names: Vec<(String, Ipv4Addr)>,
     /// Every name the DNS server was asked, in order.
     pub queries: Vec<String>,
+    /// Every DNS query as it arrived (UDP payload), in order.
+    pub query_wire: Vec<Vec<u8>>,
+    /// Answers sent truncated (TC set) because they exceeded the size the
+    /// query advertised.
+    pub truncated: u32,
     /// DHCP acknowledgements sent.
     pub leases: u32,
     /// Packets that would have left the LAN: destination address and
@@ -321,6 +326,18 @@ fn udp_frame(
     buf
 }
 
+/// The end of a DNS message's first question (uncompressed name).
+fn question_end(msg: &[u8]) -> Option<usize> {
+    let mut i = 12;
+    loop {
+        match *msg.get(i)? {
+            0 => return Some(i + 5).filter(|&e| e <= msg.len()),
+            n @ 1..=63 => i += 1 + usize::from(n),
+            _ => return None,
+        }
+    }
+}
+
 /// The answer to a DNS query (`None`: not a query we understand).
 fn dns_answer(q: &[u8], table: &[(String, Ipv4Addr)]) -> Option<(String, Vec<u8>)> {
     if q.len() < 12 || q[2] & 0x80 != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
@@ -366,6 +383,8 @@ impl MockNet {
             host: ServerHost::new(),
             names: vec![(TEST_HOST.into(), SERVER)],
             queries: Vec::new(),
+            query_wire: Vec::new(),
+            truncated: 0,
             leases: 0,
             outside: Vec::new(),
             syns: Vec::new(),
@@ -452,8 +471,18 @@ impl MockNet {
         if udp.dst_port == 67 {
             self.dhcp(udpp.payload());
         } else if ip.dst_addr == DNS_SERVER && udp.dst_port == 53 {
-            if let Some((name, answer)) = dns_answer(udpp.payload(), &self.names) {
+            if let Some((name, mut answer)) = dns_answer(udpp.payload(), &self.names) {
                 self.queries.push(name);
+                self.query_wire.push(udpp.payload().to_vec());
+                // As a real server: an answer larger than the query's UDP
+                // size goes out as header + question with TC set.
+                let limit = crate::stack::dns_udp_payload(udpp.payload()).unwrap_or(512);
+                if answer.len() > usize::from(limit) {
+                    answer.truncate(question_end(&answer).unwrap_or(12));
+                    answer[2] |= 0x02;
+                    answer[6..12].fill(0);
+                    self.truncated += 1;
+                }
                 let f = udp_frame(
                     ROUTER_MAC,
                     eth.src_addr(),
