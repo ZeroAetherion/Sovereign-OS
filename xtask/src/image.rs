@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! The read-only Limine UEFI USB image.
 //!

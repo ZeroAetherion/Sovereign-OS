@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! A VT100/xterm-subset terminal screen: a grid of styled cells, a cursor,
 //! and the parser that applies a program's output to them.
 //!

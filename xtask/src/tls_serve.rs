@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! `cargo xtask tls-serve` (internal): one TLS 1.3 HTTPS exchange on
 //! stdin/stdout with the TEST-ONLY certificate for `test.sovereign.internal`

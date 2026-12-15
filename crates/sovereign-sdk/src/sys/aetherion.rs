@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Aetherion's authority interfaces (v3.2.0+), written from the ABI document
 //! (`docs/abi/aetherion-bus.md` in the pinned kernel) alone; no Aetherion crate
 //! is linked:

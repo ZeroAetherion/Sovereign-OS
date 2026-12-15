@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `uriel-index-angel`: Uriel's file index Angel (`/etc/angels/uriel-index.angel`,
 //! kept running by `dominion-init`).
 //!

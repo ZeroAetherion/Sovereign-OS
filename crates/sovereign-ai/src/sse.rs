@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Server-sent events (`text/event-stream`), parsed incrementally.
 
 use std::io::{self, Read};

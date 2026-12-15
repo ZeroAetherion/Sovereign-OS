@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The audit log: every request, tool call, approval, snapshot and
 //! rollback, hash-chained. It is the Ophanim's record ([`CHOIR`], rank 3 of
 //! the Nine-Choir Kingdom, the Thrones that keep the record); a standalone

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The one step of starting a program on a pseudo-terminal that needs
 //! `unsafe`: the hook std runs in the child between `fork` and `exec`
 //! (`CommandExt::pre_exec`), which makes the child lead a new session whose

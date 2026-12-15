@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! TLS 1.3 client, in the calling process.
 //!
 //! `rustls` with the pure-Rust RustCrypto provider (`rustls-rustcrypto`)

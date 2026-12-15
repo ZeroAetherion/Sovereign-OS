@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Colours, sizes and the cursor picture. Sizes derive from the font, and
 //! the font from the screen height, so nothing assumes a resolution.
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! A simulated network, for tests and `gabriel-net-angel --selftest`.
 //!
 //! [`SimLink`] is a [`FrameLink`] whose far end is [`MockNet`], a tiny LAN

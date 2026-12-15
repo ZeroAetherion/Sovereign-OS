@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The compositor's side of `sovereign-wire`: per-client state, and every
 //! check that stands between a client's requests and the [`Desktop`].
 //!

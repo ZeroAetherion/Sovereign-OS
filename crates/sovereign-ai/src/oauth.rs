@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Signing in to providers without a password ever reaching Sovereign.
 //!
 //! - [`Pkce`] (RFC 7636, `S256` only): a random verifier kept as a

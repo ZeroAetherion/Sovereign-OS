@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `wiretest`: checks, on the running kernel, what the compositor relies
 //! on to take window contents from clients safely:
 //!

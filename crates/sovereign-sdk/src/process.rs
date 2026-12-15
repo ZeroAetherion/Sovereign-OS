@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Child processes: exit statuses and reaping.
 //!
 //! On Aetherion, orphans are reaped by the kernel (nobody re-parents them to

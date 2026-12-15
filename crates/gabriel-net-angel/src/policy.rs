@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! What the net angel refuses: the telemetry sinkhole and the ad/tracker
 //! blocklist (names), and the deny list (addresses and ports). A refused
 //! name is never sent to a DNS server; a refused address never gets a SYN.

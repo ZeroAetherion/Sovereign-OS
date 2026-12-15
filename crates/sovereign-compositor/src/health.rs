@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The System Health deck's live view of the Sovereign Kingdom: the three
 //! Spheres and nine Choirs, the four Archangels with the Angels init keeps
 //! running for them (`/run/angels/status`, read about once a second while

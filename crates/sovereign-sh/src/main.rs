@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-sh`: interactive shell on Aetherion's console.
 //!
 //! * `sovereign-sh`: interactive (prompt, motd, the ready line).

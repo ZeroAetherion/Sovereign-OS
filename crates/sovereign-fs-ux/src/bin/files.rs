@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-files`: the file manager and the Open/Save dialog provider.
 //!
 //! The shell starts it once per desktop session and keeps it running. It

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `/dev/aetherion-net` (Aetherion v3.2.0+): NIC information, raw Ethernet
 //! lanes for a user-space TCP/IP stack, and the kernel's blackhole policy.
 //!

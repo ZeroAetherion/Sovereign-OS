@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-fs-ux
 //!
 //! Files on Sovereign OS: what the user and the assistant can find, and

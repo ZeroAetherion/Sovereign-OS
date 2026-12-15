@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The assistant's side of the browser bridge ([`sovereign_bridge`]):
 //! the `app.ai.browser.*` intents Sovereign Browser serves on
 //! `/dev/aetherion-bus`, and the tools built on them.
@@ -253,10 +255,10 @@ mod tests {
 
     #[test]
     fn drafts_and_addresses() {
-        let u = issue_draft_url("Zero19-85/Sovereign-OS", "Wi-Fi: no link", "Steps:\n1. boot").expect("url");
+        let u = issue_draft_url("ZeroAetherion/Sovereign-OS", "Wi-Fi: no link", "Steps:\n1. boot").expect("url");
         assert_eq!(
             u,
-            "https://github.com/Zero19-85/Sovereign-OS/issues/new?title=Wi-Fi%3A%20no%20link&body=Steps%3A%0A1.%20boot"
+            "https://github.com/ZeroAetherion/Sovereign-OS/issues/new?title=Wi-Fi%3A%20no%20link&body=Steps%3A%0A1.%20boot"
         );
         for bad in ["noslash", "a/b/c", "../x", "a/..", "o w/r", "/r"] {
             assert!(issue_draft_url(bad, "t", "b").is_err(), "{bad}");

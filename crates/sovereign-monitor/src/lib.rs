@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-monitor
 //!
 //! The system monitor: CPU (all and per CPU), memory, load, uptime and

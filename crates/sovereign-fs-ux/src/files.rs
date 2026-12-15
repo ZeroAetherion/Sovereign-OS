@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The file manager and the Open/Save dialogs, as one deterministic client
 //! state machine ([`Files`]): compositor events go in ([`Files::handle`]),
 //! so do bus requests ([`Files::browse`], [`Files::dialog`]); window

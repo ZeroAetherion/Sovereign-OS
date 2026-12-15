@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The network link: whole Ethernet II frames in and out.
 //!
 //! [`FrameLink`] is all the net angel needs from a NIC. On Aetherion (v3.2.0+) it is

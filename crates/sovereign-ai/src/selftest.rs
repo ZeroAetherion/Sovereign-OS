@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-ai --selftest`: the engine end to end against a scripted
 //! Claude stream (the mock transport), with real tools on this machine's
 //! `/proc` and real files in a scratch directory.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/nettest`: drive `gabriel-net-angel` on a running system (the smoke
 //! test runs it on the QEMU guest, whose NIC is QEMU's user-mode network).
 //!

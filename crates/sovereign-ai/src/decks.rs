@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The four adaptive Workload Decks (Gaming, Web Server / DevOps,
 //! Multimedia Studio, System Health): one-click starting points tailored
 //! to the probed hardware, ported from Sovereign AI's `decks.ts`.

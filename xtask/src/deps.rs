@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! Dependency gate (part of `cargo xtask check`): what user space is built
 //! from.
@@ -6,12 +7,21 @@
 //! dev dependencies; for the musl target and for the host, where the tests
 //! run) must
 //!
-//! * have a licence whose SPDX expression is satisfied by permissive,
-//!   MIT/Apache-2.0-compatible licences ([`ALLOWED`]): no GPL, LGPL or AGPL
-//!   in user space (only xtask, a host tool never shipped, is GPL);
+//! * if it is a crate of this workspace, declare exactly the licence
+//!   LICENSING.md gives it ([`crate::licence::expected`]): `MPL-2.0` for the
+//!   core, `MIT OR Apache-2.0` for the SDK crates, `MPL-2.0 AND
+//!   BSD-2-Clause` for `sovereign-gfx`;
+//! * otherwise have a licence whose SPDX expression is satisfied by
+//!   permissive, MIT/Apache-2.0-compatible licences ([`ALLOWED`]): no GPL,
+//!   LGPL or AGPL in user space (GPL-3.0 and AGPL-3.0 above all; only xtask,
+//!   a host tool never shipped, is GPL), and no third-party MPL-2.0 either;
 //! * compile no C or C++ and link no system library: none of [`NATIVE`]
 //!   (C toolchain drivers and C-backed crypto such as `ring`, `aws-lc-sys`)
 //!   and no package declaring `links`.
+//!
+//! The SDK crates ([`crate::licence::PERMISSIVE`]) stay linkable without
+//! copyleft: what they compile (normal and build dependencies, on either
+//! target) contains no workspace crate under another licence.
 //!
 //! The package set comes from `cargo tree` (Cargo's feature resolver: what
 //! is really compiled). `cargo metadata`'s resolve also lists optional
@@ -203,20 +213,29 @@ fn built(target: Option<&str>) -> Result<BTreeSet<(String, String)>> {
     Ok(set)
 }
 
-/// A package's licence expression and its `links`.
+/// A package's licence expression, its `links`, and whether it is a crate of
+/// this workspace.
 struct Facts {
     license: Option<String>,
     links: Option<String>,
+    member: bool,
 }
 
 fn facts() -> Result<BTreeMap<(String, String), Facts>> {
     let text = run(cargo().current_dir(root()).args(["metadata", "--locked", "--format-version", "1"]))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("cargo metadata: {e}"))?;
+    let members: BTreeSet<&str> = v["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata: no workspace members")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let mut map = BTreeMap::new();
     for p in v["packages"].as_array().ok_or("cargo metadata: no packages")? {
         let s = |k: &str| p[k].as_str().map(str::to_string);
         let (Some(name), Some(version)) = (s("name"), s("version")) else { continue };
-        map.insert((name, version), Facts { license: s("license"), links: s("links") });
+        let member = p["id"].as_str().is_some_and(|id| members.contains(id));
+        map.insert((name, version), Facts { license: s("license"), links: s("links"), member });
     }
     Ok(map)
 }
@@ -237,8 +256,17 @@ fn judge(name: &str, version: &str, f: Option<&Facts>) -> Vec<String> {
     }
     match &f.license {
         None => problems.push(format!("{what}: no SPDX licence expression")),
+        Some(expr) if f.member => {
+            let want = crate::licence::expected(name);
+            if expr != want {
+                problems.push(format!("{what}: licence {expr:?}, LICENSING.md gives it {want:?}"));
+            }
+        }
         Some(expr) => match licence_ok(expr) {
             Ok(true) => {}
+            Ok(false) if expr.contains("GPL") => {
+                problems.push(format!("{what}: licence {expr:?}: GPL, LGPL and AGPL are banned in user space"))
+            }
             Ok(false) => problems.push(format!("{what}: licence {expr:?} is not MIT/Apache-2.0 compatible")),
             Err(e) => problems.push(format!("{what}: licence {expr:?}: {e}")),
         },
@@ -246,13 +274,59 @@ fn judge(name: &str, version: &str, f: Option<&Facts>) -> Vec<String> {
     problems
 }
 
+/// The workspace crates (name, licence) an SDK crate compiles (normal and
+/// build dependencies; `target`: `None` = the host), itself excluded.
+fn sdk_members(
+    sdk: &str,
+    target: Option<&str>,
+    facts: &BTreeMap<(String, String), Facts>,
+) -> Result<Vec<(String, String)>> {
+    let mut c = cargo();
+    c.current_dir(root()).args(["tree", "--locked", "-p", sdk, "-e", "normal,build", "--prefix", "none"]);
+    c.args(["--format", "{p}"]);
+    if let Some(t) = target {
+        c.args(["--target", t]);
+    }
+    let mut out = Vec::new();
+    for line in run(&mut c)?.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(name), Some(version)) = (words.next(), words.next().and_then(|v| v.strip_prefix('v'))) else {
+            continue;
+        };
+        if let Some(f) = facts.get(&(name.to_string(), version.to_string()))
+            && f.member
+            && name != sdk
+        {
+            out.push((name.to_string(), f.license.clone().unwrap_or_default()));
+        }
+    }
+    Ok(out)
+}
+
+/// The problem with a workspace crate `dep` (licence `licence`) in the
+/// graph of SDK crate `sdk`, if any.
+fn sdk_problem(sdk: &str, dep: &str, licence: &str) -> Option<String> {
+    (licence != crate::licence::SDK)
+        .then(|| format!("{sdk} depends on {dep} ({licence}): the SDK crates must stay {}", crate::licence::SDK))
+}
+
 /// The gate; the number of packages checked.
 pub fn check() -> Result<usize> {
     let mut packages = built(Some(user::TARGET))?;
     packages.extend(built(None)?);
     let facts = facts()?;
-    let problems: Vec<String> =
+    let mut problems: Vec<String> =
         packages.iter().flat_map(|(n, v)| judge(n, v, facts.get(&(n.clone(), v.clone())))).collect();
+    let mut seen = BTreeSet::new();
+    for sdk in crate::licence::PERMISSIVE {
+        for target in [Some(user::TARGET), None] {
+            for (dep, licence) in sdk_members(sdk, target, &facts)? {
+                if seen.insert((sdk.to_string(), dep.clone())) {
+                    problems.extend(sdk_problem(sdk, &dep, &licence));
+                }
+            }
+        }
+    }
     if problems.is_empty() { Ok(packages.len()) } else { Err(format!("dependency gate:\n  {}", problems.join("\n  "))) }
 }
 
@@ -275,9 +349,18 @@ mod tests {
         ] {
             assert_eq!(licence_ok(ok), Ok(true), "{ok}");
         }
-        for bad in
-            ["GPL-2.0-only", "MIT AND GPL-3.0-or-later", "LGPL-2.1+", "AGPL-3.0-only", "Unlicense", "MPL-2.0 AND MIT"]
-        {
+        for bad in [
+            "GPL-2.0-only",
+            "GPL-3.0-only",
+            "GPL-3.0-or-later",
+            "MIT AND GPL-3.0-or-later",
+            "LGPL-2.1+",
+            "AGPL-3.0-only",
+            "AGPL-3.0-or-later",
+            "Unlicense",
+            "MPL-2.0",
+            "MPL-2.0 AND MIT",
+        ] {
             assert_eq!(licence_ok(bad), Ok(false), "{bad}");
         }
         for broken in ["MIT OR", "(MIT", "MIT Apache-2.0", "MIT WITH", ""] {
@@ -287,16 +370,36 @@ mod tests {
 
     #[test]
     fn native_and_links_refused() {
-        let ok = Facts { license: Some("MIT".into()), links: None };
+        let ok = Facts { license: Some("MIT".into()), links: None, member: false };
         assert!(judge("serde", "1.0.0", Some(&ok)).is_empty());
         assert_eq!(judge("ring", "0.17.0", Some(&ok)).len(), 1);
         assert_eq!(judge("cc", "1.2.0", Some(&ok)).len(), 1);
         assert_eq!(judge("aws-lc-sys", "0.30.0", Some(&ok)).len(), 1);
-        let links = Facts { license: Some("MIT".into()), links: Some("z".into()) };
+        let links = Facts { license: Some("MIT".into()), links: Some("z".into()), member: false };
         assert_eq!(judge("some-sys", "1.0.0", Some(&links)).len(), 1);
-        let gpl = Facts { license: Some("GPL-3.0-only".into()), links: None };
+        let gpl = Facts { license: Some("GPL-3.0-only".into()), links: None, member: false };
         assert_eq!(judge("x", "1.0.0", Some(&gpl)).len(), 1);
-        let none = Facts { license: None, links: None };
+        let agpl = Facts { license: Some("AGPL-3.0-or-later".into()), links: None, member: false };
+        assert_eq!(judge("x", "1.0.0", Some(&agpl)).len(), 1);
+        let none = Facts { license: None, links: None, member: false };
         assert_eq!(judge("x", "1.0.0", Some(&none)).len(), 1);
+    }
+
+    #[test]
+    fn workspace_licences() {
+        let member = |l: &str| Facts { license: Some(l.into()), links: None, member: true };
+        // MPL-2.0 is the core's licence, and only a workspace crate's.
+        assert!(judge("sovereign-wire", "0.1.0", Some(&member("MPL-2.0"))).is_empty());
+        let third_party = Facts { license: Some("MPL-2.0".into()), links: None, member: false };
+        assert_eq!(judge("some-crate", "1.0.0", Some(&third_party)).len(), 1);
+        // Each workspace crate carries exactly its own licence.
+        assert!(judge("sovereign-sdk", "0.1.0", Some(&member("MIT OR Apache-2.0"))).is_empty());
+        assert_eq!(judge("sovereign-sdk", "0.1.0", Some(&member("MPL-2.0"))).len(), 1);
+        assert_eq!(judge("sovereign-wire", "0.1.0", Some(&member("MIT OR Apache-2.0"))).len(), 1);
+        assert_eq!(judge("sovereign-ai", "0.1.0", Some(&member("GPL-3.0-only"))).len(), 1);
+        assert!(judge("sovereign-gfx", "0.1.0", Some(&member("MPL-2.0 AND BSD-2-Clause"))).is_empty());
+        // The SDK crates depend on permissive workspace crates only.
+        assert_eq!(sdk_problem("sovereign-net", "sovereign-sdk", "MIT OR Apache-2.0"), None);
+        assert!(sdk_problem("sovereign-net", "sovereign-wire", "MPL-2.0").is_some());
     }
 }

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/gabriel-net-angel`: Gabriel's network Angel (`/etc/angels/gabriel-net.angel`):
 //! serve the network on `@sovereign/net-1`.
 //!

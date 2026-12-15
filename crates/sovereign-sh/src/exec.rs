@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The interpreter: runs parsed lines against the shell's variables.
 
 use std::collections::BTreeMap;

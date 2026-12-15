@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Command-line syntax: a small, predictable subset of the POSIX shell.
 //!
 //! ```text

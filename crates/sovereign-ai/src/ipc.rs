@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The private protocol between the compositor (Quick Box, approval
 //! prompts) and `/bin/sovereign-ai`, on the abstract socket
 //! `@sovereign/ai-1`. No I/O here.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! What `drmtest` draws, kept free of system calls so the host tests and
 //! xtask's screenshot check use the very same definitions.
 //!

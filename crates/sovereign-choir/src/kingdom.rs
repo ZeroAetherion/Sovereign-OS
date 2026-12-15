@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The Nine-Choir Sovereign Kingdom: three Spheres of three Choirs, ranked
 //! 1 (nearest the throne) to 9, across Aetherion (Ring 0) and Sovereign OS
 //! (Ring 3).

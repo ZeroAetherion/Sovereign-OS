@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-sh`: the Phase 1 bring-up and recovery shell.
 //!
 //! * [`parse`]: syntax (quotes, `$VAR`, `|`, `<` `>` `>>`, `;` `&&` `||`).

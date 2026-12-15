@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Init's supervision record ([`STATUS_PATH`](crate::STATUS_PATH)): what
 //! `dominion-init` keeps running, rewritten whenever an Angel starts or
 //! ends, read by `angelctl`.

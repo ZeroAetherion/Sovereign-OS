@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! A minimal QMP client: types text on the guest's USB keyboard
 //! (`send-key`), the way a person would, moves and clicks the USB mouse

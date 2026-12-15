@@ -5,7 +5,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
-license.workspace = true
+homepage.workspace = true
+# The SDK side of LICENSING.md: permissive, so any program may link it.
+license = "MIT OR Apache-2.0"
 publish.workspace = true
 
 [dependencies]

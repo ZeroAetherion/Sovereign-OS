@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The `gabriel-net-angel` protocol (no I/O).
 //!
 //! A program connects to the net angel's abstract socket ([`SOCKET`]) and sends one

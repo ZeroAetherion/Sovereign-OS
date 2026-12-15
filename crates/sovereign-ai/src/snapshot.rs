@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Tier-3 snapshots: before a guarded action runs, save everything it can
 //! touch; [`Snapshots::rollback`] puts it back.
 //!

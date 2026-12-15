@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/raphael-flight-angel`: Raphael's dev-only flight recorder
 //! (`sovereign_ai::flight`). Only `cargo xtask usb-image --dev-probe`
 //! (or `cargo xtask qemu --dev-probe`) puts it and its manifest

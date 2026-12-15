@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! Sovereign OS host build runner (`cargo xtask ...`).
 //!
@@ -15,6 +16,7 @@ mod fonts;
 mod guard;
 mod image;
 mod kernel;
+mod licence;
 mod limine;
 mod qemu;
 mod qmp;
@@ -42,8 +44,10 @@ commands:
                  x86_64-unknown-linux-musl), AetherionFS root
                  volume target/sovereign/rootfs.img, USB image
   check          guardrails only: pinned + clean kernel/aetherion, forbid(unsafe_code),
-                 SDK SAFETY comments, licences, dependency gate (permissive licences,
-                 no C-compiling crates such as cc, ring, aws-lc-sys), Angel manifests
+                 SDK SAFETY comments, licences per LICENSING.md (MPL-2.0 LICENSE, crate
+                 manifests, source headers), dependency gate (exact workspace licences,
+                 permissive third-party licences, no GPL/LGPL/AGPL, no C-compiling crates
+                 such as cc, ring, aws-lc-sys), Angel manifests
                  and the Nine-Choir Kingdom naming convention
   test           host unit tests (cargo test --workspace)
   qemu           build, then boot the USB image in QEMU (q35 + OVMF) with a USB

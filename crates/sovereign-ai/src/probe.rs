@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The bare-metal probe: a read-only Scout's report of the machine as
 //! Aetherion sees it, for review on screen or for a GitHub issue.
 //!

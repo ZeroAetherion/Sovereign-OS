@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Just enough HTTP/1.1 for model APIs: one request per connection
 //! (`Connection: close`), a JSON body, a response read as a stream
 //! (`Content-Length`, chunked, or until close).

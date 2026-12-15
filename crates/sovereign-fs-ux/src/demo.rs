@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The demo home directory every image ships (`/home/user`): the file
 //! manager opens there, and the smoke test's reference frames list the same
 //! files from a [`crate::fs::MemFs`] built from [`FILES`].

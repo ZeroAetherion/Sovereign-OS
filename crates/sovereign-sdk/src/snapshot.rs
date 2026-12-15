@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! AetherionFS directory snapshots (Aetherion v3.2.0+): the `'P'` ioctls on a
 //! directory of the root volume.
 //!

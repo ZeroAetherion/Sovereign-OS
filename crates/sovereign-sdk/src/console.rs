@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The console terminal: Aetherion wires fds 0, 1 and 2 of every process to it.
 //!
 //! Output reaches the serial port (COM1) and the framebuffer console. Input

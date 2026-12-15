@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/baremetal-probe`: the bare-metal probe's report (a Scout: tier 1,
 //! read-only), as Markdown on standard output. `--issue` prints the
 //! issue-sized report instead (what the assistant would hand to

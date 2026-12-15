@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `AF_UNIX` stream sockets with surface passing (`SCM_RIGHTS`), the
 //! transport of the compositor protocol (`sovereign-wire`).
 //!

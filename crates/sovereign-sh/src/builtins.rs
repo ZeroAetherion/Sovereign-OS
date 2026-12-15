@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Built-in commands. The Phase 1 root volume carries no coreutils, so the
 //! everyday tools live here.
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pixel surfaces in shared memory (sealed memfds), the way a client hands
 //! its window contents to the compositor.
 //!

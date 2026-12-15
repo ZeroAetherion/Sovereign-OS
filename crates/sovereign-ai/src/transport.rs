@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! How requests reach a provider.
 //!
 //! [`NetTransport`]: TCP through `gabriel-net-angel`, then TLS 1.3 in this

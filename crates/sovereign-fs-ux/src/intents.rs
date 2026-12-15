@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The `app.fs.*` intents on `/dev/aetherion-bus`, their schemas and the
 //! encoding of their replies. Servers register them with these specs;
 //! callers build their fields with the helpers here.

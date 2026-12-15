@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Power off / restart, and how a console program asks PID 1 for them.
 //!
 //! On Aetherion, `reboot(2)` needs the process's `Object::Power` capability

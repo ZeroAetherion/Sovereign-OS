@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The `/dev/dri/card0` backend: one CPU-drawn dumb buffer on screen, and
 //! `DIRTYFB` with the damage.
 //!

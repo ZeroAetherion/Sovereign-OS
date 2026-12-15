@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! `cargo xtask fonts`: bakes the Spleen bitmap fonts into `sovereign-gfx`.
 //!

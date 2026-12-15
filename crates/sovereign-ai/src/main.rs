@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/sovereign-ai`: the assistant behind the Quick Box (a desktop-session
 //! program: the compositor starts, restarts and stops it).
 //!

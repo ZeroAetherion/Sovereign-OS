@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `mmap(MAP_SHARED)` of DRM dumb buffers and of this process's own sealed
 //! surface memfds (read-write), and read-only views of surfaces other
 //! processes own ([`SharedView`]).

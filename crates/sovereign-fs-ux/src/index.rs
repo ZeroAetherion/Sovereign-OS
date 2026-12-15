@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The file index: every regular file under the roots the [`Policy`]
 //! allows, with its BLAKE3 digest and the keywords of its name and (for
 //! text) its contents. Deterministic: the same tree gives the same index

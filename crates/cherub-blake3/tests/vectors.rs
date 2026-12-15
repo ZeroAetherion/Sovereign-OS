@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The official BLAKE3 test vectors (`test_vectors/test_vectors.json` in
 //! BLAKE3-team/BLAKE3, CC0-1.0): input byte `i` is `i % 251`; each case has
 //! 131 bytes of extended output for the three modes.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Google's Gemini API (`models/{model}:streamGenerateContent?alt=sse`).
 //!
 //! Each event is a whole `GenerateContentResponse`; the model's parts

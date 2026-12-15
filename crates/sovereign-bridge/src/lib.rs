@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # The assistant's bridge to Sovereign Browser
 //!
 //! The `app.ai.browser.*` intents on `/dev/aetherion-bus` (the Dominions'

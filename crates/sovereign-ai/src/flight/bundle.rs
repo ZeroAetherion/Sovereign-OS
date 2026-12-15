@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Aetherion's shared hardware-probe bundle, `aetherion-hw-probe/1`
 //! (Aetherion's `docs/hw-probe.md`): a folder of plain files that the
 //! Windows, Linux and Aetherion collectors lay out the same way, so their

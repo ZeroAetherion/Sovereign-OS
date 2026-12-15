@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Raw DRM/KMS ioctls (`/dev/dri/card*`), uapi layouts from
 //! `include/uapi/drm/drm.h` and `drm_mode.h`.
 //!

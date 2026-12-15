@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Input: evdev events to compositor [`Input`], the US keymap, key repeat
 //! (Aetherion sends press and release only) and the pointer.
 

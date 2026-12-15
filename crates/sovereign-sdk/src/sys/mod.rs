@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The only module of Sovereign OS user space where `unsafe` is permitted.
 //!
 //! Rules (checked by `cargo xtask check` and clippy):

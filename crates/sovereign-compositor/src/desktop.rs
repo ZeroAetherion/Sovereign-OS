@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The desktop: windows, the bottom bar, the launcher menu and the
 //! pointer. Input goes in ([`Desktop::handle`]); damage
 //! ([`Desktop::take_damage`]), pixels ([`Desktop::render`]) and events for

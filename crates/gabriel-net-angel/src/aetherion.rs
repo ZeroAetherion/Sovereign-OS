@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The real NIC: a raw lane of Aetherion's `/dev/aetherion-net` (v3.2.0+),
 //! through `sovereign_sdk::net`.
 //!

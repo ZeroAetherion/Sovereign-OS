@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The dev-only bare-metal flight recorder (`/bin/raphael-flight-angel`,
 //! Raphael's Angel on images built with `cargo xtask usb-image --dev-probe`;
 //! never on a release image).

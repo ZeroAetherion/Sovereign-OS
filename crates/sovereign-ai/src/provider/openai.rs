@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! OpenAI-compatible chat completions (`POST {base}/chat/completions`,
 //! streamed): xAI, OpenRouter, and a model server on the LAN (Ollama,
 //! llama.cpp).

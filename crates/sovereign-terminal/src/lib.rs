@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-terminal
 //!
 //! A terminal window: `sovereign-sh` on a pseudo-terminal

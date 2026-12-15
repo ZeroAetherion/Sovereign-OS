@@ -5,10 +5,11 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 # Host-only build tool, never shipped on an image. It links Aetherion's
 # `cherub-fs` (GPL-2.0-only) to write AetherionFS images and carries an adapted
 # copy of Aetherion's GPT/FAT32 image writer, so it is GPL-2.0-only itself.
-# Everything under crates/ stays MIT OR Apache-2.0.
+# crates/ is MPL-2.0, with MIT OR Apache-2.0 SDK crates (LICENSING.md).
 license = "GPL-2.0-only"
 publish.workspace = true
 

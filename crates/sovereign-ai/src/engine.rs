@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The orchestrator: a conversation with one provider, its tool calls
 //! run by tier.
 //!

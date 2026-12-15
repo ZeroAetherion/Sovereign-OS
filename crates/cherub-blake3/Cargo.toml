@@ -4,8 +4,10 @@ description = "BLAKE3 in portable, safe Rust (hash, keyed hash, key derivation, 
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
+# The SDK side of LICENSING.md: permissive, so any program may link it.
+license = "MIT OR Apache-2.0"
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 
 [dependencies]

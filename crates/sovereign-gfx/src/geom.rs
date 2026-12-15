@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Rectangles.
 
 /// A rectangle with a signed origin; width and height are never negative.

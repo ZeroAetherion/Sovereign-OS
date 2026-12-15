@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-gfx
 //!
 //! Software 2D drawing for the Sovereign OS desktop, with no dependencies

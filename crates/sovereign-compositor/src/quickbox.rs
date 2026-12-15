@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The Sovereign AI Quick Box: a frosted-glass request bar the compositor
 //! draws directly above the bottom bar, with the conversation above it.
 //!

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Unified diffs of text (what a Tier-2/3 approval shows).
 
 /// Most lines on either side diffed line by line; larger files get a

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-compositor
 //!
 //! The Sovereign OS desktop, run by `dominion-init` as the desktop

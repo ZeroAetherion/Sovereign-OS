@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Sovereign OS networking for programs.
 //!
 //! Aetherion has no `AF_INET` sockets: the TCP/IP stack is `gabriel-net-angel`,

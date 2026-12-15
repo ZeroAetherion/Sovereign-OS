@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-shell`: connects [`Shell`] to the compositor.
 //!
 //! The compositor starts it once it listens at `sovereign_wire::SOCKET`.

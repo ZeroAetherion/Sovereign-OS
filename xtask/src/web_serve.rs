@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! `cargo xtask web-serve` (internal): one plain HTTP/1.1 exchange on
 //! stdin/stdout. The smoke test's QEMU runs it for every guest connection

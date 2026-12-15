@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! The Limine UEFI loader: fetched (not vendored) at a pinned commit of the
 //! `v8.x-binary` branch into `target/limine` (never into the submodule),

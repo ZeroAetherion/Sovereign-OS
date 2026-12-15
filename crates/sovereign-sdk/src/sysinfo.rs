@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! System information: `uname(2)` and parsers for Aetherion's `/proc` files.
 //!
 //! The parsers are pure functions over the file text so they are host

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Bitmap fonts: Spleen by Frederic Cambus (BSD-2-Clause, LICENSE-SPLEEN),
 //! baked in by `cargo xtask fonts` as a codepoint range table plus packed
 //! glyph rows (one bit per pixel, most significant bit leftmost).

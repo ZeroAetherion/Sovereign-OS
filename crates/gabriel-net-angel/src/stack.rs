@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The TCP/IP stack: smoltcp over a [`FrameLink`], configured by DHCPv4,
 //! resolving through the leased DNS servers, with the [`Policy`] checked
 //! before any query or connection leaves.

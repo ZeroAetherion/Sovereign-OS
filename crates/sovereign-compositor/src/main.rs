@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-compositor`: the desktop session.
 //!
 //! 1. Opens `/dev/dri/card0` through the [`KmsDumb`] backend (probed mode)

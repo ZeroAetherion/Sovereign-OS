@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Model providers: one conversation model, four wire formats.
 //!
 //! * [`claude`]: Anthropic's Messages API;

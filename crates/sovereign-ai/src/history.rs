@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Chat history: what was asked and answered, for this boot (the state
 //! directory is on the RAM root). Redacted before it is written.
 

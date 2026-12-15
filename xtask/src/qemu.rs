@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! QEMU: the USB image booted the way a desktop boots a stick, with a USB
 //! keyboard and the root volume in RAM.

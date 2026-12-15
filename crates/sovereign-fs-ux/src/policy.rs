@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! What the index may read: the RAM root, within size limits, and never
 //! the kernel's synthesized trees, the boot files, the assistant's keys
 //! and state, or anything named like a secret.

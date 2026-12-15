@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Sign-ins in progress (`/login`, `/code`) and what they change.
 //!
 //! One sign-in at a time. Every verifier, device code, `state`, typed

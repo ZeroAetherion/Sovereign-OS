@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Display backends: where frames go.
 //!
 //! The compositor draws with the CPU into the backend's canvas, then calls

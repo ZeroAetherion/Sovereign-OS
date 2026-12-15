@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Policy of `dominion-init` (`/sbin/init`, the Dominions of the Nine-Choir
 //! Kingdom), kept free of system calls so it is host tested: the two
 //! sessions, restart back-off, and what an exit means.

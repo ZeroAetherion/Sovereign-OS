@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The Nine-Choir Sovereign Kingdom: how Sovereign OS (and its map of
 //! Aetherion) names and organises what runs.
 //!

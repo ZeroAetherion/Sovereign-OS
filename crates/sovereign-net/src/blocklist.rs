@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The ad and tracker blocklist, shared by both levels of Sovereign OS's
 //! blocker:
 //!

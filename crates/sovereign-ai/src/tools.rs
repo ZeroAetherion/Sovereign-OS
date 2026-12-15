@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! What the model may do, and at which tier (and which worker carries it
 //! out: [`Tier::worker`]; Tiers 2 and 3 pass Michael's gate, [`GATE`]).
 //!
@@ -831,10 +833,11 @@ mod tests {
         let s = t.run(&t.plan(&call("browser_status", json!({}))).expect("plan")).expect("status");
         assert!(s.contains("tab 1 [pane 1, focused]"));
 
-        let p = t.plan(&call("browser_open", json!({"url": "github.com/Zero19-85", "new_tab": true}))).expect("plan");
+        let p =
+            t.plan(&call("browser_open", json!({"url": "github.com/ZeroAetherion", "new_tab": true}))).expect("plan");
         assert_eq!((p.tier, p.worker), (Tier::Confirm, WorkerKind::Watcher));
         assert_eq!(label(p.tier, p.worker), "tier 2, Watcher");
-        assert!(p.diff.contains("\n+https://github.com/Zero19-85\n"), "{}", p.diff);
+        assert!(p.diff.contains("\n+https://github.com/ZeroAetherion\n"), "{}", p.diff);
         assert!(t.run(&p).expect("open").starts_with("Opened in tab 2"));
         let p = t
             .plan(&call("browser_issue_draft", json!({"repo": "a/b", "title": "Bug", "body": "one\ntwo"})))

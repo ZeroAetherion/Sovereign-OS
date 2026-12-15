@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `/dev/aetherion-net` (Aetherion v3.2.0+): the ioctls and a raw lane's three
 //! shared mappings, written from the ABI document (`docs/abi/aetherion-net.md`
 //! in the pinned kernel) alone; no Aetherion crate is linked.

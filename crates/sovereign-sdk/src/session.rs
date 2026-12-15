@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Session hand-off: how the program `dominion-init` runs on the console
 //! (the desktop compositor or the console shell) asks it for what comes
 //! next, through its exit code.

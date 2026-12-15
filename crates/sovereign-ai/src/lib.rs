@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `sovereign-ai`: the assistant behind the Quick Box.
 //!
 //! Headless: the compositor owns the Quick Box and the approval prompts

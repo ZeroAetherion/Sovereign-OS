@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! The AetherionFS root volume, written on the host with Aetherion's own
 //! `cherub-fs` (the same copy-on-write tree the kernel mounts from NVMe

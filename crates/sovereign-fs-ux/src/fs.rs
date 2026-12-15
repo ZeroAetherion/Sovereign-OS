@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! What the file manager does to files, behind a trait: [`RealFs`] is the
 //! volume (std + the SDK's directory snapshots), [`MemFs`] a deterministic
 //! tree in memory for tests and the smoke test's reference frames.

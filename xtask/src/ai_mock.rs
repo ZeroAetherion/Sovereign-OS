@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! `cargo xtask ai-mock` (internal): one scripted OpenAI-compatible
 //! chat-completions exchange on stdin/stdout. The smoke test's QEMU runs it

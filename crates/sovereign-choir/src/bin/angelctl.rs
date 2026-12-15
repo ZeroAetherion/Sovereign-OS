@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `/bin/angelctl`: the Nine-Choir Sovereign Kingdom on a running system.
 //!
 //! ```text

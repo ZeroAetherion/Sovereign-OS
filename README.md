@@ -3,6 +3,17 @@
 **A desktop operating system whose user space is written entirely in Rust, on
 the [Aetherion](https://github.com/ZeroAetherion/Aetherion) framekernel.**
 
+Created by Bobby "Zero" Spicer.
+
+> **License:** Sovereign OS is `MPL-2.0`, copyleft per file: changes to its
+> files stay open, while your own files and programs keep any license. The SDK
+> and shared libraries (`sovereign-sdk`, `sovereign-net`, `cherub-blake3`) are
+> `MIT OR Apache-2.0`, so proprietary applications, games and user-space
+> drivers can link them or talk to the system through its protocols with no
+> copyleft obligations. The names and logo are trademarks: forks must rebrand.
+> The full terms are in **[LICENSE](LICENSE)**, **[LICENSING.md](LICENSING.md)**
+> and **[TRADEMARKS.md](TRADEMARKS.md)**.
+
 Sovereign OS boots from a read-only USB stick into a graphical desktop with:
 - a native TCP/IP stack;
 - a deterministic, hash-verified file index;
@@ -26,7 +37,8 @@ release and never patched here.
   - Every core crate is `#![forbid(unsafe_code)]`. The one exception is a
     small, audited `sys` module in `sovereign-sdk` that wraps the
     kernel's ioctls and memory mappings.
-  - Core crates take no C dependencies, and their licences are permissive only.
+  - Core crates take no C dependencies, and the third-party crates they build
+    on carry permissive licences only.
 - **Yours, and only yours.**
   - The default image runs from RAM and writes nothing to your disks; your
     Windows drive is never touched.
@@ -268,12 +280,14 @@ On the running system:
 ## Repository layout
 
 ```
-crates/        Sovereign OS user space (MIT OR Apache-2.0)
+crates/        Sovereign OS user space (MPL-2.0; sovereign-sdk, sovereign-net and
+               cherub-blake3 MIT OR Apache-2.0)
 xtask/         host build tool: kernel, rootfs, USB image, QEMU, CI (GPL-2.0-only, never shipped)
 kernel/        the Aetherion submodule, pinned read-only to a release tag
 rootfs/        static files for the root volume (Angel manifests, os-release, motd)
 boot/          Limine configuration for the USB image's EFI system partition
 docs/          upstream kernel issues
+licenses/      the MIT and Apache-2.0 texts of the SDK crates (LICENSE is MPL-2.0)
 CLAUDE.md      the engineering guardrails and the detailed design record
 ```
 
@@ -287,10 +301,21 @@ CLAUDE.md      the engineering guardrails and the detailed design record
 
 ## License
 
-Sovereign OS user space (`crates/*`) is dual-licensed under
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Copyright (c) 2026 Bobby "Zero" Spicer and The Sovereign OS Project
+Developers. [LICENSING.md](LICENSING.md) says which license applies to which
+file:
+- Sovereign OS is licensed under the [Mozilla Public License 2.0](LICENSE).
+- `sovereign-sdk`, `sovereign-net` and `cherub-blake3` are dual-licensed under
+  [MIT](licenses/LICENSE-MIT) or [Apache-2.0](licenses/LICENSE-APACHE), at
+  your option.
 - `sovereign-gfx` also contains the Spleen fonts (BSD-2-Clause).
 - `xtask/` is GPL-2.0-only, because it links the kernel's AetherionFS
   writer. It is a host tool and is never shipped on an image.
 - The Aetherion kernel is GPL-2.0-only with its Syscall/User-Space/Firmware
   Boundary Exception.
+
+"Sovereign OS" and the project's other names and logo are trademarks; see
+[TRADEMARKS.md](TRADEMARKS.md). Third-party notices are in [NOTICE](NOTICE).
+Contributions are signed off under the [DCO](DCO); see
+[CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through
+[SECURITY.md](SECURITY.md).

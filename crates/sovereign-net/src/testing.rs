@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! TEST ONLY: a CA and a server certificate for `test.sovereign.internal`
 //! (`testdata/README.md`), for tests and `gabriel-net-angel --selftest`'s
 //! simulated network. Nothing trusts them unless asked to

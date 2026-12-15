@@ -1,0 +1,35 @@
+Sovereign OS
+Copyright (c) 2026 Bobby "Zero" Spicer and The Sovereign OS Project Developers
+https://github.com/ZeroAetherion/Sovereign-OS
+
+Sovereign OS is licensed under the Mozilla Public License, version 2.0
+(LICENSE). The crates sovereign-sdk, sovereign-net and cherub-blake3 are
+licensed under the MIT License or the Apache License, version 2.0, at your
+option (licenses/LICENSE-MIT, licenses/LICENSE-APACHE). The host build tool
+xtask/ is licensed under the GNU General Public License, version 2 only. See
+LICENSING.md for which license applies to which file.
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"Sovereign OS", "Aetherion", "Sovereign AI", "Sovereign Browser",
+"Sovereign Void", "Sovereign Studio", "Nova", "Echo", "Origin1985" and the
+Runic Logo are trademarks of Bobby "Zero" Spicer. The licenses above grant no
+rights in them. Modified versions must be renamed; see TRADEMARKS.md.
+
+This product includes third-party material:
+
+- Spleen bitmap fonts 2.3.0, Copyright (c) 2018-2026, Frederic Cambus,
+  BSD-2-Clause (crates/sovereign-gfx/LICENSE-SPLEEN).
+- An image writer adapted from the Aetherion kernel, Copyright (C) 2026
+  Bobby "Zero" Spicer and The Aetherion Project Developers, GPL-2.0-only
+  (xtask/src/esp.rs; host tool, never shipped).
+- BLAKE3 test vectors from BLAKE3-team/BLAKE3, CC0-1.0 (test data only).
+
+Sovereign OS images also contain separately licensed works, which keep
+their own licenses: the Aetherion kernel (GPL-2.0-only with its Syscall,
+User-Space & Firmware Boundary Exception; source at
+https://github.com/ZeroAetherion/Aetherion), the Limine bootloader
+(BSD-2-Clause), Sovereign Browser (MPL-2.0 and the licenses its SBOM lists)
+and Rust crates from crates.io (permissive licenses, listed in Cargo.lock).

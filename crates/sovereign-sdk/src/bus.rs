@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! `/dev/aetherion-bus` (Aetherion v3.2.0+): typed *intents* called by name,
 //! the kernel's or ones a process serves under `app.*`.
 //!

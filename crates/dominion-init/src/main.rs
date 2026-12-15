@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `dominion-init`: PID 1 of Sovereign OS on the Aetherion kernel, installed
 //! as `/sbin/init` (the path the kernel starts). It is the Dominions (rank 4
 //! of the Nine-Choir Kingdom, `sovereign_choir::Choir::Dominions`): it

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
@@ -8,11 +9,16 @@
 //!    `#![forbid(unsafe_code)]` in each crate root and contains no `unsafe`.
 //! 3. `sovereign-sdk` is `#![deny(unsafe_code)]`; `unsafe` appears only in
 //!    `src/sys.rs` / `src/sys/`, each use under a `// SAFETY:` comment.
-//! 4. Licences: crates are `MIT OR Apache-2.0`, xtask `GPL-2.0-only`;
-//!    `sovereign-gfx` adds `BSD-2-Clause` for the Spleen glyphs it bakes in
-//!    (with `LICENSE-SPLEEN` beside it).
-//! 5. Dependencies (`deps`): everything user space is built from has a
-//!    permissive, MIT/Apache-2.0-compatible licence and compiles no C.
+//! 4. Licences (`licence`, LICENSING.md): `LICENSE` is the verbatim MPL-2.0;
+//!    the core crates are `MPL-2.0`, `sovereign-sdk`, `sovereign-net` and
+//!    `cherub-blake3` `MIT OR Apache-2.0`, `sovereign-gfx` adds
+//!    `BSD-2-Clause` for the Spleen glyphs it bakes in (with
+//!    `LICENSE-SPLEEN` beside it), xtask `GPL-2.0-only`; every Rust file
+//!    starts with its copyright line and SPDX tag.
+//! 5. Dependencies (`deps`): the workspace crates carry exactly those
+//!    licences, the SDK crates depend on no `MPL-2.0` crate, and every
+//!    third-party package user space is built from has a permissive licence
+//!    (no GPL, LGPL or AGPL) and compiles no C.
 //! 6. Secrets (`secrets`): nothing git would commit is a secrets file or
 //!    holds a real-looking API key.
 //! 7. The Nine-Choir Kingdom (`choir`): the `*.angel` manifests are valid and
@@ -30,8 +36,6 @@ pub const AETHERION_TAG: &str = "v4.0.1";
 pub const AETHERION_COMMIT: &str = "6824f5888b758065971610d5fb9b316f0ad32e27";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
-/// The crate that embeds the Spleen fonts, and its licence expression.
-const FONT_CRATE: (&str, &str) = ("sovereign-gfx", "license = \"(MIT OR Apache-2.0) AND BSD-2-Clause\"");
 
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
@@ -131,7 +135,7 @@ fn scan(path: &Path, text: &str, sdk: bool) -> Vec<String> {
     problems
 }
 
-/// Guardrails 2-4.
+/// Guardrails 2-3 (4 is `licence`).
 fn check_crates() -> Result {
     let crates_dir = root().join("crates");
     let mut problems = Vec::new();
@@ -146,17 +150,6 @@ fn check_crates() -> Result {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let sdk = name == SDK;
         let manifest = fs::read_to_string(dir.join("Cargo.toml")).map_err(|e| format!("{name}/Cargo.toml: {e}"))?;
-        if name == FONT_CRATE.0 {
-            if !manifest.contains(FONT_CRATE.1) || !dir.join("LICENSE-SPLEEN").is_file() {
-                problems.push(format!(
-                    "crates/{name}: licence must be (MIT OR Apache-2.0) AND BSD-2-Clause, with LICENSE-SPLEEN"
-                ));
-            }
-        } else if !(manifest.contains("license.workspace = true")
-            || manifest.contains("license = \"MIT OR Apache-2.0\""))
-        {
-            problems.push(format!("crates/{name}: licence must be MIT OR Apache-2.0"));
-        }
         if !sdk && !manifest.contains("[lints]\nworkspace = true") {
             problems.push(format!("crates/{name}: must inherit the workspace lints (`[lints] workspace = true`)"));
         }
@@ -179,10 +172,6 @@ fn check_crates() -> Result {
             problems.extend(scan(&rel, &text, sdk).into_iter().map(|p| format!("crates/{name}/{p}")));
         }
     }
-    let xtask = fs::read_to_string(root().join("xtask/Cargo.toml")).map_err(|e| e.to_string())?;
-    if !xtask.contains("license = \"GPL-2.0-only\"") {
-        problems.push("xtask: licence must be GPL-2.0-only (it links cherub-fs)".into());
-    }
     if problems.is_empty() { Ok(()) } else { Err(format!("guardrail violations:\n  {}", problems.join("\n  "))) }
 }
 
@@ -190,14 +179,16 @@ fn check_crates() -> Result {
 pub fn check() -> Result {
     check_submodule()?;
     check_crates()?;
+    let headers = crate::licence::check()?;
     let packages = crate::deps::check()?;
     crate::secrets::check_repo()?;
     let (manifests, scanned) = crate::choir::check()?;
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
     println!(
-        "xtask: check  kernel/aetherion pinned at {AETHERION_TAG} and pristine; unsafe/licence guardrails ok; \
-         {packages} user-space packages: permissive licences, no C; no secrets in the repository; \
+        "xtask: check  kernel/aetherion pinned at {AETHERION_TAG} and pristine; unsafe guardrails ok; \
+         licences per LICENSING.md (MPL-2.0 core, MIT OR Apache-2.0 SDK, {headers} source headers); \
+         {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
          Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",
         crate::browser::TAG

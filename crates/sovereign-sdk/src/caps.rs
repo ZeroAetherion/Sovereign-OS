@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! The kernel capabilities this process holds (Aetherion v3.2.0+,
 //! `prctl(PR_AETHERION_CAPS)`): list them, drop rights for good, and choose
 //! what processes forked from here may hold.

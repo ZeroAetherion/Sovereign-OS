@@ -15,10 +15,9 @@ Issues filed on GitHub before that date use the names those programs had
 then.
 
 Aetherion is the kernel's name since v4.0.0: the same repository
-(`ZeroAetherion/Aetherion` since its move from `Zero19-85/Aetherion` in
-December 2026; GitHub redirects the old address and issue numbers are
-unchanged, so references below keep the `Zero19-85/Aetherion#N` form they
-were filed under), whose v3.x tags
+(`ZeroAetherion/Aetherion`; it moved to that address in December 2026,
+GitHub redirects the old one and issue numbers did not change, so every
+reference below uses the current `ZeroAetherion/Aetherion#N` form), whose v3.x tags
 and issues #1-#22 predate the rename. v4.0.0 also named every kernel crate
 after its Nine-Choir rank (1-6). Entries below use today's names for
 crates, devices and paths (`virtue-linux`, `/dev/aetherion-net`,
@@ -39,7 +38,7 @@ networking, the Quick Box and the tiered AI assistant) and are requested for
 test (`sovereign-ai --selftest` on the guest) and was requested for
 **v3.2.0** too. v3.2.0 fixed all four (PUI-11 to PUI-14); the
 consumer-control half of PUI-12 (`KEY_ASSISTANT`) moved to its own
-follow-up issue, PUI-15 (Zero19-85/Aetherion#17). PUI-16 was found on v3.2.0
+follow-up issue, PUI-15 (ZeroAetherion/Aetherion#17). PUI-16 was found on v3.2.0
 while building Phase 3 milestone 4 (`sovereign-ai` dropping its
 capabilities); it is recorded as an open item and not filed yet.
 v3.2.1 fixed PUI-10 (real process groups) and PUI-15 (`KEY_ASSISTANT`).
@@ -48,7 +47,7 @@ Servo) and are requested for **v3.2.2**. PUI-19 was found by Phase 4
 milestone 2 (the Workload Decks' hardware profile) and is requested for
 **v3.2.2** too. PUI-20 was found by Phase 4 milestone 3 (Sovereign Browser
 on the guest), is unchanged in v3.3.0 and is requested for **v3.3.1**
-(Zero19-85/Aetherion#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
+(ZeroAetherion/Aetherion#21). v3.3.0 fixed PUI-3 (devices behind USB2 hubs).
 v3.4.0 fixed PUI-17 (`eventfd`/`timerfd`), PUI-18 (fault signals to user
 handlers) and PUI-19 (`/sys` hardware inventory, real `/proc/cpuinfo`);
 v3.4.1 fixed PUI-20 (demand-paged program loading). PUI-21 was found on
@@ -58,7 +57,7 @@ v4.0.0 (the rename, see above) is pinned with that fix. PUI-22 to PUI-24
 were found by the first bare-metal run of v4.0.0 on the 9800X3D (a USB
 mouse decoded with the wrong report layout; no kernel log and no USB
 inventory for the bare-metal probe) and were requested for **v4.0.1**
-(Zero19-85/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned) fixed
+(ZeroAetherion/Aetherion#23, #24, #25). v4.0.1 (`6824f58`, pinned) fixed
 PUI-22; PUI-23 and PUI-24 are not in it and stay open. PUI-16 is still
 open and not filed. PUI-25 (the RTL8125D never reaches the network) was
 found by the second bare-metal run on the 9800X3D (v4.0.1) and PUI-26 (Ring
@@ -75,30 +74,30 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 
 | ID | Title | Priority | Status | Issue |
 |----|-------|----------|--------|-------|
-| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | Zero19-85/Aetherion#1 |
-| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | Zero19-85/Aetherion#2 |
-| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Fixed in v3.3.0** | Zero19-85/Aetherion#3 |
-| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | Zero19-85/Aetherion#4 |
-| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | Zero19-85/Aetherion#5 |
-| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | Zero19-85/Aetherion#7 |
-| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#8 |
-| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#9 |
-| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | Zero19-85/Aetherion#10 |
-| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Fixed in v3.2.1** | Zero19-85/Aetherion#12 |
-| [PUI-11](#pui-11-devaetherion-net-carries-only-pcm1-udp-streams) | `/dev/aetherion-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | Zero19-85/Aetherion#13 |
-| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | Zero19-85/Aetherion#14 |
-| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to dominion-bus intents, capability scopes or AetherionFS snapshots | P1 | **Fixed in v3.2.0** | Zero19-85/Aetherion#15 |
-| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | Zero19-85/Aetherion#16 |
-| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | Zero19-85/Aetherion#17 |
+| [PUI-1](#pui-1-root-volume-from-a-limine-module-writable-in-ram) | Root volume from a Limine module, writable in RAM | **P0** | **Fixed in v3.1.1** | ZeroAetherion/Aetherion#1 |
+| [PUI-2](#pui-2-ctrlletter-never-reaches-the-terminal-as-a-control-character) | Ctrl+letter never reaches the terminal as a control character | P1 | **Fixed in v3.1.1** | ZeroAetherion/Aetherion#2 |
+| [PUI-3](#pui-3-usb-devices-behind-hubs-are-not-enumerated) | USB devices behind hubs are not enumerated | P1 | **Fixed in v3.3.0** | ZeroAetherion/Aetherion#3 |
+| [PUI-4](#pui-4-version-strings-still-say-v30) | Version strings still say v3.0 | P3 | **Fixed in v3.1.1** | ZeroAetherion/Aetherion#4 |
+| [PUI-5](#pui-5-tiocgwinsz-always-reports-80x25) | `TIOCGWINSZ` always reports 80x25 | P3 | **Fixed in v3.1.1** | ZeroAetherion/Aetherion#5 |
+| [PUI-6](#pui-6-no-pseudo-terminals) | No pseudo-terminals (`/dev/ptmx`, `/dev/pts/N`) | **P0** | **Fixed in v3.1.2** | ZeroAetherion/Aetherion#7 |
+| [PUI-7](#pui-7-eviocgrab-does-not-stop-console-text) | `EVIOCGRAB` does not stop typed text reaching the console | P1 | **Fixed in v3.1.2** | ZeroAetherion/Aetherion#8 |
+| [PUI-8](#pui-8-cpu-time-is-never-accounted) | CPU time is never accounted (`/proc/stat`, `getrusage`, ...) | P1 | **Fixed in v3.1.2** | ZeroAetherion/Aetherion#9 |
+| [PUI-9](#pui-9-the-console-keeps-drawing-over-a-gop-client-during-a-log-drain) | The console keeps drawing over a GOP client during a log drain | P1 | **Fixed in v3.1.2** | ZeroAetherion/Aetherion#10 |
+| [PUI-10](#pui-10-process-groups-are-single-processes-kill-pgid-returns-eperm) | Process groups are single processes: `kill(-pgid)` returns `EPERM` | P2 | **Fixed in v3.2.1** | ZeroAetherion/Aetherion#12 |
+| [PUI-11](#pui-11-devaetherion-net-carries-only-pcm1-udp-streams) | `/dev/aetherion-net` carries only PCM1 UDP streams: no raw-frame lane, no user-space policy edits | **P0** | **Fixed in v3.2.0** | ZeroAetherion/Aetherion#13 |
+| [PUI-12](#pui-12-f13-f24-and-the-assistant-key-never-reach-evdev) | F13-F24 (usages past `0x65`) and consumer-control `KEY_ASSISTANT` never reach evdev | P2 | **Fixed in v3.2.0** (F13-F24; `KEY_ASSISTANT` -> PUI-15) | ZeroAetherion/Aetherion#14 |
+| [PUI-13](#pui-13-no-user-space-bus-intents-capability-scopes-or-snapshots) | No user-space access to dominion-bus intents, capability scopes or AetherionFS snapshots | P1 | **Fixed in v3.2.0** | ZeroAetherion/Aetherion#15 |
+| [PUI-14](#pui-14-no-chmod-family-file-modes-are-not-modelled) | No `chmod`/`fchmod`/`fchmodat`/`chown` family (ENOSYS): `std::fs::copy` fails; file modes are not modelled | P2 | **Fixed in v3.2.0** | ZeroAetherion/Aetherion#16 |
+| [PUI-15](#pui-15-the-assistant-key-consumer-control-page) | Consumer-control `KEY_ASSISTANT` never reaches evdev (PUI-12 part 2) | P3 | **Fixed in v3.2.1** | ZeroAetherion/Aetherion#17 |
 | [PUI-16](#pui-16-a-process-cannot-drop-its-own-intent-capabilities) | A process cannot drop its own `INTENT` capabilities (`RESTRICT` takes kinds 1..=10 only) | P3 | **Open (not filed)** | — |
-| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | Zero19-85/Aetherion#18 |
-| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | Zero19-85/Aetherion#19 |
-| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | Zero19-85/Aetherion#20 |
-| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | Zero19-85/Aetherion#21 |
-| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | Zero19-85/Aetherion#22 |
-| [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | Zero19-85/Aetherion#23 |
-| [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | Zero19-85/Aetherion#24 |
-| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | Zero19-85/Aetherion#25 |
+| [PUI-17](#pui-17-no-eventfd-or-timerfd) | No `eventfd` or `timerfd`: Linux event loops (mio/tokio) cannot start | P1 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#18 |
+| [PUI-18](#pui-18-fault-signals-never-reach-user-handlers) | Synchronous fault signals (`SIGSEGV`/`SIGBUS`/...) never reach user handlers | P1 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#19 |
+| [PUI-19](#pui-19-no-hardware-inventory-in-sys-or-proccpuinfo) | `/sys` has no hardware inventory and `/proc/cpuinfo` names no CPU model | P3 | **Fixed in v3.4.0** | ZeroAetherion/Aetherion#20 |
+| [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | ZeroAetherion/Aetherion#21 |
+| [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | ZeroAetherion/Aetherion#22 |
+| [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | ZeroAetherion/Aetherion#23 |
+| [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | ZeroAetherion/Aetherion#24 |
+| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | ZeroAetherion/Aetherion#25 |
 | [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | Open | ZeroAetherion/Aetherion#26 |
 | [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | Open | ZeroAetherion/Aetherion#27 |
 
@@ -106,7 +105,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 
 ## PUI-1: Root volume from a Limine module, writable in RAM
 
-**Priority:** P0. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#1).
+**Priority:** P0. **Status: fixed in v3.1.1** (ZeroAetherion/Aetherion#1).
 
 **Observed (v3.1.0).**
 - The kernel ignores Limine modules. `boot/limine.conf` loads only
@@ -179,7 +178,7 @@ still never written.
 
 ## PUI-2: Ctrl+letter never reaches the terminal as a control character
 
-**Priority:** P1. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#2).
+**Priority:** P1. **Status: fixed in v3.1.1** (ZeroAetherion/Aetherion#2).
 
 **Observed (v3.1.0).**
 - `seraph_usb::hid::ascii` (`seraph-usb/src/hid.rs:62`) looks only at
@@ -220,7 +219,7 @@ decoding tests.
 
 ## PUI-3: USB devices behind hubs are not enumerated
 
-**Priority:** P1. **Status: fixed in v3.3.0** (`f40dfd1`, Zero19-85/Aetherion#3 closed): devices behind USB2 hubs are enumerated (route strings, up to five tiers, transaction translators with Multi-TT, hot plug); USB3 hubs are listed only, their USB2 half is enumerated.
+**Priority:** P1. **Status: fixed in v3.3.0** (`f40dfd1`, ZeroAetherion/Aetherion#3 closed): devices behind USB2 hubs are enumerated (route strings, up to five tiers, transaction translators with Multi-TT, hot plug); USB3 hubs are listed only, their USB2 half is enumerated.
 
 **Observed (v3.1.0, unchanged in v3.1.1 and v3.1.2).** `usb::init` enumerates root ports only. Devices
 behind hubs are not enumerated (hubs are only listed). See CLAUDE.md §3 and
@@ -242,7 +241,7 @@ HID boot keyboards and mice behind one level of hub are enough for Phase 1-2.
 
 ## PUI-4: Version strings still say v3.0
 
-**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#4).
+**Priority:** P3. **Status: fixed in v3.1.1** (ZeroAetherion/Aetherion#4).
 
 **Observed.** The v3.1.0 tag still reports v3.0 in several places:
 - boot banner `Aetherion v3.0 Framekernel: Ring 0 Online` and `BOOT_COMPLETE`
@@ -270,7 +269,7 @@ matched verbatim), or make the banner phase/version-neutral.
 
 ## PUI-5: `TIOCGWINSZ` always reports 80x25
 
-**Priority:** P3. **Status: fixed in v3.1.1** (Zero19-85/Aetherion#5).
+**Priority:** P3. **Status: fixed in v3.1.1** (ZeroAetherion/Aetherion#5).
 
 **Observed.** The console terminal's `TIOCGWINSZ`
 (`virtue-linux/src/input.rs`) always returns 25 rows x 80 columns,
@@ -295,7 +294,7 @@ the `console CxR cells` boot line shows it (80x25 on a serial-only boot).
 ## PUI-6: No pseudo-terminals
 
 **Priority:** P0 for the Terminal window. **Status: fixed in v3.1.2**
-(Zero19-85/Aetherion#7).
+(ZeroAetherion/Aetherion#7).
 
 **Observed (v3.1.1).**
 - The device table (`virtue-linux/src/vfs.rs:87`) has `/dev/tty` and
@@ -364,7 +363,7 @@ hang-up, epoll and no leftover pairs. A QEMU test runs `/bin/sh` on a pty.
 
 ## PUI-7: `EVIOCGRAB` does not stop console text
 
-**Priority:** P1. **Status: fixed in v3.1.2** (Zero19-85/Aetherion#8).
+**Priority:** P1. **Status: fixed in v3.1.2** (ZeroAetherion/Aetherion#8).
 
 **Observed (v3.1.1).** A grab gives the grabber the keyboard's evdev events
 exclusively (`input.rs:304`). However, `linux::input`
@@ -404,7 +403,7 @@ released or its description closes (its process dying included).
 ## PUI-8: CPU time is never accounted
 
 **Priority:** P1 for the System Monitor (Phase 2 milestone 4). **Status:
-fixed in v3.1.2** (Zero19-85/Aetherion#9).
+fixed in v3.1.2** (ZeroAetherion/Aetherion#9).
 
 **Observed (v3.1.1).** These all report zeros or constants:
 - `/proc/stat` is `cpu  0 0 0 ...`, with no `cpuN` lines and `btime 0`
@@ -457,7 +456,7 @@ is the rest.
 ## PUI-9: The console keeps drawing over a GOP client during a log drain
 
 **Priority:** P1 for the desktop (the compositor's screen gets the boot log
-drawn over it). **Status: fixed in v3.1.2** (Zero19-85/Aetherion#10).
+drawn over it). **Status: fixed in v3.1.2** (ZeroAetherion/Aetherion#10).
 
 **Observed (v3.1.1).** On the GOP fallback, a client's `SETCRTC` sets
 `gpu::GOP_ACTIVE`, and the console is meant to stop drawing on the
@@ -504,7 +503,7 @@ frame, find any console pixel over the desktop.
 
 ## PUI-10: Process groups are single processes: `kill(-pgid)` returns `EPERM`
 
-**Priority:** P2 (Sovereign works around it). **Status: fixed in v3.2.1** (Zero19-85/Aetherion#12).
+**Priority:** P2 (Sovereign works around it). **Status: fixed in v3.2.1** (ZeroAetherion/Aetherion#12).
 
 **Observed (v3.1.2, `d0576be`).** The Linux personality has sessions but
 no process groups beyond the process itself:
@@ -578,7 +577,7 @@ whole foreground group; `SIG_IGN` is honoured.
 ## PUI-11: `/dev/aetherion-net` carries only PCM1 UDP streams
 
 **Priority:** **P0** for Phase 3 milestone 3 (live networking); no
-workaround. **Status: fixed in v3.2.0** (`03c970c`, Zero19-85/Aetherion#13).
+workaround. **Status: fixed in v3.2.0** (`03c970c`, ZeroAetherion/Aetherion#13).
 
 **Observed (v3.1.2, `d0576be`).** User programs have no general network path:
 - the personality has no `AF_INET`/`AF_INET6`/`AF_PACKET` sockets; the only
@@ -649,8 +648,8 @@ angel's frames.
 ## PUI-12: F13-F24 and the assistant key never reach evdev
 
 **Priority:** P2 (Ctrl+Space works). **Status: fixed in v3.2.0** for
-F13-F24 (`fe5e3dd`, Zero19-85/Aetherion#14); `KEY_ASSISTANT` moved to
-PUI-15 (Zero19-85/Aetherion#17).
+F13-F24 (`fe5e3dd`, ZeroAetherion/Aetherion#14); `KEY_ASSISTANT` moved to
+PUI-15 (ZeroAetherion/Aetherion#17).
 
 **Observed (v3.1.2, `d0576be`).**
 - `seraph_usb::hid::linux_key` (`crates/seraph-usb/src/hid.rs:38`) maps
@@ -685,7 +684,7 @@ adds it to the smoke test); `KEY_ASSISTANT` waits for PUI-15.
 
 **Priority:** P1 (Sovereign stands in with user-space checks, not
 kernel-enforced). **Status: fixed in v3.2.0** (`5d7a77a`,
-Zero19-85/Aetherion#15): `/dev/aetherion-bus` (`docs/abi/aetherion-bus.md`; user
+ZeroAetherion/Aetherion#15): `/dev/aetherion-bus` (`docs/abi/aetherion-bus.md`; user
 intents live under `app.*`), `prctl(PR_AETHERION_CAPS)`, and the `'P'`
 directory-snapshot ioctls (dropping one needs `WRITE | EXECUTE`; rollback
 answers `EBUSY` while a `MAP_SHARED` file cache exists under the
@@ -727,7 +726,7 @@ tools onto `app.ai.*` bus intents and Tier 3 onto real snapshots.
 ## PUI-14: No `chmod` family; file modes are not modelled
 
 **Priority:** P2 (worked around). **Status: fixed in v3.2.0** (`dbcc1b1`,
-Zero19-85/Aetherion#16): modes are stored per inode and the `chmod`/`chown`
+ZeroAetherion/Aetherion#16): modes are stored per inode and the `chmod`/`chown`
 family is implemented, so `std::fs::copy` works.
 
 **Observed (v3.1.2, `d0576be`).** `chmod` (90), `fchmod` (91), `fchmodat`
@@ -758,7 +757,7 @@ Milestone 4 replaces those copies with the kernel's directory snapshots
 ## PUI-15: The assistant key (consumer-control page)
 
 **Priority:** P3 (Ctrl+Space and Super+Shift+F23 work). **Status: fixed in
-v3.2.1** (Zero19-85/Aetherion#17), split from PUI-12.
+v3.2.1** (ZeroAetherion/Aetherion#17), split from PUI-12.
 
 **Observed (v3.2.0, `fa8eaaa`).** Dedicated assistant keys report usage
 `0x1CB` on the consumer-control page (`0x0C`) through a report-protocol
@@ -821,7 +820,7 @@ ships, `drop_capabilities` restricts kind 16 too.
 ## PUI-17: No `eventfd` or `timerfd`
 
 **Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
-(`f6114c8`, Zero19-85/Aetherion#18 closed): `eventfd` and `timerfd` are open
+(`f6114c8`, ZeroAetherion/Aetherion#18 closed): `eventfd` and `timerfd` are open
 file descriptions with epoll/poll readiness.
 
 **Observed (v3.2.0, unchanged in v3.2.1 `460a761`).**
@@ -866,7 +865,7 @@ pipe waker (it works on v3.4.1 too); a later browser release can drop the flag.
 ## PUI-18: Fault signals never reach user handlers
 
 **Priority:** P1 (blocks Sovereign Browser). **Status: fixed in v3.4.0**
-(`f6114c8`, Zero19-85/Aetherion#19 closed): `SIGSEGV`, `SIGBUS`, `SIGILL`,
+(`f6114c8`, ZeroAetherion/Aetherion#19 closed): `SIGSEGV`, `SIGBUS`, `SIGILL`,
 `SIGFPE` and `SIGTRAP` reach user handlers with Linux's `si_code`/`si_addr`
 and the trap registers.
 
@@ -921,7 +920,7 @@ traps reach SpiderMonkey's handler.
 ## PUI-19: No hardware inventory in `/sys` or `/proc/cpuinfo`
 
 **Priority:** P3 (worked around). **Status: fixed in v3.4.0** (`f6114c8`,
-Zero19-85/Aetherion#20 closed): a read-only `/sys` hardware inventory (CPU
+ZeroAetherion/Aetherion#20 closed): a read-only `/sys` hardware inventory (CPU
 topology and caches, PCI ids, NVMe, DRM, network and input nodes) and a real
 `/proc/cpuinfo` (CPUID identity; AVX family, XSAVE and FSGSBASE masked, as
 Ring 3 has FXSAVE state only).
@@ -971,7 +970,7 @@ pinned, the PCI ids, the NVMe model and the V-Cache CCD can be read from
 ## PUI-20: `execve` refuses programs over 64 MiB and loads them eagerly
 
 **Priority:** P1 (blocks Sovereign Browser on the guest). **Status: fixed
-in v3.4.1** (`c85f0ca`, Zero19-85/Aetherion#21 closed): `execve` streams the
+in v3.4.1** (`c85f0ca`, ZeroAetherion/Aetherion#21 closed): `execve` streams the
 program once (SHA-256 for PCR 9, a BLAKE3 digest per 64 KiB chunk) and pages
 its read-only segments in on demand; programs up to 1 GiB; clean file-backed
 and private pages are counted separately (2 GiB each).
@@ -1032,7 +1031,7 @@ back in turn until v3.4.2 fixed it.
 ## PUI-21: `epoll` misses descriptors added during a wait and ignores `EPOLLET`
 
 **Priority:** P1 (blocks Sovereign Browser's network on the guest).
-**Status: fixed in v3.4.2** (`bf77685`, Zero19-85/Aetherion#22, closed); pinned with v4.0.0 (`9b93cc0`).
+**Status: fixed in v3.4.2** (`bf77685`, ZeroAetherion/Aetherion#22, closed); pinned with v4.0.0 (`9b93cc0`).
 
 **Observed (v3.4.1 `c85f0ca`).** `virtue-linux`'s epoll differs from
 Linux in three ways:
@@ -1116,7 +1115,7 @@ and were never affected).
 
 **Priority:** P1 (bare metal: the pointer is unusable with such a mouse; the
 keyboard drives the desktop meanwhile).
-**Status: fixed in v4.0.1** (`d21aac5`, Zero19-85/Aetherion#23); pinned (`6824f58`).
+**Status: fixed in v4.0.1** (`d21aac5`, ZeroAetherion/Aetherion#23); pinned (`6824f58`).
 
 **Observed (v4.0.0, `9b93cc0`, first 9800X3D run).** With the reference
 machine's USB mouse:
@@ -1178,7 +1177,7 @@ the next bare-metal run.
 
 **Priority:** P2 (bare-metal diagnosis: what the kernel saw of a device is
 only on the screen or the serial port).
-**Status: open, filed as Zero19-85/Aetherion#24**, requested for **v4.0.1**;
+**Status: open, filed as ZeroAetherion/Aetherion#24**, requested for **v4.0.1**;
 not in v4.0.1 (`6824f58`: no `kmsg` device, `syslog(2)` still `ENOSYS`).
 
 **Observed (v4.0.0, `9b93cc0`).** The kernel prints through
@@ -1218,7 +1217,7 @@ this ships.
 ## PUI-24: `/sys` lists no USB devices
 
 **Priority:** P3 (input devices are visible through `class/input`).
-**Status: open, filed as Zero19-85/Aetherion#25**, requested for **v4.0.1**;
+**Status: open, filed as ZeroAetherion/Aetherion#25**, requested for **v4.0.1**;
 not in v4.0.1 (`6824f58`: `bus` still holds `pci` only).
 
 **Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout

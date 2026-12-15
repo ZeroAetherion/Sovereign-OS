@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! DRM/KMS display output (`/dev/dri/card0`): find a connected output,
 //! allocate CPU-drawn *dumb buffers*, show one, and tell the kernel which
 //! rectangles changed (`DIRTYFB`).

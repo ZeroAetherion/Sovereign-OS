@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `drmtest`: display and input bring-up on Aetherion.
 //!
 //! 1. Opens `/dev/dri/card0`, finds the connected output, creates two dumb

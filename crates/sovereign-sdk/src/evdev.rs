@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Linux evdev input events, as Aetherion serves them from a USB HID boot
 //! keyboard (`/dev/input/event0`) and mouse (`/dev/input/event1`).
 //!

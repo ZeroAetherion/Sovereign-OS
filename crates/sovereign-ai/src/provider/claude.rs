@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Anthropic's Messages API (`POST /v1/messages`, streamed).
 //!
 //! Request: `anthropic-version: 2026-10-21`, adaptive thinking (the

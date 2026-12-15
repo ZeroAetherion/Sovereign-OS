@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Raw evdev ioctls (`/dev/input/event*`), uapi `include/uapi/linux/input.h`.
 
 use std::io;

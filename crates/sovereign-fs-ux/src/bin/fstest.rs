@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! `fstest`: calls the `app.fs.*` intents from the command line (the smoke
 //! test runs it on the guest).
 //!

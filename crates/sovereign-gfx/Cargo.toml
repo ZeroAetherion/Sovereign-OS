@@ -5,9 +5,10 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
-# The code is MIT OR Apache-2.0; the baked Spleen glyphs (src/font/spleen_*)
+homepage.workspace = true
+# The code is MPL-2.0; the baked Spleen glyphs (src/font/spleen_*)
 # are BSD-2-Clause (LICENSE-SPLEEN).
-license = "(MIT OR Apache-2.0) AND BSD-2-Clause"
+license = "MPL-2.0 AND BSD-2-Clause"
 publish.workspace = true
 
 [lints]

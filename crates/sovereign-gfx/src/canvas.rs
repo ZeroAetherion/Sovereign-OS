@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Drawing into 32-bit pixels.
 
 use crate::color::{self, Color};

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! AI provider keys: the opt-in `cargo xtask usb-image --secrets FILE`, and
 //! the guard that keeps keys out of the repository.

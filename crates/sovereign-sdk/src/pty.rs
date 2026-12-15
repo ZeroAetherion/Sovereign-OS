@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pseudo-terminals: run a program on a terminal this process drives
 //! (`/dev/ptmx` and `/dev/pts/N`, Aetherion v3.1.2 and later).
 //!

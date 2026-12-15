@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Colours: `0xAARRGGBB` words, the layout of DRM `XRGB8888`/`ARGB8888`.
 
 /// A colour as `0xAARRGGBB`.

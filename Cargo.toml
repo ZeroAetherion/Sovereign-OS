@@ -28,9 +28,13 @@ exclude = ["kernel/aetherion"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-authors = ["The Sovereign OS Contributors"]
-repository = "https://github.com/Zero19-85/Sovereign-OS"
-license = "MIT OR Apache-2.0"
+authors = ["Bobby \"Zero\" Spicer"]
+repository = "https://github.com/ZeroAetherion/Sovereign-OS"
+homepage = "https://origin1985.com"
+# The Sovereign OS core. sovereign-sdk, sovereign-net and cherub-blake3 are
+# `MIT OR Apache-2.0`, sovereign-gfx adds `BSD-2-Clause` (Spleen) and xtask
+# is `GPL-2.0-only`; see LICENSING.md (`cargo xtask check` enforces it).
+license = "MPL-2.0"
 publish = false
 
 [workspace.dependencies]

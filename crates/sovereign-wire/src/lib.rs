@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! # sovereign-wire
 //!
 //! The protocol between `sovereign-compositor` and its clients (the first

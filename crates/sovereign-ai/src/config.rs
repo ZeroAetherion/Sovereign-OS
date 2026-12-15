@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! Provider configuration: built-in defaults, the optional keys file
 //! (`cargo xtask usb-image --secrets FILE` puts it at
 //! `/etc/sovereign-ai/keys`), and keys typed into the Quick Box.

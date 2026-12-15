@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //! Build the Aetherion kernel from the pinned, read-only `kernel/aetherion`.
 //!

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Bobby "Zero" Spicer
+// SPDX-License-Identifier: MPL-2.0
 //! The net angel's private socket: one session per client connection.
 //!
 //! A session reads one [`Request`]. `Status` and `Resolve` are answered
