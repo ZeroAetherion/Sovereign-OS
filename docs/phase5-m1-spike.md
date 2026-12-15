@@ -149,6 +149,23 @@ So M1b can go ahead on Bun with `JSC_useJIT=0 bun --no-install`:
   here.
 - Node and Deno wait.
 
+**Bun's builds.** The measured Bun (`bun-linux-x64`) is linked against glibc,
+which is LGPL. Bun also publishes `bun-linux-x64-musl`, which needs only
+musl's MIT loader. M1b uses the musl build, to be measured on the guest.
+
+**Upstream report for brush (draft, not filed).** No open issue matches. As
+of 0.5.0, in non-interactive mode (`brush -c`):
+- `sleep 1 & jobs -p` prints nothing, at top level, in a subshell and in an
+  `EXIT` trap; bash prints the PID.
+- Plain `jobs` lists the job.
+- `jobs -l` reports "not yet implemented".
+- `sleep 5 & kill %1` fails with "failed to send signal to process"; bash
+  kills it.
+
+It matters because Gemini CLI's wrapper records `jobs -p` in an `EXIT` trap
+to find background processes a command left running. Proposed title:
+"`jobs -p` prints nothing and `kill %N` fails in non-interactive mode".
+
 ## Next steps
 
 1. Trace the musl `claude` with musl's loader built from source.

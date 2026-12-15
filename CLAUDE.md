@@ -145,7 +145,7 @@ The user approved this plan on 2026-12-14. All four milestones stay in Phase 5. 
   - **Persistence.** `/var/lib/virtue-compat` (installed CLIs, their sign-ins, CoW snapshots) lives on a dedicated AetherionFS data partition on the boot stick or a secondary test drive. Guardrail 4 stays strict: the Windows NVMe is never mounted or touched. This needs PUI-26.
   - **Wine/Proton.** A scoped LGPL C exception in its own pinned prebuilt repository, as for the browser.
   - **Sovereign Browser v0.2.0** stays as it is unless a crate it shares changes.
-- **Backlog (networking sprint):** smoltcp 0.14's DNS socket ignores `TC=1` (no TCP fallback): a truncated answer with no records reads as "no such name". Fix = a stub resolver in `gabriel-net-angel` (EDNS0 at 1232, TCP on `TC`); a tested draft exists outside the repository (not committed).
+- **Backlog (networking sprint):** smoltcp 0.14's DNS socket ignores `TC=1` (no TCP fallback): a truncated answer with no records reads as "no such name". Fix = a stub resolver in `gabriel-net-angel` (EDNS0 at 1232, TCP on `TC`); a tested draft exists outside the repository (not committed). Also deferred (the user's decision, 2026-12-15): ACPI tables readable from Ring 3 (`/sys/firmware/acpi/tables`, for the hw-probe bundle's `acpi/` on an Aetherion boot); a future nice-to-have, no upstream issue while Aetherion works on #26 and #27.
 
 ## Commands
 ```

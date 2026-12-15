@@ -1389,3 +1389,97 @@ reboot with its files.
 **Sovereign side.** `cargo xtask usb-image --dev-probe` builds the
 partition; `raphael-flight-angel` keeps its record on the RAM root and
 writes SOVLOGS once this ships (`TODO(PUI-26)`).
+
+## Phase 5 M1 checklist: drafts PUI-27 to PUI-31 (not filed)
+
+**Status: drafts only, not filed.** This is what running the official Linux
+`claude` (M1a) and Gemini CLI on Bun (M1b) unmodified needs from
+`virtue-linux`. It comes from the host measurement in
+`docs/phase5-m1-spike.md`. Each item is confirmed on the QEMU guest under
+`virtue-compat` before it is filed, and the user approves the list first.
+Aetherion's current focus is #26 and #27; these wait behind them.
+
+| Draft | Gap | Needed by | Priority (proposed) |
+|---|---|---|---|
+| PUI-27 | `AF_INET`/`AF_INET6` sockets for unmodified programs | both CLIs (API calls, sign-in) | P1 |
+| PUI-28 | Asynchronous signals delivered to user handlers | both (`SIGCHLD` for Bun/libuv child exits, `SIGWINCH`, `SIGINT`, `SIGTERM`) | P1 |
+| PUI-29 | `sendmmsg` and the missing calls the CLIs make | `claude` on glibc (DNS) | P1 (`sendmmsg`), P3 (rest) |
+| PUI-30 | Real dynamic loaders (`ld-musl` first, glibc `ld.so` later) | the musl `claude`, Bun's musl build | P1 (musl), P3 (glibc) |
+| PUI-31 | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` accepted | `claude` | P3 |
+
+**PUI-27: `AF_INET` sockets for unmodified Linux programs.**
+- **Observed:** `socket_kind` (`virtue-linux/src/unix.rs` line 342) refuses
+  every domain but `AF_UNIX` with `EAFNOSUPPORT`. Both CLIs open
+  `AF_INET`/`AF_INET6` TCP sockets (HTTPS on 443) and UDP sockets (DNS on
+  53). `claude` also lists interfaces through `AF_NETLINK`.
+- **Proposed:** the personality serves `socket(AF_INET, SOCK_STREAM | SOCK_DGRAM)`
+  with `connect`, `send*`, `recv*`, `sendmmsg`, `getsockopt`/`setsockopt`
+  (the common options), `getsockname`/`getpeername`, `shutdown`, and
+  readiness in `poll`/`epoll`. It does so through a kernel-brokered channel
+  to a registered Ring-3 network service (Sovereign's `gabriel-net-angel`),
+  so programs keep calling Linux and nothing is loaded into them. Loopback
+  `127.0.0.1` is needed for sign-in callbacks. `AF_NETLINK` `RTM_GETLINK`/
+  `RTM_GETADDR` can either be answered or refused cleanly, whichever the
+  guest run shows is enough. `AF_INET6` may answer `EAFNOSUPPORT` if the
+  CLIs fall back to IPv4 (to measure).
+- **Accept:** on QEMU's user network, the musl `claude --version` and a
+  `getaddrinfo` + HTTPS fetch through the personality, with Sovereign's
+  deny list and DNS sinkhole still applied.
+
+**PUI-28: Asynchronous signals to user handlers.**
+- **Observed:** `signals.rs` (module documentation, lines 1-20) delivers
+  handlers only for Syscall-User-Dispatch `SIGSYS` and synchronous faults.
+  "Every other signal still takes its default action (`kill` of a process
+  that installed a handler terminates it)". Both CLIs install handlers for
+  `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGUSR1/2`, `SIGALRM`, `SIGIO`
+  and `SIGCHLD` (Gemini/Bun).
+- **Proposed:** deliver any unblocked signal with a handler at the next
+  return to user mode, with the existing frame, mask, `SA_NODEFER`,
+  `SA_RESTART` (`EINTR` otherwise) and `sigaltstack` logic, and
+  `rt_sigsuspend`.
+- **Accept:** a test program sees `SIGCHLD` for an exited child, `SIGWINCH`
+  on `TIOCSWINSZ` and `SIGINT` from `^C`, and an interrupted `read`
+  restarts.
+
+**PUI-29: `sendmmsg` and the other missing calls.**
+- **Observed:** the default arm answers `ENOSYS`. The host trace with each
+  one answered `ENOSYS` shows:
+  - **`sendmmsg` is required:** without it, glibc's resolver fails
+    (`EAI_AGAIN`), so `claude` (glibc) cannot reach its API.
+  - **Survivable:** the programs got past these with `ENOSYS`:
+    `close_range`, `epoll_pwait2`, `pidfd_open`, `signalfd4`, `inotify_*`,
+    `link`, `utimensat`, `preadv2`, `capget`, `io_uring_*`, `rseq`, and
+    `statx` (which is `ENOSYS` by design).
+  - **To ask for:** `utimensat` and `link`, because file tools use them.
+- **Accept:** the glibc `claude -p` reaches its API on the guest. Each
+  survivable call is checked again on the guest.
+
+**PUI-30: Real dynamic loaders.**
+- **Observed:** `elf.rs` loads programs with a `PT_INTERP`, but no real
+  loader has been run yet. The musl `claude` needs only musl's `libc.so`
+  (MIT, also its loader). Bun's standard build needs glibc's `ld.so` with
+  `libc`, `libpthread`, `libdl` and `libm`. glibc is LGPL, so user space
+  prefers Bun's own musl build (`bun-linux-x64-musl`), which needs only
+  musl. The glibc loader matters only for programs with no musl build.
+- **Proposed:** run both loaders as Linux does:
+  - the auxiliary vector (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`,
+    `AT_PAGESZ`, `AT_HWCAP`);
+  - private executable file mappings of the libraries (already W^X-clean);
+  - `PT_TLS` set up by the loader through `arch_prctl(ARCH_SET_FS)`;
+  - `PT_GNU_RELRO` through `mprotect` to read-only.
+- **Accept:** a dynamically linked musl hello world, then the musl `claude
+  --version`, then the musl Bun's `--version`.
+
+**PUI-31: `PR_SET_MDWE` and `PR_GET_MDWE`.**
+- **Observed:** `prctl` (`syscalls.rs` line 1045) answers `EINVAL` for
+  options 65 and 66. `claude` sets `PR_MDWE_REFUSE_EXEC_GAIN | NO_INHERIT`
+  itself. It most likely tolerates `EINVAL`, as on Linux before 6.3; to
+  confirm on the guest.
+- **Proposed:** accept and record the flags, since Aetherion already
+  enforces W^X, and refuse `RW -> RX` for a process that asked
+  `REFUSE_EXEC_GAIN`, as Linux does.
+- **Accept:** `PR_GET_MDWE` returns what was set; the musl `claude`
+  starts.
+
+Not in M1: the 32-bit user code segment (M2), and writable + executable
+memory, which stays refused (Gemini runs on Bun without it).
