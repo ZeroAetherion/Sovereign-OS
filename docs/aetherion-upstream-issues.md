@@ -63,7 +63,8 @@ PUI-22; PUI-23 and PUI-24 are not in it and stay open. PUI-16 is still
 open and not filed. PUI-25 (the RTL8125D never reaches the network) was
 found by the second bare-metal run on the 9800X3D (v4.0.1) and PUI-26 (Ring
 3 cannot write USB storage) while building the dev-only flight recorder and
-planning Phase 5's persistence; both are drafts, **not filed yet**.
+planning Phase 5's persistence; both were filed for **v4.1.0** on
+2026-12-14 as ZeroAetherion/Aetherion#26 and #27.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -98,8 +99,8 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | Zero19-85/Aetherion#23 |
 | [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | Zero19-85/Aetherion#24 |
 | [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | Zero19-85/Aetherion#25 |
-| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Draft (not filed)** | — |
-| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **Draft (not filed)** | — |
+| [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | Open | ZeroAetherion/Aetherion#26 |
+| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | Open | ZeroAetherion/Aetherion#27 |
 
 ---
 
@@ -1251,9 +1252,9 @@ and lists the input devices.
 
 **Priority:** P0 (Phase 4 closes, and Phase 3's deferred gate runs, only
 with live networking on the reference machine).
-**Status: draft, not filed.** Proposed title: `[v4.0.2] RTL8125D (10ec:8125
-rev 0c) never reaches the network: no out-of-band handover, PHY power-up or
-RTL8125D start-up configuration`.
+**Status: filed 2026-12-14 as ZeroAetherion/Aetherion#26**, `[v4.1.0]
+RTL8125D (10ec:8125 rev 0c) never reaches the network: no out-of-band
+handover, PHY bring-up or RTL8125D start-up, and no XID at boot`.
 
 **Observed (v4.0.1, `6824f58`).** On the 9800X3D (Gigabyte B850M C, BIOS
 F5) Sovereign OS boots cleanly, mouse and keyboard included, but has no
@@ -1344,9 +1345,9 @@ No Ring-3 workaround: the fix is the driver's.
 **Priority:** P1 (Phase 5 needs persistence that never touches the
 machine's Windows NVMe; bare-metal runs need a record that survives
 power-off).
-**Status: draft, not filed.** Proposed title: `[v4.1.0] USB mass storage:
-a log partition and a persistent AetherionFS data volume on the boot
-stick`.
+**Status: filed 2026-12-14 as ZeroAetherion/Aetherion#27**, `[v4.1.0] USB
+mass storage: a log partition and a persistent AetherionFS data volume on
+the boot stick`.
 
 **Observed (v4.0.1, `6824f58`).** `seraph-usb` enumerates a USB stick but
 only names its class (`spec.rs` line 517, `0x08 => "mass storage"`): there
