@@ -9,13 +9,18 @@
 //! looking at them, and a close on either side closes the other (FIN for
 //! FIN). Lookups time out after [`RESOLVE_TIMEOUT`], connections after
 //! [`CONNECT_TIMEOUT`], idle streams after [`IDLE_TIMEOUT`].
+//!
+//! A page opens dozens of connections at once. Lookups of one name share
+//! one query and answers are cached (`Stack::resolve`); a lookup or a
+//! connection that finds every slot taken waits for one (within the same
+//! time limits) instead of being refused `Busy`.
 
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use smoltcp::iface::SocketHandle;
-use smoltcp::socket::{dns, tcp};
+use smoltcp::socket::tcp;
 use sovereign_net::proto::{ErrorKind, Reply, Request, Status};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::unix::{Listener, Stream};
@@ -24,7 +29,7 @@ use crate::link::FrameLink;
 use crate::stack::{Lookup, Refusal, Stack};
 
 /// Most client connections at once.
-pub const MAX_SESSIONS: usize = 64;
+pub const MAX_SESSIONS: usize = 256;
 /// A lookup's time limit.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A TCP handshake's time limit.
@@ -48,9 +53,25 @@ enum Then {
 
 enum Phase {
     Request,
-    Resolving { q: dns::QueryHandle, then: Then },
-    Connecting { h: SocketHandle, addr: Ipv4Addr, port: u16 },
-    Streaming { h: SocketHandle, fin_sent: bool, shut: bool },
+    Resolving {
+        name: String,
+        then: Then,
+    },
+    /// Every TCP connection is taken: waiting for one to close.
+    Waiting {
+        addr: Ipv4Addr,
+        port: u16,
+    },
+    Connecting {
+        h: SocketHandle,
+        addr: Ipv4Addr,
+        port: u16,
+    },
+    Streaming {
+        h: SocketHandle,
+        fin_sent: bool,
+        shut: bool,
+    },
     Closing,
 }
 
@@ -59,6 +80,7 @@ impl std::fmt::Debug for Phase {
         f.write_str(match self {
             Self::Request => "Request",
             Self::Resolving { .. } => "Resolving",
+            Self::Waiting { .. } => "Waiting",
             Self::Connecting { .. } => "Connecting",
             Self::Streaming { .. } => "Streaming",
             Self::Closing => "Closing",
@@ -99,6 +121,10 @@ pub struct Server<L: FrameLink> {
     next_token: u64,
     log: Vec<String>,
     offline_reason: String,
+    /// The most sessions at once.
+    sessions_peak: u32,
+    /// Clients refused for want of room.
+    busy_sessions: u32,
 }
 
 impl<L: FrameLink> std::fmt::Debug for Server<L> {
@@ -126,6 +152,8 @@ impl<L: FrameLink> Server<L> {
             next_token: 1,
             log: Vec::new(),
             offline_reason: "none configured".into(),
+            sessions_peak: 0,
+            busy_sessions: 0,
         })
     }
 
@@ -154,10 +182,14 @@ impl<L: FrameLink> Server<L> {
     }
 
     fn status(&self) -> Status {
-        match &self.stack {
+        let mut st = match &self.stack {
             Some(s) => s.status(),
             None => Status::no_link(),
-        }
+        };
+        st.load.sessions = self.sessions.len() as u32;
+        st.load.sessions_peak = self.sessions_peak;
+        st.load.busy_sessions = self.busy_sessions;
+        st
     }
 
     /// Wait for work (at most `max_wait`), then do it.
@@ -192,6 +224,10 @@ impl<L: FrameLink> Server<L> {
     fn accept(&mut self) -> io::Result<()> {
         while let Some(sock) = self.listener.accept()? {
             if self.sessions.len() >= MAX_SESSIONS {
+                self.busy_sessions += 1;
+                if self.busy_sessions == 1 {
+                    self.log.push(format!("busy: refused a client ({MAX_SESSIONS} clients connected)"));
+                }
                 let r = Reply::Error { kind: ErrorKind::Busy, message: "too many clients".into() };
                 let _ = sock.send(&r.encode(), None);
                 continue;
@@ -212,6 +248,7 @@ impl<L: FrameLink> Server<L> {
                 client_eof: false,
                 dead: false,
             });
+            self.sessions_peak = self.sessions_peak.max(self.sessions.len() as u32);
         }
         Ok(())
     }
@@ -228,6 +265,14 @@ impl<L: FrameLink> Server<L> {
 
     fn start_connect(&mut self, s: &mut Session, addr: Ipv4Addr, port: u16) {
         let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
+        if !stack.tcp_room() {
+            if !matches!(s.phase, Phase::Waiting { .. }) {
+                stack.note_waited();
+                s.phase = Phase::Waiting { addr, port };
+                s.since = Instant::now();
+            }
+            return;
+        }
         match stack.connect(addr, port) {
             Ok(h) => {
                 s.phase = Phase::Connecting { h, addr, port };
@@ -240,11 +285,10 @@ impl<L: FrameLink> Server<L> {
     fn step(&mut self, s: &mut Session) {
         match s.phase {
             Phase::Request => self.request(s),
-            Phase::Resolving { q, then } => {
+            Phase::Resolving { ref name, then } => {
                 let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
-                match stack.lookup_result(q) {
+                match stack.lookup(name) {
                     None if s.since.elapsed() > RESOLVE_TIMEOUT => {
-                        stack.cancel_lookup(q);
                         s.fail((ErrorKind::TimedOut, "no DNS answer".into()));
                     }
                     None => {}
@@ -256,6 +300,15 @@ impl<L: FrameLink> Server<L> {
                         }
                         Then::Connect(port) => self.start_connect(s, addrs[0], port),
                     },
+                }
+            }
+            Phase::Waiting { addr, port } => {
+                let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
+                if stack.tcp_room() {
+                    self.start_connect(s, addr, port);
+                } else if s.since.elapsed() > CONNECT_TIMEOUT {
+                    stack.note_busy_tcp(addr, port);
+                    s.fail((ErrorKind::Busy, "no room for another connection".into()));
                 }
             }
             Phase::Connecting { h, addr, port } => {
@@ -310,8 +363,8 @@ impl<L: FrameLink> Server<L> {
                         s.reply(&Reply::Resolved { addrs });
                         s.phase = Phase::Closing;
                     }
-                    Ok(Lookup::Pending(q)) => {
-                        s.phase = Phase::Resolving { q, then: Then::Reply };
+                    Ok(Lookup::Pending) => {
+                        s.phase = Phase::Resolving { name, then: Then::Reply };
                         s.since = Instant::now();
                     }
                     Err(r) => s.fail(r),
@@ -324,8 +377,8 @@ impl<L: FrameLink> Server<L> {
                 }
                 match stack.resolve(&host) {
                     Ok(Lookup::Done(addrs)) => self.start_connect(s, addrs[0], port),
-                    Ok(Lookup::Pending(q)) => {
-                        s.phase = Phase::Resolving { q, then: Then::Connect(port) };
+                    Ok(Lookup::Pending) => {
+                        s.phase = Phase::Resolving { name: host, then: Then::Connect(port) };
                         s.since = Instant::now();
                     }
                     Err(r) => s.fail(r),
@@ -396,9 +449,6 @@ impl<L: FrameLink> Server<L> {
                     (&s.phase, self.stack.as_mut())
                 {
                     stack.release(*h);
-                }
-                if let (Phase::Resolving { q, .. }, Some(stack)) = (&s.phase, self.stack.as_mut()) {
-                    stack.cancel_lookup(*q);
                 }
                 let _ = s.token;
             } else {

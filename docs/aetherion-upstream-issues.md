@@ -126,6 +126,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#30 |
 | [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#32 |
 | [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#34 |
+| [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Open**, filed 2026-12-16 for v4.1.1 (or v4.2.0); measured on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) |
 
 ---
 
@@ -2058,3 +2059,77 @@ reports at most 2048 MiB; a host test on a memory map with a hole below
 
 **Sovereign side.** Nothing to change: Ring 3 shows what the kernel
 reports. No Ring-3 correction (such as subtracting a guessed hole).
+
+## PUI-38: `F_GETLK` never reports `F_UNLCK`, so SQLite WAL databases never open
+
+**Priority:** P0 (Sovereign Browser cannot load claude.ai, so `claude`'s
+sign-in through the browser cannot finish). **Status: open, filed
+2026-12-16 as ZeroAetherion/Aetherion#38**,
+`[v4.1.1] F_GETLK never reports F_UNLCK: SQLite WAL databases never open`
+(it may fold into v4.2.0 if no 4.1.1 patch release is planned).
+
+Found during Sovereign-OS Phase 5 M1, loading `https://claude.ai/login` in
+Sovereign Browser (Servo) on the guest and on the 9800X3D.
+
+**Observed.** `virtue-linux/src/syscalls.rs` `fcntl()` (line 988) answers
+every record-lock command with 0 and does nothing:
+`5..=7 | 36..=38 => 0, // record locks: no contention to arbitrate`.
+For `F_SETLK`/`F_SETLKW` that is a consistent answer while no lock is ever
+refused, but `F_GETLK` (5) and `F_OFD_GETLK` (36) must also *say* there is
+no conflict: Linux writes `l_type = F_UNLCK` into the caller's
+`struct flock` when nothing conflicts (fcntl(2)). Aetherion leaves the
+structure as passed in, so the caller reads back the lock type it asked
+about and concludes that another process holds that lock.
+
+A probe (static musl, run on the guest, identical on the host):
+
+| Check | Linux 6.6 | Aetherion v4.1.0 |
+|---|---|---|
+| `F_GETLK` (`l_type = F_WRLCK`) on a byte nobody locked | ret 0, `l_type` = `F_UNLCK` (2) | ret 0, `l_type` = `F_WRLCK` (1) |
+| `F_SETLK` write lock | ret 0 | ret 0 |
+| a child's `F_GETLK` on the parent's locked byte | `F_WRLCK`, `l_pid` = parent | `F_WRLCK` (the input, unchanged) |
+| `MAP_SHARED` of the file: store, then `pread` / `pwrite`, then load / second mapping / a child's store | all coherent | all coherent |
+
+**Why it matters.** SQLite's Unix VFS opens a WAL database's `-shm` index
+with `unixLockSharedMemory()`: it asks `F_GETLK` about the DMS byte with
+`l_type = F_WRLCK` and only initialises the index when the answer is
+`F_UNLCK`; any other answer is `SQLITE_BUSY`. SQLite then retries for
+about ten seconds and fails with `SQLITE_PROTOCOL` ("locking protocol").
+Servo keeps `localStorage` in SQLite in WAL mode (`components/storage`,
+`PRAGMA journal_mode = WAL`), so on Aetherion every `localStorage` access
+blocks the page's script thread for about ten seconds and then finds no
+storage. claude.ai's sign-in page touches `localStorage` early: on the guest
+the page never paints, no further request leaves and Servo logs
+`storage::webstorage: Failed to get storage environment: SqliteFailure(...
+FileLockingProtocolFailed ..., "locking protocol")` eleven seconds after the
+page's first requests. The same binary on Linux paints in 0.2 s and
+finishes in 0.7 s. Any program using SQLite in WAL mode (the default for
+many) hits the same wall.
+
+**Proposed change.** Real POSIX record locks in the Linux personality,
+as Linux has them:
+- `F_SETLK`/`F_SETLKW`/`F_GETLK` per process (locks of one process never
+  conflict with each other; split and merge ranges; released on any close
+  of the file by that process and at exit), `F_OFD_*` per open file
+  description (released on its last close);
+- `F_GETLK` writes back `F_UNLCK` when nothing conflicts, else the first
+  conflicting lock (`l_type`, `l_start`, `l_len`, `l_pid`, -1 for an OFD
+  lock);
+- `F_SETLK` answers `EAGAIN` on conflict; `F_SETLKW` blocks (interruptible,
+  `EDEADLK` for a simple deadlock cycle).
+
+The minimum that unblocks SQLite in one process is `F_GETLK` writing back
+`F_UNLCK`, but two processes sharing a WAL database without real locks
+would corrupt it, so the whole of it belongs in the kernel.
+
+**How to accept.** The probe's lines match Linux's; a host test of the
+lock table (ranges, merge/split, per-process vs OFD, release on close and
+exit, `EAGAIN`, `F_SETLKW` wake-up); on the guest, Sovereign Browser loads
+`https://claude.ai/login` (it paints and its load completes) and Servo logs
+no `webstorage` failure.
+
+**Sovereign side.** Nothing to change: no Ring-3 workaround (such as an
+in-memory `localStorage` or another journal mode in the browser). No
+smoke step loads claude.ai today, so nothing needs a `TODO(PUI-38)` gate;
+the 9800X3D run after the fix checks it.
+

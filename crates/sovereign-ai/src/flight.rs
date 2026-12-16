@@ -159,6 +159,17 @@ pub struct NetAngel {
     pub send_failed: u64,
     /// Names the DNS sinkhole refused.
     pub sinkholed: u32,
+    /// The most TCP connections open at once.
+    pub tcp_peak: u32,
+    /// The most client connections at once.
+    pub sessions_peak: u32,
+    /// Requests refused `Busy` for want of room (clients, connections,
+    /// lookups).
+    pub busy: u64,
+    /// Requests that waited for room instead.
+    pub waited: u32,
+    /// Sends a full device queue bounced and the net angel submitted again.
+    pub send_retries: u64,
 }
 
 impl From<&sovereign_net::Status> for NetAngel {
@@ -178,6 +189,11 @@ impl From<&sovereign_net::Status> for NetAngel {
             kernel_blocked: s.kernel_blocked,
             send_failed: s.send_failed,
             sinkholed: s.blocked,
+            tcp_peak: s.load.tcp_peak,
+            sessions_peak: s.load.sessions_peak,
+            busy: s.load.busy(),
+            waited: s.load.waited,
+            send_retries: s.load.send_retries,
         }
     }
 }
@@ -362,6 +378,9 @@ impl Recorder {
                 if n.send_failed > w.send_failed && w.send_failed == 0 {
                     push(format!("sends lost: {}", n.send_failed));
                 }
+                if n.busy > w.busy && w.busy == 0 {
+                    push(format!("net angel busy: {} requests refused for want of room", n.busy));
+                }
             }
             (Ok(n), _) => {
                 push(format!(
@@ -485,6 +504,12 @@ impl Recorder {
                 if n.send_failed > 0 {
                     f.push(format!("{} sends lost (device queue full or malformed)", n.send_failed));
                 }
+                if n.busy > 0 {
+                    f.push(format!(
+                        "net angel busy: {} requests refused for want of room (peak {} connections, {} clients)",
+                        n.busy, n.tcp_peak, n.sessions_peak
+                    ));
+                }
             }
             Err(e) => f.push(format!("the net angel does not answer: {e}")),
         }
@@ -596,14 +621,20 @@ impl Recorder {
                 Ok(n) => {
                     let _ = writeln!(
                         m,
-                        "- net angel: {}, address {}, gateway {}, {} frames in, {} out, {} kernel-blocked, {} lost",
+                        "- net angel: {}, address {}, gateway {}, {} frames in, {} out, {} kernel-blocked, {} lost, \
+                         {} sends retried; peak {} connections and {} clients, {} waited for room, {} refused busy",
                         n.state,
                         n.address.as_deref().unwrap_or("-"),
                         n.gateway.as_deref().unwrap_or("-"),
                         n.frames_in,
                         n.frames_out,
                         n.kernel_blocked,
-                        n.send_failed
+                        n.send_failed,
+                        n.send_retries,
+                        n.tcp_peak,
+                        n.sessions_peak,
+                        n.waited,
+                        n.busy
                     );
                 }
                 Err(e) => {
@@ -692,6 +723,11 @@ mod tests {
             kernel_blocked: 0,
             send_failed: 0,
             sinkholed: 0,
+            tcp_peak: 0,
+            sessions_peak: 0,
+            busy: 0,
+            waited: 0,
+            send_retries: 0,
         }
     }
 

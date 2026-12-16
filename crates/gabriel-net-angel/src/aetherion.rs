@@ -96,6 +96,7 @@ impl FrameLink for AetherionLink {
             frames_out: s.sent,
             kernel_blocked: s.blocked,
             send_failed: s.busy + s.failed,
+            send_retries: s.retried,
         }
     }
 }

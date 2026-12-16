@@ -60,6 +60,8 @@ pub struct Counters {
     pub kernel_blocked: u64,
     /// Other lost sends.
     pub send_failed: u64,
+    /// Sends a full device queue bounced and the link submitted again.
+    pub send_retries: u64,
 }
 
 /// Remembered ARP senders (for the gateway's MAC).

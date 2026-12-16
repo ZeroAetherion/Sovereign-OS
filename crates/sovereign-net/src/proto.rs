@@ -150,6 +150,48 @@ pub struct Status {
     pub kernel_blocked: u64,
     /// Other lost sends (device queue full, malformed).
     pub send_failed: u64,
+    /// How busy the net angel is, and what it refused for want of room.
+    pub load: Load,
+}
+
+/// How busy the net angel is: what it serves now, the most it served at
+/// once, and what it turned away or made wait for want of room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Load {
+    /// Client connections served now.
+    pub sessions: u32,
+    /// The most client connections at once.
+    pub sessions_peak: u32,
+    /// TCP connections open now.
+    pub tcp: u32,
+    /// The most TCP connections at once.
+    pub tcp_peak: u32,
+    /// DNS lookups in flight now.
+    pub lookups: u32,
+    /// The most DNS lookups in flight at once.
+    pub lookups_peak: u32,
+    /// Clients refused `Busy`: no room for another connection.
+    pub busy_sessions: u32,
+    /// Connections refused `Busy`: no room for another TCP connection.
+    pub busy_tcp: u32,
+    /// Lookups refused `Busy`: no free DNS query slot.
+    pub busy_lookups: u32,
+    /// Requests that waited for room (a TCP connection or a query slot)
+    /// instead of being refused.
+    pub waited: u32,
+    /// Lookups answered from the DNS cache.
+    pub dns_cached: u32,
+    /// Lookups answered by the same name's lookup already in flight.
+    pub dns_shared: u32,
+    /// Sends a full device queue bounced and the net angel submitted again.
+    pub send_retries: u64,
+}
+
+impl Load {
+    /// Requests refused `Busy`, of every kind.
+    pub fn busy(&self) -> u64 {
+        u64::from(self.busy_sessions) + u64::from(self.busy_tcp) + u64::from(self.busy_lookups)
+    }
 }
 
 impl Status {
@@ -166,6 +208,7 @@ impl Status {
             frames_out: 0,
             kernel_blocked: 0,
             send_failed: 0,
+            load: Load::default(),
         }
     }
 }
@@ -394,6 +437,24 @@ impl Reply {
                 for c in [s.frames_in, s.frames_out, s.kernel_blocked, s.send_failed] {
                     p.extend_from_slice(&c.to_le_bytes());
                 }
+                let l = &s.load;
+                for c in [
+                    l.sessions,
+                    l.sessions_peak,
+                    l.tcp,
+                    l.tcp_peak,
+                    l.lookups,
+                    l.lookups_peak,
+                    l.busy_sessions,
+                    l.busy_tcp,
+                    l.busy_lookups,
+                    l.waited,
+                    l.dns_cached,
+                    l.dns_shared,
+                ] {
+                    p.extend_from_slice(&c.to_le_bytes());
+                }
+                p.extend_from_slice(&l.send_retries.to_le_bytes());
                 frame(op::STATUS_IS, &p)
             }
             Self::Error { kind, message } => {
@@ -446,6 +507,21 @@ impl Reply {
                     frames_out: r.u64()?,
                     kernel_blocked: r.u64()?,
                     send_failed: r.u64()?,
+                    load: Load {
+                        sessions: r.u32()?,
+                        sessions_peak: r.u32()?,
+                        tcp: r.u32()?,
+                        tcp_peak: r.u32()?,
+                        lookups: r.u32()?,
+                        lookups_peak: r.u32()?,
+                        busy_sessions: r.u32()?,
+                        busy_tcp: r.u32()?,
+                        busy_lookups: r.u32()?,
+                        waited: r.u32()?,
+                        dns_cached: r.u32()?,
+                        dns_shared: r.u32()?,
+                        send_retries: r.u64()?,
+                    },
                 })
             }
             op::ERROR => {
@@ -498,6 +574,21 @@ mod tests {
             frames_out: u64::MAX,
             kernel_blocked: 3,
             send_failed: 4,
+            load: Load {
+                sessions: 1,
+                sessions_peak: 2,
+                tcp: 3,
+                tcp_peak: 4,
+                lookups: 5,
+                lookups_peak: 6,
+                busy_sessions: 7,
+                busy_tcp: 8,
+                busy_lookups: 9,
+                waited: 10,
+                dns_cached: 11,
+                dns_shared: 12,
+                send_retries: u64::MAX - 1,
+            },
         };
         for reply in [
             Reply::Resolved { addrs: vec![Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8)] },

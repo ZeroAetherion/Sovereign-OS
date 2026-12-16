@@ -150,6 +150,15 @@ fn print_status(st: &Status) {
         "frames in {} out {}, kernel-blocked {}, failed {}, names sinkholed {}",
         st.frames_in, st.frames_out, st.kernel_blocked, st.send_failed, st.blocked
     ));
+    let l = &st.load;
+    say(&format!(
+        "load: sessions {} (peak {}), tcp {} (peak {}), lookups {} (peak {})",
+        l.sessions, l.sessions_peak, l.tcp, l.tcp_peak, l.lookups, l.lookups_peak
+    ));
+    say(&format!(
+        "busy refusals: sessions {}, tcp {}, lookups {}; waited {}; dns cached {}, shared {}; send retries {}",
+        l.busy_sessions, l.busy_tcp, l.busy_lookups, l.waited, l.dns_cached, l.dns_shared, l.send_retries
+    ));
 }
 
 fn resolve(name: &str) -> Result<(), Failure> {

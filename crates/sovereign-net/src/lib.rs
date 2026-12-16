@@ -30,7 +30,7 @@ use std::net::Ipv4Addr;
 
 use sovereign_sdk::unix::Stream;
 
-pub use proto::{ErrorKind, LinkState, Status};
+pub use proto::{ErrorKind, LinkState, Load, Status};
 use proto::{Reply, Request};
 
 /// A failed network request.

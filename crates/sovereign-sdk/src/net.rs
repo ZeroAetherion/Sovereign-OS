@@ -277,11 +277,15 @@ impl NetDevice {
         let geo = sys::Geometry::decode(&sys::lane_info(fd.as_fd())?)?;
         let mem = sys::LaneMem::map(fd.as_fd(), geo)?;
         let free_tx = (0..mem.tx_slots()).rev().collect();
+        let slots = mem.tx_slots();
         Ok(RawLane {
             fd,
             mem,
             mac: info.mac,
             free_tx,
+            tx_len: vec![0; slots],
+            tx_tries: vec![0; slots],
+            retry: VecDeque::new(),
             recycle: VecDeque::new(),
             rx: VecDeque::new(),
             entered: true,
@@ -321,8 +325,12 @@ pub struct LaneStats {
     /// Sends the policy or filter dropped, or the kernel refused for their
     /// kind (`EPERM`).
     pub blocked: u64,
-    /// Sends dropped because the device queue was full (`EAGAIN`).
+    /// Sends dropped because the device queue stayed full (`EAGAIN`
+    /// [`MAX_SEND_TRIES`] times).
     pub busy: u64,
+    /// Sends the full device queue bounced (`EAGAIN`) and the lane
+    /// submitted again, as the ABI asks ("submit again later").
+    pub retried: u64,
     /// Other failed sends (`EINVAL`, `EMSGSIZE`).
     pub failed: u64,
 }
@@ -333,11 +341,21 @@ pub struct RawLane {
     mem: sys::LaneMem,
     mac: [u8; 6],
     free_tx: Vec<usize>,
+    /// Each transmit slot's frame length and submissions so far.
+    tx_len: Vec<u32>,
+    tx_tries: Vec<u8>,
+    /// Slots whose send came back `EAGAIN`, to submit again at the next
+    /// flush (the frame is still in the slot).
+    retry: VecDeque<usize>,
     recycle: VecDeque<usize>,
     rx: VecDeque<Vec<u8>>,
     entered: bool,
     stats: LaneStats,
 }
+
+/// How many times one frame is submitted while the device queue is full
+/// before it counts as lost (TCP sends it again later; ARP and DHCP retry).
+pub const MAX_SEND_TRIES: u8 = 32;
 
 impl fmt::Debug for RawLane {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -387,13 +405,24 @@ impl RawLane {
         self.reap()?;
         let Some(slot) = self.free_tx.pop() else { return Err(io::ErrorKind::WouldBlock.into()) };
         self.mem.write_tx(slot, frame);
-        let s = sys::Submission { opcode: OP_SEND, len: frame.len() as u32, user_data: slot as u64, slot: slot as u64 };
-        if !self.mem.submit(s) {
+        self.tx_len[slot] = frame.len() as u32;
+        self.tx_tries[slot] = 1;
+        if !self.submit_send(slot) {
             self.free_tx.push(slot);
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.entered = false;
         Ok(())
+    }
+
+    /// Submit the frame in transmit slot `slot`; false: no submission
+    /// entry free.
+    fn submit_send(&mut self, slot: usize) -> bool {
+        let s = sys::Submission { opcode: OP_SEND, len: self.tx_len[slot], user_data: slot as u64, slot: slot as u64 };
+        if !self.mem.submit(s) {
+            return false;
+        }
+        self.entered = false;
+        true
     }
 
     /// The next received frame, if any (never blocks).
@@ -408,6 +437,14 @@ impl RawLane {
     /// last call.
     pub fn flush(&mut self) -> io::Result<()> {
         self.give_back();
+        // Bounced sends go again here, not as their completion is reaped:
+        // the device queue drains between two flushes.
+        while let Some(&slot) = self.retry.front() {
+            if !self.submit_send(slot) {
+                break;
+            }
+            self.retry.pop_front();
+        }
         if !self.entered {
             sys::enter(self.fd.as_fd())?;
             self.entered = true;
@@ -455,14 +492,25 @@ impl RawLane {
                 self.stats.failed += 1;
                 continue;
             }
-            // A send finished: our user data is its slot, free again.
+            // A send finished: our user data is its slot, free again
+            // (unless the full device queue bounced it: then it goes again).
+            let slot = user_data as usize;
+            if result == -EAGAIN
+                && slot < self.mem.tx_slots()
+                && self.tx_tries[slot] < MAX_SEND_TRIES
+                && !self.retry.contains(&slot)
+            {
+                self.tx_tries[slot] += 1;
+                self.stats.retried += 1;
+                self.retry.push_back(slot);
+                continue;
+            }
             match result {
                 r if r >= 0 => self.stats.sent += 1,
                 r if r == -EPERM => self.stats.blocked += 1,
                 r if r == -EAGAIN => self.stats.busy += 1,
                 _ => self.stats.failed += 1,
             }
-            let slot = user_data as usize;
             if slot < self.mem.tx_slots() && !self.free_tx.contains(&slot) {
                 self.free_tx.push(slot);
             }

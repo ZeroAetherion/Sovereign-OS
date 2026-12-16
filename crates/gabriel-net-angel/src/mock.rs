@@ -117,8 +117,9 @@ struct Https {
     out: Vec<u8>,
 }
 
-/// Listening sockets per service: a socket in TIME-WAIT does not listen,
-/// and a SYN that finds no listener is reset.
+/// Listening sockets per service by default: a socket in TIME-WAIT does
+/// not listen, and a SYN that finds no listener is reset
+/// ([`MockNet::with_listeners`] for more).
 const POOL: usize = 4;
 
 /// The server host: a second smoltcp stack.
@@ -136,7 +137,7 @@ fn tcp_socket() -> tcp::Socket<'static> {
 }
 
 impl ServerHost {
-    fn new() -> Self {
+    fn new(pool: usize) -> Self {
         let mut dev = Queue::default();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress(SERVER_MAC)));
         config.random_seed = 0x0123_4567_89ab_cdef;
@@ -145,8 +146,8 @@ impl ServerHost {
             let _ = a.push(IpCidr::new(IpAddress::Ipv4(SERVER), 24));
         });
         let mut sockets = SocketSet::new(Vec::new());
-        let echo = (0..POOL).map(|_| sockets.add(tcp_socket())).collect();
-        let https = (0..POOL).map(|_| (sockets.add(tcp_socket()), None)).collect();
+        let echo = (0..pool).map(|_| sockets.add(tcp_socket())).collect();
+        let https = (0..pool).map(|_| (sockets.add(tcp_socket()), None)).collect();
         let mut host = Self { dev, iface, sockets, echo, https, epoch: std::time::Instant::now() };
         host.serve();
         host
@@ -165,7 +166,7 @@ impl ServerHost {
 
     fn serve(&mut self) -> bool {
         let mut busy = false;
-        for i in 0..POOL {
+        for i in 0..self.echo.len() {
             busy |= self.serve_echo(self.echo[i]);
             let (h, mut session) = (self.https[i].0, self.https[i].1.take());
             busy |= self.serve_https(h, &mut session);
@@ -380,9 +381,15 @@ fn dns_answer(q: &[u8], table: &[(String, Ipv4Addr)]) -> Option<(String, Vec<u8>
 impl MockNet {
     /// The LAN, with `test.sovereign.internal` at [`SERVER`].
     pub fn new() -> Self {
+        Self::with_listeners(POOL)
+    }
+
+    /// The LAN, its server host keeping `n` listening sockets per service
+    /// (as many connections at once).
+    pub fn with_listeners(n: usize) -> Self {
         Self {
             to_client: VecDeque::new(),
-            host: ServerHost::new(),
+            host: ServerHost::new(n),
             names: vec![(TEST_HOST.into(), SERVER)],
             queries: Vec::new(),
             query_wire: Vec::new(),

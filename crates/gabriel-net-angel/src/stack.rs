@@ -4,6 +4,7 @@
 //! resolving through the leased DNS servers, with the [`Policy`] checked
 //! before any query or connection leaves.
 
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::net::Ipv4Addr;
@@ -13,17 +14,37 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::{dhcpv4, dns, tcp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Cidr};
-use sovereign_net::{ErrorKind, LinkState, Status};
+use sovereign_net::{ErrorKind, LinkState, Load, Status};
 
 use crate::link::{FrameLink, LinkDevice};
 use crate::policy::Policy;
 
-/// Most TCP connections at once.
-pub const MAX_TCP: usize = 32;
-/// Each direction's TCP buffer.
-const TCP_BUFFER: usize = 64 << 10;
-/// Most DNS lookups at once.
-const MAX_QUERIES: usize = 8;
+/// Most TCP connections at once. A web page opens dozens (claude.ai about
+/// 80, across 8 hosts); a connection asked for while all are open waits
+/// for one to close (the server's `Phase::Waiting`).
+pub const MAX_TCP: usize = 256;
+/// A TCP connection's receive buffer (its window).
+const TCP_RX_BUFFER: usize = 64 << 10;
+/// A TCP connection's send buffer (the server holds up to 64 KiB more
+/// for each client, `server::IN_LIMIT`).
+const TCP_TX_BUFFER: usize = 16 << 10;
+/// Most DNS queries on the wire at once; more names wait for a slot.
+/// Counted here: smoltcp's DNS socket adds a slot whenever all are taken
+/// (its slots are a `Vec`), so it never refuses one itself.
+pub const MAX_QUERIES: usize = 16;
+/// Most names waiting for a query slot.
+const MAX_WAITING: usize = 1024;
+/// Most names the DNS cache keeps.
+const DNS_CACHE: usize = 1024;
+/// How long a cached answer is used. smoltcp 0.14's DNS socket does not
+/// report an answer's TTL, so this is a short fixed time.
+pub const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+/// How long a failed lookup is remembered: every session that waited for
+/// it sees the failure, and a burst of requests asks only once.
+const DNS_FAILED_TTL: Duration = Duration::from_secs(5);
+/// A name waiting for a slot this long is dropped (its sessions have
+/// timed out: `server::RESOLVE_TIMEOUT` is shorter).
+const QUERY_WAIT: Duration = Duration::from_secs(30);
 /// First local port for outgoing connections.
 const FIRST_PORT: u16 = 49152;
 /// The largest UDP payload a DNS query may advertise. Aetherion's mesh
@@ -90,21 +111,26 @@ pub struct Lease {
     pub dns: Vec<Ipv4Addr>,
 }
 
-/// A name lookup in progress or already answered.
+/// A name lookup answered or in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
-    /// Answered without asking (a dotted address).
+    /// Answered (a dotted address, `localhost` or the cache).
     Done(Vec<Ipv4Addr>),
-    /// Asked a DNS server.
-    Pending(dns::QueryHandle),
+    /// Asked (or waiting for a query slot): [`Stack::lookup`] has the
+    /// answer once it comes.
+    Pending,
 }
 
-impl std::fmt::Debug for Lookup {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Done(a) => f.debug_tuple("Done").field(a).finish(),
-            Self::Pending(_) => f.write_str("Pending"),
-        }
-    }
+/// A name being looked up: on the wire (`handle`) or waiting for a slot.
+struct Query {
+    name: String,
+    handle: Option<dns::QueryHandle>,
+    since: std::time::Instant,
+}
+
+/// The cache key of a host name.
+fn dns_key(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// The stack.
@@ -123,6 +149,16 @@ pub struct Stack<L: FrameLink> {
     log: Vec<String>,
     /// What the link was last told (`configured`).
     announced: Option<(Ipv4Addr, Option<[u8; 6]>)>,
+    /// The stack's part of the load (TCP connections, lookups).
+    load: Load,
+    /// Names being looked up, by [`dns_key`], in the order asked.
+    queries: Vec<Query>,
+    /// Answers, by [`dns_key`], until they expire.
+    cache: HashMap<String, (Vec<Ipv4Addr>, std::time::Instant)>,
+    /// Failed lookups, by [`dns_key`], until they expire.
+    failed: HashMap<String, (Refusal, std::time::Instant)>,
+    /// Most TCP connections at once ([`MAX_TCP`]; tests set fewer).
+    max_tcp: usize,
 }
 
 impl<L: FrameLink> std::fmt::Debug for Stack<L> {
@@ -165,6 +201,11 @@ impl<L: FrameLink> Stack<L> {
             epoch,
             log: Vec::new(),
             announced: None,
+            load: Load::default(),
+            queries: Vec::new(),
+            cache: HashMap::new(),
+            failed: HashMap::new(),
+            max_tcp: MAX_TCP,
         }
     }
 
@@ -195,7 +236,7 @@ impl<L: FrameLink> Stack<L> {
     /// Run the stack: take received frames, run timers, send what is due,
     /// follow the DHCP lease. Returns whether any socket changed.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_queries();
         // Until quiet: a reply on a simulated wire arrives during the poll.
         for _ in 0..64 {
             let now = self.now();
@@ -207,9 +248,108 @@ impl<L: FrameLink> Stack<L> {
                 break;
             }
         }
+        changed |= self.poll_queries();
         self.device.link.flush();
         self.announce();
         changed
+    }
+
+    /// Collect finished lookups into the cache (or the failures), drop
+    /// names nobody can still be waiting for, and put waiting names on
+    /// the wire while query slots are free. Returns whether anything
+    /// changed.
+    fn poll_queries(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.queries.len() {
+            let q = &self.queries[i];
+            let Some(h) = q.handle else {
+                if now.duration_since(q.since) > QUERY_WAIT {
+                    self.queries.remove(i);
+                    changed = true;
+                } else {
+                    i += 1;
+                }
+                continue;
+            };
+            let sock = self.sockets.get_mut::<dns::Socket>(self.dns);
+            let answer = match sock.get_query_result(h) {
+                Err(dns::GetQueryResultError::Pending) if now.duration_since(q.since) > QUERY_WAIT => {
+                    sock.cancel_query(h);
+                    Err((ErrorKind::TimedOut, "no DNS answer".into()))
+                }
+                Err(dns::GetQueryResultError::Pending) => {
+                    i += 1;
+                    continue;
+                }
+                Err(dns::GetQueryResultError::Failed) => Err((ErrorKind::NotFound, "no such name".into())),
+                Ok(addrs) => {
+                    let v4: Vec<Ipv4Addr> = addrs
+                        .iter()
+                        .filter_map(|a| match a {
+                            IpAddress::Ipv4(a) => Some(*a),
+                            #[allow(unreachable_patterns)]
+                            _ => None,
+                        })
+                        .collect();
+                    if v4.is_empty() { Err((ErrorKind::NotFound, "no IPv4 address".into())) } else { Ok(v4) }
+                }
+            };
+            let q = self.queries.remove(i);
+            self.load.lookups = self.load.lookups.saturating_sub(1);
+            changed = true;
+            match answer {
+                Ok(addrs) => self.remember(q.name, addrs, now),
+                Err(r) => {
+                    self.failed.retain(|_, (_, until)| *until > now);
+                    self.failed.insert(q.name, (r, now + DNS_FAILED_TTL));
+                }
+            }
+        }
+        // Start waiting names, oldest first, while slots are free.
+        for i in 0..self.queries.len() {
+            if self.load.lookups as usize >= MAX_QUERIES {
+                break;
+            }
+            if self.queries[i].handle.is_some() {
+                continue;
+            }
+            let cx = self.iface.context();
+            let sock = self.sockets.get_mut::<dns::Socket>(self.dns);
+            match sock.start_query(cx, &self.queries[i].name, DnsQueryType::A) {
+                Ok(h) => {
+                    self.queries[i].handle = Some(h);
+                    self.queries[i].since = now;
+                    self.load.lookups += 1;
+                    self.load.lookups_peak = self.load.lookups_peak.max(self.load.lookups);
+                    changed = true;
+                }
+                Err(dns::StartQueryError::NoFreeSlot) => break,
+                Err(e) => {
+                    let name = std::mem::take(&mut self.queries[i].name);
+                    self.failed.insert(name, ((ErrorKind::BadRequest, e.to_string()), now + DNS_FAILED_TTL));
+                    changed = true;
+                }
+            }
+        }
+        // Names that could not be asked at all (emptied above).
+        self.queries.retain(|q| !q.name.is_empty());
+        changed
+    }
+
+    /// Cache `addrs` for `name` (a [`dns_key`]).
+    fn remember(&mut self, name: String, addrs: Vec<Ipv4Addr>, now: std::time::Instant) {
+        if self.cache.len() >= DNS_CACHE {
+            self.cache.retain(|_, (_, until)| *until > now);
+        }
+        if self.cache.len() >= DNS_CACHE
+            && let Some(oldest) = self.cache.iter().min_by_key(|(_, (_, until))| *until).map(|(k, _)| k.clone())
+        {
+            self.cache.remove(&oldest);
+        }
+        self.failed.remove(&name);
+        self.cache.insert(name, (addrs, now + DNS_CACHE_TTL));
     }
 
     /// Tell the link the leased address and, once ARP has shown it, the
@@ -268,6 +408,11 @@ impl<L: FrameLink> Stack<L> {
                 }
                 let servers: Vec<IpAddress> = lease.dns.iter().map(|a| IpAddress::Ipv4(*a)).collect();
                 self.sockets.get_mut::<dns::Socket>(self.dns).update_servers(&servers);
+                if self.lease.as_ref().is_none_or(|l| *l != lease) {
+                    // Another network or other servers: their answers may differ.
+                    self.cache.clear();
+                    self.failed.clear();
+                }
                 let dns: Vec<String> = lease.dns.iter().map(|a| a.to_string()).collect();
                 self.log.push(format!(
                     "DHCP lease {} gateway {} dns {}",
@@ -292,6 +437,7 @@ impl<L: FrameLink> Stack<L> {
             frames_out: c.frames_out,
             kernel_blocked: c.kernel_blocked,
             send_failed: c.send_failed + self.device.dropped,
+            load: Load { tcp: self.tcp.len() as u32, send_retries: c.send_retries, ..self.load },
             ..Status::no_link()
         };
         if let Some(l) = &self.lease {
@@ -310,8 +456,10 @@ impl<L: FrameLink> Stack<L> {
         Ok(())
     }
 
-    /// Start looking `name` up (sinkholed names are refused here and never
-    /// leave the machine).
+    /// Look `name` up (sinkholed names are refused here and never leave
+    /// the machine): from the cache, by joining the same name's lookup
+    /// already in flight, or by a new query (which waits for a free slot
+    /// when all are taken).
     pub fn resolve(&mut self, name: &str) -> Result<Lookup, Refusal> {
         if let Ok(ip) = name.parse::<Ipv4Addr>() {
             return Ok(Lookup::Done(vec![ip]));
@@ -331,36 +479,62 @@ impl<L: FrameLink> Stack<L> {
         if self.lease.as_ref().is_some_and(|l| l.dns.is_empty()) {
             return Err((ErrorKind::Offline, "the lease named no DNS server".into()));
         }
-        let cx = self.iface.context();
-        match self.sockets.get_mut::<dns::Socket>(self.dns).start_query(cx, name, DnsQueryType::A) {
-            Ok(q) => Ok(Lookup::Pending(q)),
-            Err(dns::StartQueryError::NoFreeSlot) => Err((ErrorKind::Busy, "too many lookups".into())),
-            Err(e) => Err((ErrorKind::BadRequest, e.to_string())),
-        }
-    }
-
-    /// The answer to a pending lookup, once there is one.
-    pub fn lookup_result(&mut self, q: dns::QueryHandle) -> Option<Result<Vec<Ipv4Addr>, Refusal>> {
-        match self.sockets.get_mut::<dns::Socket>(self.dns).get_query_result(q) {
-            Err(dns::GetQueryResultError::Pending) => None,
-            Err(dns::GetQueryResultError::Failed) => Some(Err((ErrorKind::NotFound, "no such name".into()))),
-            Ok(addrs) => {
-                let v4: Vec<Ipv4Addr> = addrs
-                    .iter()
-                    .filter_map(|a| match a {
-                        IpAddress::Ipv4(a) => Some(*a),
-                        #[allow(unreachable_patterns)]
-                        _ => None,
-                    })
-                    .collect();
-                Some(if v4.is_empty() { Err((ErrorKind::NotFound, "no IPv4 address".into())) } else { Ok(v4) })
+        let key = dns_key(name);
+        if let Some(r) = self.known(&key) {
+            if r.is_ok() {
+                self.load.dns_cached += 1;
             }
+            return r.map(Lookup::Done);
+        }
+        if self.queries.iter().any(|q| q.name == key) {
+            self.load.dns_shared += 1;
+            return Ok(Lookup::Pending);
+        }
+        if self.queries.len() >= MAX_WAITING {
+            self.load.busy_lookups += 1;
+            if self.load.busy_lookups == 1 {
+                self.log.push(format!("busy: refused a lookup of {name} ({MAX_WAITING} names waiting)"));
+            }
+            return Err((ErrorKind::Busy, "too many lookups".into()));
+        }
+        self.queries.push(Query { name: key, handle: None, since: std::time::Instant::now() });
+        self.poll_queries();
+        if self.queries.last().is_some_and(|q| q.handle.is_none()) {
+            self.load.waited += 1;
+        }
+        Ok(Lookup::Pending)
+    }
+
+    /// A cached answer or a remembered failure for `key`, if unexpired.
+    fn known(&self, key: &str) -> Option<Result<Vec<Ipv4Addr>, Refusal>> {
+        let now = std::time::Instant::now();
+        if let Some((addrs, until)) = self.cache.get(key)
+            && *until > now
+        {
+            return Some(Ok(addrs.clone()));
+        }
+        match self.failed.get(key) {
+            Some((r, until)) if *until > now => Some(Err(r.clone())),
+            _ => None,
         }
     }
 
-    /// Give up on a lookup.
-    pub fn cancel_lookup(&mut self, q: dns::QueryHandle) {
-        self.sockets.get_mut::<dns::Socket>(self.dns).cancel_query(q);
+    /// The answer for `name` once its lookup ([`Self::resolve`] gave
+    /// [`Lookup::Pending`]) has one.
+    pub fn lookup(&mut self, name: &str) -> Option<Result<Vec<Ipv4Addr>, Refusal>> {
+        let key = dns_key(name);
+        if let Some(r) = self.known(&key) {
+            return Some(r);
+        }
+        if self.queries.iter().any(|q| q.name == key) {
+            return None;
+        }
+        // Forgotten (dropped after waiting, or the lease changed): ask again.
+        match self.resolve(name) {
+            Ok(Lookup::Done(addrs)) => Some(Ok(addrs)),
+            Ok(Lookup::Pending) => None,
+            Err(r) => Some(Err(r)),
+        }
     }
 
     /// Start a TCP connection to `ip`:`port`.
@@ -377,11 +551,14 @@ impl<L: FrameLink> Stack<L> {
             return Err((ErrorKind::Blocked, why));
         }
         self.up()?;
-        if self.tcp.len() >= MAX_TCP {
+        if !self.tcp_room() {
+            self.note_busy_tcp(ip, port);
             return Err((ErrorKind::Busy, "too many connections".into()));
         }
-        let mut sock =
-            tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        let mut sock = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; TCP_RX_BUFFER]),
+            tcp::SocketBuffer::new(vec![0; TCP_TX_BUFFER]),
+        );
         sock.set_keep_alive(Some(smoltcp::time::Duration::from_secs(60)));
         let local = self.next_port;
         self.next_port = if local == u16::MAX { FIRST_PORT } else { local + 1 };
@@ -390,7 +567,33 @@ impl<L: FrameLink> Stack<L> {
             .map_err(|e| (ErrorKind::BadRequest, format!("connect: {e}")))?;
         let h = self.sockets.add(sock);
         self.tcp.push(h);
+        self.load.tcp_peak = self.load.tcp_peak.max(self.tcp.len() as u32);
         Ok(h)
+    }
+
+    /// Whether another TCP connection fits now.
+    pub fn tcp_room(&self) -> bool {
+        self.tcp.len() < self.max_tcp
+    }
+
+    /// Allow at most `n` TCP connections (at most [`MAX_TCP`]): tests run
+    /// out of room without opening hundreds.
+    pub fn set_max_tcp(&mut self, n: usize) {
+        self.max_tcp = n.clamp(1, MAX_TCP);
+    }
+
+    /// A connection request waited for room instead of being refused.
+    pub fn note_waited(&mut self) {
+        self.load.waited += 1;
+    }
+
+    /// A connection request gave up waiting for room.
+    pub fn note_busy_tcp(&mut self, ip: Ipv4Addr, port: u16) {
+        self.load.busy_tcp += 1;
+        if self.load.busy_tcp == 1 {
+            let n = self.tcp.len();
+            self.log.push(format!("busy: no room for a connection to {ip}:{port} ({n} connections open)"));
+        }
     }
 
     /// A TCP connection's socket.

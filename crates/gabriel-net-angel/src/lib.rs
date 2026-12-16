@@ -153,4 +153,84 @@ mod tests {
         let summary = super::selftest(&socket).expect("selftest");
         assert!(summary.contains("TLS 1.3"), "{summary}");
     }
+
+    /// One client's connection in a burst: echo `n` bytes, hold the
+    /// connection a little (as a page's connections overlap), close.
+    fn echo_once(socket: &str, host: &str, n: usize) -> Result<(), String> {
+        use std::io::{Read, Write};
+        let net = sovereign_net::Net::at(socket);
+        let mut s = net.connect(host, crate::mock::ECHO_PORT).map_err(|e| format!("connect {host}: {e}"))?;
+        let payload: Vec<u8> = (0..n).map(|i| (i % 253) as u8).collect();
+        s.write_all(&payload).map_err(|e| format!("write {host}: {e}"))?;
+        let mut back = vec![0; n];
+        s.read_exact(&mut back).map_err(|e| format!("read {host}: {e}"))?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.shutdown_write().map_err(|e| format!("shutdown {host}: {e}"))?;
+        let mut rest = Vec::new();
+        s.read_to_end(&mut rest).map_err(|e| format!("read to end {host}: {e}"))?;
+        if back != payload || !rest.is_empty() {
+            return Err(format!("{host}: the echo came back different"));
+        }
+        Ok(())
+    }
+
+    /// A page's burst: many connections at once to more names than there
+    /// are query slots, with fewer TCP connections allowed than clients.
+    /// Each name goes on the wire once (lookups shared, then cached), the
+    /// connections beyond the cap wait for room, and nothing is refused
+    /// `Busy`; a second burst is answered from the cache.
+    #[test]
+    fn a_burst_of_connections_shares_lookups_and_waits_for_room() {
+        use std::time::{Duration, Instant};
+
+        use crate::mock::{MockNet, SimLink};
+        use crate::policy::Policy;
+        use crate::server::Server;
+        use crate::stack::{MAX_QUERIES, Stack};
+
+        const NAMES: usize = MAX_QUERIES + 8;
+        const CLIENTS: usize = 96;
+        const CAP: usize = 8;
+        let socket = format!("gabriel-net-angel-burst-{}", std::process::id());
+        let names: Vec<String> = (0..NAMES).map(|i| format!("cdn{i}.sovereign.internal")).collect();
+        let mut link = SimLink { net: MockNet::with_listeners(CLIENTS) };
+        for n in &names {
+            link.net.add_name(n, crate::mock::SERVER);
+        }
+        let mut stack = Stack::new(link, Policy::builtin());
+        stack.set_max_tcp(CAP);
+        let mut server = Server::bind(&socket, Some(stack)).expect("bind");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server.stack().is_some_and(|s| s.lease().is_none()) {
+            assert!(Instant::now() < deadline, "no DHCP lease");
+            server.run_once(Duration::from_millis(1)).expect("run");
+        }
+        for round in 0..2 {
+            let clients: Vec<_> = (0..CLIENTS)
+                .map(|i| {
+                    let (socket, host) = (socket.clone(), names[i % NAMES].clone());
+                    std::thread::spawn(move || echo_once(&socket, &host, 1000))
+                })
+                .collect();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !clients.iter().all(|c| c.is_finished()) {
+                assert!(Instant::now() < deadline, "round {round}: the burst did not finish in 60 s");
+                server.run_once(Duration::from_millis(1)).expect("run");
+            }
+            let failed: Vec<String> = clients.into_iter().filter_map(|c| c.join().expect("client").err()).collect();
+            assert!(failed.is_empty(), "round {round}: {} of {CLIENTS} failed: {failed:?}", failed.len());
+        }
+        let stack = server.stack().expect("stack");
+        let load = stack.status().load;
+        let asked = &stack.link_ref().net.queries;
+        for n in &names {
+            assert_eq!(asked.iter().filter(|q| *q == n).count(), 1, "{n} asked {asked:?}");
+        }
+        assert_eq!(load.busy_tcp + load.busy_lookups, 0, "{load:?}");
+        assert!(load.tcp_peak as usize <= CAP, "{load:?}");
+        assert!(load.waited > 0, "nothing waited for room: {load:?}");
+        assert!(load.dns_cached as usize >= CLIENTS, "the second burst was not answered from the cache: {load:?}");
+        assert!(load.lookups_peak as usize <= MAX_QUERIES, "{load:?}");
+        assert_eq!(load.lookups, 0, "{load:?}");
+    }
 }
