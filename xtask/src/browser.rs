@@ -38,10 +38,7 @@ pub const REPO: &str = "ZeroAetherion/sovereign-browser";
 /// The pinned release.
 pub const TAG: &str = "v0.4.0";
 /// SHA-256 of the pinned release's `MANIFEST`.
-// DEVELOPMENT BUILD of v0.4.0 from the uncommitted sovereign-browser tree
-// (unpublished): re-pin to the published release, built `--locked` from
-// the pushed Sovereign-OS commit, before any push.
-pub const MANIFEST_SHA256: &str = "11618b9431eace6318fa3c0f6dcb3b7d95cedf9df38dff27de3647ea1f63e19e";
+pub const MANIFEST_SHA256: &str = "2382b1edba8f225b46c7f3cf603182bae20fc369acd7f7c3d0130341a03c5037";
 /// Where its files may go on the image (relative to `/`).
 pub const BINARY: &str = "bin/sovereign-browser";
 /// The browser's data directory on the image (relative to `/`).
