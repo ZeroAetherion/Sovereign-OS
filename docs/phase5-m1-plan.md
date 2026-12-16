@@ -352,6 +352,10 @@ Everything else, and every host test, can be built now.
   the smoke test into the guest's terminal and compared pixel for pixel. The
   stream is written by us from the measured sequences; no vendor output is
   committed.
+  Done 2026-12-16: `xtask/src/tui.rs` (served by `web-serve`, printed by
+  coreutils' `cat` in the desktop terminal, compared with the model's
+  terminal), and its frames are also checked on the host against the
+  SHA-256s in `xtask/testdata/tui-frames.txt`.
 
 ### E. Clipboard: `sovereign-wire` v4 (no kernel dependency)
 

@@ -8,7 +8,7 @@
 //! nettest resolve NAME                   the IPv4 addresses of NAME
 //! nettest connect HOST PORT              open a TCP connection, then close it
 //! nettest echo HOST PORT BYTES           send BYTES to an echo server, compare what comes back
-//! nettest http HOST PORT PATH            plain HTTP GET (body size and checksum)
+//! nettest http HOST PORT PATH [--out F]  plain HTTP GET (body size and checksum; the body to F)
 //! nettest https HOST PORT NAME PATH      HTTP GET over TLS 1.3, certificate checked for NAME
 //!                                        against the TEST-ONLY CA (sovereign-net testing)
 //! nettest policy                         the kernel's blackhole rules (/dev/aetherion-net)
@@ -29,7 +29,7 @@ use sovereign_net::tls::TlsConfig;
 use sovereign_net::{LinkState, Net, Status};
 use sovereign_sdk::net::NetDevice;
 
-const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | http HOST PORT PATH | https HOST PORT NAME PATH | policy | test-ca DIR ADDR";
+const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | http HOST PORT PATH [--out FILE] | https HOST PORT NAME PATH | policy | test-ca DIR ADDR";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,7 +50,11 @@ fn main() -> ExitCode {
             _ => return usage(),
         },
         ["http", host, port, path] => match port.parse() {
-            Ok(port) => http(host, port, path),
+            Ok(port) => http(host, port, path, None),
+            Err(_) => return usage(),
+        },
+        ["http", host, port, path, "--out", file] => match port.parse() {
+            Ok(port) => http(host, port, path, Some(file)),
             Err(_) => return usage(),
         },
         ["https", host, port, name, path] => match port.parse() {
@@ -250,10 +254,13 @@ fn https(host: &str, port: u16, name: &str, path: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn http(host: &str, port: u16, path: &str) -> Result<(), Failure> {
+fn http(host: &str, port: u16, path: &str, out: Option<&str>) -> Result<(), Failure> {
     let mut s = Net::new().connect(host, port).map_err(|e| format!("connect {host}:{port}: {e}"))?;
     let start = Instant::now();
     let body = get(&mut s, host, path)?;
+    if let Some(f) = out {
+        std::fs::write(f, &body).map_err(|e| format!("{f}: {e}"))?;
+    }
     say(&format!(
         "http {host}:{port}{path}: 200, {} bytes, fnv1a {:016x}, {} ms",
         body.len(),

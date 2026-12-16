@@ -28,6 +28,7 @@ mod screen;
 mod secrets;
 mod third_party;
 mod tls_serve;
+mod tui;
 mod user;
 mod web_serve;
 

@@ -350,6 +350,16 @@ impl Model {
         })
     }
 
+    /// The program in the newest terminal window prints `bytes`.
+    pub fn terminal_output(&mut self, bytes: &[u8]) -> Result {
+        let t = self.clients.iter_mut().rev().find_map(|c| match &mut c.app {
+            App::Terminal(t) if t.image(sovereign_terminal::WINDOW).is_some() => Some(t),
+            _ => None,
+        });
+        t.ok_or("model: no terminal window")?.feed(bytes);
+        self.pump()
+    }
+
     /// The program of the newest terminal window ends: it closes the window.
     pub fn end_terminal(&mut self) -> Result {
         let t = self.clients.iter_mut().rev().find_map(|c| match &mut c.app {
@@ -583,7 +593,14 @@ impl Session {
 
     /// The screen must show the model's frame (the clock aside).
     fn expect_screen(&self, s: &mut Smoke, name: &str) -> Result {
+        self.expect_screen_with(s, name, &[])
+    }
+
+    /// As [`Session::expect_screen`], with the live areas in `shown`
+    /// compared too (a terminal whose output the model knows).
+    fn expect_screen_with(&self, s: &mut Smoke, name: &str, shown: &[Rect]) -> Result {
         let want = self.frame();
+        let live: Vec<Rect> = self.m.live_areas().into_iter().filter(|r| !shown.contains(r)).collect();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let shot = s.screenshot(name)?;
@@ -596,7 +613,7 @@ impl Session {
                     want.height()
                 ));
             }
-            match shot.compare(&want, &self.m.live_areas()) {
+            match shot.compare(&want, &live) {
                 Ok(()) => {
                     println!("xtask: smoke  screen '{name}' matches the reference frame");
                     return Ok(());
@@ -1204,6 +1221,7 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         STEP,
         "close the browser",
     )?;
+    tui_steps(s, ds)?;
     osc8_steps(s, ds, &url, &opened)?;
     let from = s.log.len();
     ds.type_text(s, "exit 0\n")?;
@@ -1223,6 +1241,42 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
 /// terminal runs `xdg-open` with its address, the shell starts Sovereign
 /// Browser with it (`app.session.open_url`), compared with a host render;
 /// then the browser closes.
+/// The Claude-Code-style session (`tui`, workstream D) in the focused
+/// terminal: fetched from `web-serve` with `nettest`, printed by
+/// coreutils' `cat`, which then waits on the keyboard (`-`), so the screen
+/// holds the session's last frame; the window's pixels must be the model's
+/// terminal fed the same bytes. Ctrl+D ends `cat`.
+fn tui_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let bin = crate::compat::BIN;
+    let file = "/tmp/tui.vt";
+    let stream = crate::tui::stream();
+    println!("xtask: smoke  terminal: a Claude-Code-style session ({} bytes) printed and compared", stream.len());
+    let from = s.log.len();
+    ds.type_text(
+        s,
+        &format!(
+            "nettest http {} {} {} --out {file} && {bin}/cat {file} -\n",
+            crate::web_serve::ADDR,
+            crate::web_serve::PORT,
+            crate::tui::PATH
+        ),
+    )?;
+    // The session's last write is an OSC 52 marker (the compositor logs it).
+    s.wait_for(
+        from,
+        &[text(&format!("clipboard: {} bytes from '", crate::tui::MARKER.len()))],
+        Duration::from_secs(60),
+        "the session printed (its clipboard marker)",
+    )?;
+    ds.m.terminal_output(&stream)?;
+    let t = ds.d().window_titled(sovereign_terminal::TITLE).ok_or("Terminal is gone (its title?)")?;
+    ds.expect_screen_with(s, "tui-session", &[t.content])?;
+    // Ctrl+D: `cat` reads the end of its input and the shell's prompt is back.
+    ds.chord(s, &["ctrl", "d"], &[keys::LEFTCTRL, 32])?;
+    println!("xtask: smoke  terminal: the session's last frame matches the model's terminal pixel for pixel");
+    Ok(())
+}
+
 fn osc8_steps(s: &mut Smoke, ds: &mut Session, url: &str, opened: &web::Shot) -> Result {
     // coreutils' printf (on every image) clears the screen and prints the
     // link at the top left, then writes a marker to the clipboard (OSC 52):

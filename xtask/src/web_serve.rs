@@ -11,14 +11,15 @@
 //! `target="_blank"` link and a `window.open` popup that reports back to
 //! its opener, each a large block at a fixed place ([`ClickTarget`]).
 //!
-//! And the stand-in CLI's authorization page
+//! And the Claude-Code-style terminal session ([`tui::PATH`]) and the
+//! stand-in CLI's authorization page
 //! ([`oauth_serve::AUTHORIZE_PATH`]).
 //!
 //! Also the HTTP helpers `tls-serve` shares.
 
 use std::io::{self, BufRead, BufReader, Write};
 
-use crate::{Result, browser, oauth_serve};
+use crate::{Result, browser, oauth_serve, tui};
 
 /// The guest address QEMU forwards to this server.
 pub const ADDR: &str = "10.0.2.103";
@@ -208,6 +209,9 @@ fn answer(path: &str) -> Response {
     if let Some(page) = click_page(path) {
         return ("200 OK", "text/html; charset=utf-8", page);
     }
+    if path == tui::PATH {
+        return ("200 OK", "application/octet-stream", tui::stream());
+    }
     match (path, test_page()) {
         (TEST_PATH, Some(page)) => ("200 OK", "text/html; charset=utf-8", page),
         _ => not_found(),
@@ -265,5 +269,6 @@ mod tests {
         assert!(String::from_utf8(answer("/popup.html").2).expect("utf-8").contains("window.opener.postMessage"));
         // The stand-in's authorization page answers here; a bad request is a 400 page.
         assert_eq!(answer(oauth_serve::AUTHORIZE_PATH).0, "400 Bad Request");
+        assert_eq!(answer(tui::PATH).2, tui::stream());
     }
 }

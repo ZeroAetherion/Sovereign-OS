@@ -1,0 +1,6 @@
+# The terminal's frames of xtask/src/tui.rs's session (name, size, SHA-256 of RGB pixels).
+# Rewritten by `SOVEREIGN_BLESS=1 cargo test -p xtask tui` after a deliberate change.
+welcome 968x584 d72005cf897b80ba85ad767034bf0e3f1376fdb1c4f17131505ca3e1d874086e
+thinking 968x584 f6ead5f483922cd327341a386a1d75e21d017ca4acb492f083c5559d851d220d
+tool 968x584 c81d5597337aae60e4871ea5ef1c1f39b6a8cce6c683e0b3c32af42d86178a60
+final 968x584 f876b4498650df3440463f27345b95b69cf9c762b437d7cbb56a36530cb4231f
