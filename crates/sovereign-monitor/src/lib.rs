@@ -359,6 +359,7 @@ impl Monitor {
                 self.image = None;
             }
             Event::Done { id: WINDOW, .. } => self.waiting = false,
+            Event::Configure { id: WINDOW, width, height, .. } => self.configure(width, height),
             Event::Error { message } => return Err(format!("the compositor refused the monitor: {message}")),
             _ => {}
         }
@@ -378,7 +379,34 @@ impl Monitor {
         self.damage = Some(Damage::new(w, h));
         self.log.push(format!("connected: {width}x{height}, font {}", font.name));
         self.out.push(Request::CreateWindow { id: WINDOW, title: TITLE.into(), width: w, height: h });
+        let (min_w, min_h) = self.min_size();
+        self.out.push(Request::Resizable { id: WINDOW, min_width: min_w, min_height: min_h });
         self.out.push(Request::Attach { id: WINDOW, width: w, height: h, stride: w });
+        self.redraw();
+    }
+
+    /// The smallest window: 40 columns, the table's heading and a few rows.
+    fn min_size(&self) -> (u32, u32) {
+        let Some(m) = self.m else { return (1, 1) };
+        let rows = self.heading_row() + 4;
+        ((40 * m.fw + 2 * m.pad) as u32, (rows as i32 * m.fh + 2 * m.pad) as u32)
+    }
+
+    /// The compositor resized the window (maximized, its frame dragged):
+    /// as many columns and rows as fit, the rest of the cell grid blank.
+    fn configure(&mut self, width: u32, height: u32) {
+        let Some(mut m) = self.m else { return };
+        if self.closed || self.image.as_ref().is_some_and(|i| (i.width(), i.height()) == (width, height)) {
+            return;
+        }
+        m.cols = ((width as i32 - 2 * m.pad) / m.fw).max(1) as usize;
+        m.rows = ((height as i32 - 2 * m.pad) / m.fh).max(1) as usize;
+        self.m = Some(m);
+        self.image = Some(Image::new(width, height, BG));
+        self.damage = Some(Damage::new(width, height));
+        self.out.push(Request::Attach { id: WINDOW, width, height, stride: width });
+        self.log.push(format!("resized to {width}x{height} ({} x {} cells)", m.cols, m.rows));
+        self.clamp_scroll();
         self.redraw();
     }
 
@@ -604,13 +632,21 @@ mod tests {
         let mut m = connected();
         let r = m.take_requests();
         assert!(matches!(&r[0], Request::CreateWindow { id: WINDOW, width: 528, height: 464, .. }), "{r:?}");
-        assert!(matches!(r[2], Request::Commit { id: WINDOW, serial: 1, .. }));
+        assert!(matches!(r[1], Request::Resizable { id: WINDOW, min_width: 336, min_height: 304 }), "{r:?}");
+        assert!(matches!(r[3], Request::Commit { id: WINDOW, serial: 1, .. }));
         m.sample(sample(T0, &[]));
         assert!(m.take_requests().is_empty(), "waiting for Done");
         m.handle(Event::Done { id: WINDOW, serial: 1 }).expect("done");
         assert!(matches!(m.take_requests()[..], [Request::Commit { serial: 2, .. }]));
         let img = m.image(WINDOW).expect("image");
         assert!(img.pixels().contains(&ACCENT), "headings drawn");
+        // Resized: an image of exactly that size, more columns and rows.
+        let rows_before = m.visible_rows();
+        m.handle(Event::Configure { id: WINDOW, serial: 1, width: 900, height: 700 }).expect("configure");
+        assert_eq!(m.image(WINDOW).map(|i| (i.width(), i.height())), Some((900, 700)));
+        assert!(m.visible_rows() > rows_before);
+        let r = m.take_requests();
+        assert_eq!(r[0], Request::Attach { id: WINDOW, width: 900, height: 700, stride: 900 });
         m.handle(Event::Closed { id: WINDOW }).expect("closed");
         assert!(m.closed() && m.image(WINDOW).is_none());
     }

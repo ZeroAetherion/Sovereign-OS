@@ -143,10 +143,14 @@ pub const WELCOME: [&str; 11] = [
 pub const NOTES_HINT: &str = "Type here.";
 /// Most characters Notes keeps.
 const NOTES_MAX: usize = 4096;
+/// Notes' smallest size in cells.
+const NOTES_MIN: (u32, u32) = (20, 4);
 
 struct Window {
     id: u32,
     app: App,
+    /// Its size in character cells (Notes: as resized).
+    cells: (u32, u32),
     image: Image,
     text: String,
     damage: Damage,
@@ -323,9 +327,8 @@ impl Shell {
             Event::Button { id, x, y, button: PointerButton::Left, pressed } => {
                 self.pointer(id, Some((x, y)), Some(pressed));
             }
-            // Welcome and Notes have a fixed size (never `Resizable`), so the
-            // compositor never configures them.
-            Event::Button { .. } | Event::Scroll { .. } | Event::Configure { .. } | Event::Paste { .. } => {}
+            Event::Configure { id, width, height, .. } => self.configure(id, width, height),
+            Event::Button { .. } | Event::Scroll { .. } | Event::Paste { .. } => {}
             Event::Closed { id } => self.windows.retain(|w| w.id != id),
             Event::Done { id, .. } => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
@@ -335,6 +338,24 @@ impl Shell {
             Event::Error { message } => return Err(format!("the compositor refused the shell: {message}")),
         }
         Ok(())
+    }
+
+    /// The compositor resized Notes (only Notes is resizable): as many
+    /// cells as fit, the text wrapped again.
+    fn configure(&mut self, id: u32, width: u32, height: u32) {
+        let Some(m) = self.m else { return };
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == id && w.app == App::Notes) else { return };
+        if (w.image.width(), w.image.height()) == (width, height) {
+            return;
+        }
+        w.cells =
+            (((width as i32 - 2 * m.pad) / m.fw).max(1) as u32, ((height as i32 - 2 * m.pad) / m.fh).max(1) as u32);
+        w.image = Image::new(width, height, WINDOW_BG);
+        w.damage = Damage::new(width, height);
+        paint(&m, w);
+        w.damage.add_screen();
+        self.out.push(Request::Attach { id, width, height, stride: width });
+        self.log.push(format!("Notes resized to {width}x{height}"));
     }
 
     /// The pointer over window `id`: at `at` (`None`: it left), with the
@@ -392,6 +413,7 @@ impl Shell {
         let mut win = Window {
             id,
             app,
+            cells: (cols, rows),
             image: Image::new(w, h, WINDOW_BG),
             text: String::new(),
             damage: Damage::new(w, h),
@@ -403,6 +425,13 @@ impl Shell {
         paint(&m, &mut win);
         win.damage.add_screen();
         self.out.push(Request::CreateWindow { id, title: app.title().into(), width: w, height: h });
+        if app == App::Notes {
+            // Notes resizes (maximize, its frame's edges); Welcome keeps
+            // its size, as a dialog does.
+            let (min_w, min_h) =
+                ((NOTES_MIN.0 as i32 * m.fw + 2 * m.pad) as u32, (NOTES_MIN.1 as i32 * m.fh + 2 * m.pad) as u32);
+            self.out.push(Request::Resizable { id, min_width: min_w, min_height: min_h });
+        }
         self.out.push(Request::Attach { id, width: w, height: h, stride: w });
         self.windows.push(win);
     }
@@ -515,7 +544,7 @@ fn paint(m: &Metrics, w: &mut Window) {
         }
         App::Terminal | App::Monitor | App::Files | App::Browser => {}
         App::Notes => {
-            let (cols, rows) = App::Notes.cells();
+            let (cols, rows) = w.cells;
             let (lines, (cx, cy)) = wrap(&w.text, cols as usize, rows as usize);
             if w.text.is_empty() {
                 c.text(m.font, x0 + m.fw / 2, y0, NOTES_HINT, WINDOW_DIM);
@@ -571,7 +600,8 @@ mod tests {
         s.handle(Event::Launch { entry: 2 }).expect("launch");
         let r = s.take_requests();
         assert!(matches!(r[0], Request::CreateWindow { id: 2, .. }));
-        assert!(matches!(r[2], Request::Commit { id: 2, serial: 2, .. }));
+        assert!(matches!(r[1], Request::Resizable { id: 2, .. }), "Notes resizes");
+        assert!(matches!(r[3], Request::Commit { id: 2, serial: 2, .. }));
         for c in "Hi!".chars() {
             key(&mut s, 2, 0, Some(c));
         }
@@ -604,6 +634,15 @@ mod tests {
         assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
         // Welcome ignores typing.
         key(&mut s, 1, 30, Some('a'));
+        assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
+        // Resized: an image of exactly that size, the text kept; Welcome
+        // is never resized.
+        s.take_requests();
+        s.handle(Event::Configure { id: 2, serial: 1, width: 600, height: 300 }).expect("configure");
+        s.handle(Event::Configure { id: 1, serial: 1, width: 600, height: 300 }).expect("not Welcome");
+        let r = s.take_requests();
+        assert_eq!(r[0], Request::Attach { id: 2, width: 600, height: 300, stride: 600 });
+        assert!(!r.iter().any(|r| matches!(r, Request::Attach { id: 1, .. })));
         assert_eq!(s.notes_text(), Some("Hi\nx pasted\nline"));
         // Closed by the user: forgotten, opened afresh next time.
         s.handle(Event::Closed { id: 2 }).expect("closed");

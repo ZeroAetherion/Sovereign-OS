@@ -24,6 +24,15 @@
 //! windows are moved, never resized. Super alone, pressed and released,
 //! opens the Apps menu.
 //!
+//! A resizable window also has a maximize button beside its close button
+//! (a double click on its title bar and Super+Up do the same; the button,
+//! the double click and Super+Down restore it), and its edges and corners
+//! resize it: the pointer turns into a resize arrow there, and a drag asks
+//! the owner for the size under the pointer, one `Configure` at a time
+//! (the next once the owner committed the last), so a slow client is
+//! never flooded; an outline shows the size asked for until it arrives.
+//! The edge opposite the one dragged stays put.
+//!
 //! The Sovereign AI Quick Box ([`crate::quickbox`]) opens with Ctrl+Space
 //! (or the AI / assistant key) as frosted glass above the bar. While it is
 //! open it has the keyboard (the focused window is told it lost it), the
@@ -122,6 +131,10 @@ pub struct WindowInfo {
     pub minimized: bool,
     /// The half it is snapped to.
     pub snapped: Option<Half>,
+    /// Its maximize / restore button (empty: not resizable).
+    pub maximize: Rect,
+    /// Maximized.
+    pub maximized: bool,
 }
 
 struct Window {
@@ -141,6 +154,37 @@ struct Window {
     restore_at: Option<(i32, i32)>,
     /// `Configure`s sent.
     configures: u32,
+    /// Maximized, with the frame to restore.
+    max: Option<Rect>,
+    /// The frames `Configure`s asked for, oldest first: a commit of one's
+    /// size puts the window there.
+    want: Vec<Rect>,
+    /// The content size last configured and not committed yet.
+    asked: Option<(u32, u32)>,
+    /// The frame a drag of its edges wants (outlined until it has it).
+    goal: Option<Rect>,
+}
+
+/// Which edges of a frame a resize drag moves ([`edge`] bits).
+type Edges = u8;
+
+/// The edge bits.
+mod edge {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const TOP: u8 = 4;
+    pub const BOTTOM: u8 = 8;
+}
+
+/// A drag of a window's edges or corner.
+#[derive(Clone, Copy, Debug)]
+struct Sizing {
+    id: u32,
+    edges: Edges,
+    /// The pointer and the frame where it started.
+    x: i32,
+    y: i32,
+    from: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -152,6 +196,10 @@ struct Drag {
     from: Rect,
 }
 
+/// Two presses on a title bar this close together (ms) are a double
+/// click.
+const DOUBLE_CLICK_MS: u64 = 400;
+
 /// What is under a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
@@ -159,9 +207,40 @@ enum Hit {
     Task(u32),
     Bar,
     Close(u32),
+    Maximize(u32),
+    /// A resizable window's edges or corner.
+    Edge(u32, Edges),
     Title(u32),
     Content(u32),
     Desktop,
+}
+
+/// What the cursor looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    /// The arrow.
+    Arrow,
+    /// Left-right (a vertical edge).
+    Horizontal,
+    /// Up-down (a horizontal edge).
+    Vertical,
+    /// Top-left to bottom-right (those corners).
+    Falling,
+    /// Bottom-left to top-right (those corners).
+    Rising,
+}
+
+impl Cursor {
+    fn of(edges: Edges) -> Self {
+        let (h, v) = (edges & (edge::LEFT | edge::RIGHT), edges & (edge::TOP | edge::BOTTOM));
+        match (h, v) {
+            (0, 0) => Self::Arrow,
+            (_, 0) => Self::Horizontal,
+            (0, _) => Self::Vertical,
+            _ if (edges & edge::LEFT != 0) == (edges & edge::TOP != 0) => Self::Falling,
+            _ => Self::Rising,
+        }
+    }
 }
 
 /// The desktop state.
@@ -178,6 +257,13 @@ pub struct Desktop {
     next_id: u32,
     pointer: Pointer,
     drag: Option<Drag>,
+    /// A drag of a window's edges.
+    sizing: Option<Sizing>,
+    /// The cursor's shape now.
+    cursor: Cursor,
+    /// The last press on a title bar (window, time): a second one soon
+    /// after is a double click.
+    title_click: Option<(u32, u64)>,
     /// The window taking pointer events (it got the last `Motion`).
     hover: Option<u32>,
     /// The window a held button belongs to (`None` while buttons are
@@ -250,6 +336,9 @@ impl Desktop {
             next_id: 1,
             pointer: Pointer::new(width, height),
             drag: None,
+            sizing: None,
+            cursor: Cursor::Arrow,
+            title_click: None,
             hover: None,
             grab: None,
             buttons: 0,
@@ -575,6 +664,63 @@ impl Desktop {
         Rect::new(t.right() - t.h, t.y, t.h, t.h)
     }
 
+    /// The maximize / restore button, left of the close button (empty for
+    /// a window that is not resizable).
+    fn max_rect(&self, w: &Window) -> Rect {
+        let c = self.close_rect(w.frame);
+        if w.resizable.is_none() { Rect::new(c.x, c.y, 0, 0) } else { Rect::new(c.x - c.w, c.y, c.w, c.h) }
+    }
+
+    /// How far outside its frame a resizable window's edges can be
+    /// grabbed.
+    const fn grip(&self) -> i32 {
+        let g = self.m.fw / 2;
+        if g < 4 { 4 } else { g }
+    }
+
+    /// The edges of resizable, unmaximized window `w` at `x`, `y` (0: not
+    /// on them): the frame's border and a [`Desktop::grip`]-wide band
+    /// outside it, the corners a little longer along each edge.
+    fn edges_at(&self, w: &Window, x: i32, y: i32) -> Edges {
+        if w.resizable.is_none() || w.max.is_some() || w.minimized {
+            return 0;
+        }
+        let (f, g, b) = (w.frame, self.grip(), self.m.border);
+        let outer = Rect::new(f.x - g, f.y - g, f.w + 2 * g, f.h + 2 * g);
+        let inner = Rect::new(f.x + b, f.y + b, f.w - 2 * b, f.h - 2 * b);
+        if !outer.contains(x, y) || inner.contains(x, y) {
+            return 0;
+        }
+        let corner = 2 * g + b;
+        let mut e = 0;
+        if x < f.x + b {
+            e |= edge::LEFT;
+        }
+        if x >= f.right() - b {
+            e |= edge::RIGHT;
+        }
+        if y < f.y + b {
+            e |= edge::TOP;
+        }
+        if y >= f.bottom() - b {
+            e |= edge::BOTTOM;
+        }
+        if e & (edge::LEFT | edge::RIGHT) != 0 {
+            if y < f.y + corner {
+                e |= edge::TOP;
+            } else if y >= f.bottom() - corner {
+                e |= edge::BOTTOM;
+            }
+        }
+        if e & (edge::TOP | edge::BOTTOM) != 0 {
+            if x < f.x + corner {
+                e |= edge::LEFT;
+            } else if x >= f.right() - corner {
+                e |= edge::RIGHT;
+            }
+        }
+        e
+    }
     const fn content_rect(&self, f: Rect) -> Rect {
         let b = self.m.border;
         Rect::new(f.x + b, f.y + b + self.m.title_h, f.w - 2 * b, f.h - 2 * b - self.m.title_h)
@@ -659,6 +805,11 @@ impl Desktop {
     /// snapped to the other half, put it back where it was.
     fn snap_key(&mut self, id: u32, half: Half) {
         let Some(i) = self.index(id) else { return };
+        if self.windows[i].max.is_some() {
+            let back = self.windows[i].max.unwrap_or(self.windows[i].frame);
+            self.snap(i, half, back);
+            return;
+        }
         let w = &self.windows[i];
         match w.snap {
             Some((h, _)) if h == half => {}
@@ -686,6 +837,9 @@ impl Desktop {
     /// Snap window `i` to `half`, to go back to `back` later (a resizable
     /// window is also asked to fill the half).
     fn snap(&mut self, i: usize, half: Half, back: Rect) {
+        // A maximized window snaps to the half, to go back to its own frame.
+        let back = self.windows[i].max.take().unwrap_or(back);
+        self.set_goal(i, None);
         let to = self.snapped_frame(half, self.windows[i].frame);
         self.windows[i].snap = Some((half, back));
         self.windows[i].restore_at = None;
@@ -725,9 +879,129 @@ impl Desktop {
         }
         let serial = w.configures.wrapping_add(1);
         self.windows[i].configures = serial;
+        self.windows[i].asked = Some(size);
         let (width, height) = size;
         self.send(self.windows[i].id, |cid| Event::Configure { id: cid, serial, width, height });
         true
+    }
+
+    /// Ask the owner of window `i` for frame `to` (its content size; the
+    /// commit of that size puts the window at `to`'s place). Whether it
+    /// was asked.
+    fn configure_to(&mut self, i: usize, to: Rect) -> bool {
+        if !self.configure(i, self.content_of(to)) {
+            return false;
+        }
+        let want = &mut self.windows[i].want;
+        if want.len() >= 8 {
+            want.remove(0);
+        }
+        want.push(to);
+        true
+    }
+
+    /// The work area as a window frame (a maximized window's).
+    const fn max_frame(&self) -> Rect {
+        self.work_area()
+    }
+
+    /// Maximize window `id`, or restore it when it is maximized (the
+    /// button, a double click on the title bar).
+    fn toggle_max(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        if self.windows[i].resizable.is_none() {
+            return;
+        }
+        if self.windows[i].max.is_some() {
+            self.restore_max(i);
+        } else {
+            self.maximize(i);
+        }
+    }
+
+    /// Maximize window `i` (resizable): it fills the work area.
+    fn maximize(&mut self, i: usize) {
+        let w = &self.windows[i];
+        if w.resizable.is_none() || w.max.is_some() {
+            return;
+        }
+        let back = w.snap.map_or(w.frame, |(_, back)| back);
+        self.windows[i].snap = None;
+        self.windows[i].restore_at = None;
+        self.windows[i].max = Some(back);
+        self.set_goal(i, None);
+        let to = self.max_frame();
+        // Up to the corner at once; the size comes with the owner's commit.
+        let at = Rect::new(to.x, to.y, self.windows[i].frame.w, self.windows[i].frame.h);
+        self.move_window(i, at);
+        self.configure_to(i, to);
+        let w = &self.windows[i];
+        self.log.push(format!("maximized '{}'", w.title));
+    }
+
+    /// Give maximized window `i` its frame from before back.
+    fn restore_max(&mut self, i: usize) {
+        let Some(back) = self.windows[i].max.take() else { return };
+        let back = self.fit_frame(back);
+        if !self.configure_to(i, back) {
+            self.move_window(i, back);
+        }
+        let w = &self.windows[i];
+        self.log.push(format!("restored '{}' from maximized", w.title));
+    }
+
+    /// The frame a drag of `edges` from `from` gives with the pointer moved
+    /// by `dx`, `dy`: the opposite edges stay, within the window's minimum,
+    /// the largest content and the work area.
+    fn sized_frame(&self, w: &Window, edges: Edges, from: Rect, dx: i32, dy: i32) -> Rect {
+        let (b, t) = (self.m.border, self.m.title_h);
+        let (min_w, min_h) = w.resizable.unwrap_or((1, 1));
+        let (max_w, max_h) = self.max_content();
+        let (lo_w, hi_w) = (min_w.min(max_w) as i32 + 2 * b, max_w as i32 + 2 * b);
+        let (lo_h, hi_h) = (min_h.min(max_h) as i32 + t + 2 * b, max_h as i32 + t + 2 * b);
+        let a = self.work_area();
+        let (mut l, mut r, mut top, mut bot) = (from.x, from.right(), from.y, from.bottom());
+        if edges & edge::LEFT != 0 {
+            l = (from.x + dx).clamp(r - hi_w, r - lo_w);
+        }
+        if edges & edge::RIGHT != 0 {
+            r = (from.right() + dx).clamp(l + lo_w, l + hi_w);
+        }
+        if edges & edge::TOP != 0 {
+            top = (from.y + dy).clamp((bot - hi_h).max(a.y), bot - lo_h);
+        }
+        if edges & edge::BOTTOM != 0 {
+            bot = (from.bottom() + dy).clamp(top + lo_h, (top + hi_h).min(a.bottom()));
+        }
+        Rect::new(l, top, r - l, bot - top)
+    }
+
+    /// Set (or clear) window `i`'s resize goal, damaging its outline.
+    fn set_goal(&mut self, i: usize, goal: Option<Rect>) {
+        let old = self.windows[i].goal;
+        if old == goal {
+            return;
+        }
+        for r in [old, goal].into_iter().flatten() {
+            self.damage.add(r);
+        }
+        self.windows[i].goal = goal;
+    }
+
+    /// Ask for window `i`'s goal if nothing is asked already; the goal ends
+    /// once the window has it.
+    fn chase_goal(&mut self, i: usize) {
+        let Some(goal) = self.windows[i].goal else { return };
+        if self.content_of(goal) == self.content_of(self.windows[i].frame) {
+            // Its size; the place follows (a drag of the left or top edge).
+            self.move_window(i, goal);
+            self.set_goal(i, None);
+            return;
+        }
+        if self.windows[i].asked.is_none() && !self.configure_to(i, goal) {
+            // Refused (the minimum, the screen): it stays as it is.
+            self.set_goal(i, None);
+        }
     }
 
     fn info(&self, w: &Window) -> WindowInfo {
@@ -740,6 +1014,8 @@ impl Desktop {
             focused: self.top_id() == Some(w.id),
             minimized: w.minimized,
             snapped: w.snap.map(|(h, _)| h),
+            maximize: self.max_rect(w),
+            maximized: w.max.is_some(),
         }
     }
 
@@ -759,10 +1035,54 @@ impl Desktop {
         self.find(id).map(|w| self.info(w))
     }
 
+    /// The cursor's picture and hotspot.
+    fn cursor_picture(&self) -> (&'static [&'static str], i32, i32) {
+        match self.cursor {
+            Cursor::Arrow => (&theme::CURSOR, 0, 0),
+            Cursor::Horizontal => (&theme::CURSOR_HORIZONTAL, 7, 3),
+            Cursor::Vertical => (&theme::CURSOR_VERTICAL, 3, 7),
+            Cursor::Falling => (&theme::CURSOR_FALLING, 5, 5),
+            Cursor::Rising => (&theme::CURSOR_RISING, 5, 5),
+        }
+    }
+
+    /// The cursor's shape now.
+    pub const fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
     /// The software cursor's area.
-    pub const fn cursor_rect(&self) -> Rect {
+    pub fn cursor_rect(&self) -> Rect {
         let s = self.m.cursor_scale;
-        Rect::new(self.pointer.x, self.pointer.y, theme::CURSOR_W * s, theme::CURSOR.len() as i32 * s)
+        let (rows, hx, hy) = self.cursor_picture();
+        let w = rows.iter().map(|r| r.len()).max().unwrap_or(0) as i32;
+        let w = if self.cursor == Cursor::Arrow { theme::CURSOR_W } else { w };
+        Rect::new(self.pointer.x - hx * s, self.pointer.y - hy * s, w * s, rows.len() as i32 * s)
+    }
+
+    /// The shape the cursor should have: a resize arrow over a resizable
+    /// window's edges and while dragging them.
+    fn wanted_cursor(&self) -> Cursor {
+        if let Some(sz) = self.sizing {
+            return Cursor::of(sz.edges);
+        }
+        if self.menu.is_some() || self.drag.is_some() || self.quick.is_some() {
+            return Cursor::Arrow;
+        }
+        match self.hit(self.pointer.x, self.pointer.y) {
+            Hit::Edge(_, e) => Cursor::of(e),
+            _ => Cursor::Arrow,
+        }
+    }
+
+    /// Give the cursor the shape it should have, damaging both pictures.
+    fn refresh_cursor(&mut self) {
+        let want = self.wanted_cursor();
+        if want != self.cursor {
+            self.damage.add(self.cursor_rect());
+            self.cursor = want;
+            self.damage.add(self.cursor_rect());
+        }
     }
 
     // ---- client requests ---------------------------------------------
@@ -788,6 +1108,10 @@ impl Desktop {
             resizable: None,
             restore_at: None,
             configures: 0,
+            max: None,
+            want: Vec::new(),
+            asked: None,
+            goal: None,
         });
         id
     }
@@ -823,16 +1147,37 @@ impl Desktop {
         let size = Rect::new(old.x, old.y, width as i32 + 2 * b, height as i32 + self.m.title_h + 2 * b);
         let w = &mut self.windows[i];
         w.content = Image::new(width, height, theme::WINDOW_BG);
-        let to = match (w.snap, w.restore_at.take()) {
-            (Some((half, _)), _) => self.snapped_frame(half, size),
-            (None, Some((x, y))) => self.fit_frame(Rect::new(x, y, size.w, size.h)),
-            (None, None) => self.fit_frame(size),
+        // The owner answered: the next size may be asked for.
+        w.asked = None;
+        // The frame a Configure asked for with this size, if any.
+        let wanted = w.want.iter().position(|f| (f.w, f.h) == (size.w, size.h)).map(|at| {
+            let f = w.want[at];
+            w.want.drain(..=at);
+            f
+        });
+        let dragged = self.drag.filter(|d| d.id == id);
+        let w = &mut self.windows[i];
+        let to = match (w.snap, dragged, wanted, w.restore_at.take()) {
+            (Some((half, _)), _, _, _) => self.snapped_frame(half, size),
+            // Restored by a drag of the title bar: under the pointer.
+            (None, Some(d), _, _) => {
+                let (px, py) = self.pointer();
+                let dx = d.dx.min(size.w - 2 * self.m.title_h).max(0);
+                self.clamp_frame(Rect::new(px - dx, py - d.dy, size.w, size.h))
+            }
+            (None, None, Some(f), _) => f,
+            (None, None, None, Some((x, y))) => self.fit_frame(Rect::new(x, y, size.w, size.h)),
+            (None, None, None, None) => self.fit_frame(size),
         };
+        if let Some(d) = self.drag.as_mut().filter(|d| d.id == id) {
+            d.dx = self.pointer.x - to.x;
+        }
         self.damage.add(self.outer(old));
         self.damage.add(self.outer(to));
         self.windows[i].frame = to;
         let w = &self.windows[i];
         self.log.push(format!("resized '{}' to {width}x{height} at {},{}", w.title, to.x, to.y));
+        self.chase_goal(i);
         self.update_pointer(false);
     }
 
@@ -1060,6 +1405,12 @@ impl Desktop {
         self.order.retain(|&o| o != id);
         if self.drag.is_some_and(|d| d.id == id) {
             self.drag = None;
+        }
+        if self.sizing.is_some_and(|d| d.id == id) {
+            self.sizing = None;
+        }
+        if let Some(g) = w.goal {
+            self.damage.add(g);
         }
         // A closed window gets no more pointer events (no Leave either).
         if self.hover == Some(id) {
@@ -1295,7 +1646,7 @@ impl Desktop {
     /// is under the pointer. Nobody while the menu is open or a window is
     /// dragged.
     fn pointer_target(&self) -> Option<u32> {
-        if self.menu.is_some() || self.drag.is_some() || self.quick.is_some() {
+        if self.menu.is_some() || self.drag.is_some() || self.sizing.is_some() || self.quick.is_some() {
             return None;
         }
         if self.buttons != 0 {
@@ -1320,6 +1671,7 @@ impl Desktop {
     /// `moved`) moved over. A run of motion reaches a client as one
     /// `Motion`.
     fn update_pointer(&mut self, moved: bool) {
+        self.refresh_cursor();
         let target = self.pointer_target();
         if target != self.hover {
             if let Some(old) = self.hover {
@@ -1356,7 +1708,7 @@ impl Desktop {
             }
             let first = self.buttons == 0;
             // What the press lands on, before it raises or closes anything.
-            let on = if self.menu.is_some() || self.drag.is_some() || self.quick.is_some() {
+            let on = if self.menu.is_some() || self.drag.is_some() || self.sizing.is_some() || self.quick.is_some() {
                 Hit::Desktop
             } else {
                 self.hit(self.pointer.x, self.pointer.y)
@@ -1408,6 +1760,7 @@ impl Desktop {
     fn motion(&mut self, dx: i32, dy: i32) -> bool {
         let old = self.cursor_rect();
         self.pointer.move_by(dx, dy);
+        self.cursor = self.wanted_cursor();
         let new = self.cursor_rect();
         if old == new {
             return false;
@@ -1418,9 +1771,30 @@ impl Desktop {
         if let Some(d) = self.drag
             && let Some(i) = self.index(d.id)
         {
+            if let Some(back) = self.windows[i].max.take() {
+                // Dragged away from maximized: its own size again, under
+                // the pointer at the same share of its width.
+                let f = self.windows[i].frame;
+                let dx = (i64::from(d.dx) * i64::from(back.w) / i64::from(f.w.max(1))) as i32;
+                let to = self.clamp_frame(Rect::new(x - dx, y - d.dy, back.w, back.h));
+                self.log.push(format!("restored '{}' from maximized", self.windows[i].title));
+                if self.configure_to(i, to)
+                    && let Some(dr) = self.drag.as_mut()
+                {
+                    dr.dx = (dx).min(f.w - 1);
+                }
+            }
             let f = self.windows[i].frame;
+            let d = self.drag.unwrap_or(d);
             let to = self.clamp_frame(Rect::new(x - d.dx, y - d.dy, f.w, f.h));
             self.move_window(i, to);
+        }
+        if let Some(sz) = self.sizing
+            && let Some(i) = self.index(sz.id)
+        {
+            let goal = self.sized_frame(&self.windows[i], sz.edges, sz.from, x - sz.x, y - sz.y);
+            self.set_goal(i, Some(goal));
+            self.chase_goal(i);
         }
         if let Some(hover) = self.menu {
             let now = self.menu_entry_at(x, y);
@@ -1444,11 +1818,17 @@ impl Desktop {
                 .map_or(Hit::Bar, |(id, _)| Hit::Task(id));
         }
         for w in self.windows.iter().rev().filter(|w| !w.minimized) {
+            let edges = self.edges_at(w, x, y);
+            if edges != 0 {
+                return Hit::Edge(w.id, edges);
+            }
             if !w.frame.contains(x, y) {
                 continue;
             }
             return if self.close_rect(w.frame).contains(x, y) {
                 Hit::Close(w.id)
+            } else if self.max_rect(w).contains(x, y) {
+                Hit::Maximize(w.id)
             } else if self.title_rect(w.frame).contains(x, y) || !self.content_rect(w.frame).contains(x, y) {
                 // The border drags too.
                 Hit::Title(w.id)
@@ -1496,12 +1876,34 @@ impl Desktop {
                 }
             }
             Hit::Close(id) => self.close(id, true),
+            Hit::Maximize(id) => {
+                self.raise(id);
+                self.toggle_max(id);
+            }
+            Hit::Edge(id, edges) => {
+                self.raise(id);
+                if let Some(i) = self.index(id) {
+                    let from = self.windows[i].frame;
+                    // A snapped window resized by hand is no longer snapped.
+                    self.windows[i].snap = None;
+                    self.sizing = Some(Sizing { id, edges, x, y, from });
+                }
+            }
             Hit::Title(id) => {
                 self.raise(id);
+                let double =
+                    self.title_click.is_some_and(|(w, at)| w == id && self.now.saturating_sub(at) <= DOUBLE_CLICK_MS);
+                if double && self.find(id).is_some_and(|w| w.resizable.is_some()) {
+                    self.title_click = None;
+                    self.toggle_max(id);
+                    return;
+                }
+                self.title_click = Some((id, self.now));
                 if let Some(w) = self.find(id) {
                     // A snapped window dragged away goes back to its own
-                    // place only by another snap and restore.
-                    let from = w.snap.map_or(w.frame, |(_, back)| back);
+                    // place only by another snap and restore; a maximized
+                    // one is restored as it starts to move.
+                    let from = w.max.or(w.snap.map(|(_, back)| back)).unwrap_or(w.frame);
                     self.drag = Some(Drag { id, dx: x - w.frame.x, dy: y - w.frame.y, from });
                 }
             }
@@ -1513,6 +1915,14 @@ impl Desktop {
     /// The left button went up: a drag ends, snapped to a half when the
     /// pointer is on the left or right screen edge.
     fn release(&mut self) {
+        if let Some(sz) = self.sizing.take() {
+            // The goal stays until the owner has committed it.
+            if let Some(w) = self.find(sz.id) {
+                let f = w.goal.unwrap_or(w.frame);
+                self.log.push(format!("sized '{}' by its frame to {}x{}", w.title, f.w, f.h));
+            }
+            return;
+        }
         let Some(d) = self.drag.take() else { return };
         let Some(i) = self.index(d.id) else { return };
         let edge = match self.pointer.x {
@@ -1566,6 +1976,25 @@ impl Desktop {
         if m.alt && p.code == keys::TAB {
             self.swallowed = Some(p.code);
             self.cycle();
+            return;
+        }
+        if m.meta && !(m.ctrl || m.alt) && matches!(p.code, keys::UP | keys::DOWN) {
+            // Super+Up maximizes, Super+Down restores (a maximized or
+            // snapped window).
+            self.swallowed = Some(p.code);
+            if state == KeyState::Pressed
+                && let Some(id) = self.top_id()
+                && let Some(i) = self.index(id)
+            {
+                if p.code == keys::UP {
+                    self.maximize(i);
+                } else if self.windows[i].max.is_some() {
+                    self.restore_max(i);
+                } else if let Some((half, _)) = self.windows[i].snap {
+                    let other = if half == Half::Left { Half::Right } else { Half::Left };
+                    self.snap_key(id, other);
+                }
+            }
             return;
         }
         if m.meta && !(m.ctrl || m.alt) && matches!(p.code, keys::LEFT | keys::RIGHT) {
@@ -1626,8 +2055,15 @@ impl Desktop {
         if let Some(hover) = self.menu {
             self.paint_menu(&mut c, hover);
         }
+        // A window's resize goal, outlined until it has that size.
+        for w in self.windows.iter().filter(|w| !w.minimized) {
+            if let Some(g) = w.goal {
+                c.outline(g, 2, theme::ACCENT);
+            }
+        }
         let s = self.m.cursor_scale;
-        c.mask(self.pointer.x, self.pointer.y, &theme::CURSOR, s, theme::cursor_color);
+        let (rows, hx, hy) = self.cursor_picture();
+        c.mask(self.pointer.x - hx * s, self.pointer.y - hy * s, rows, s, theme::cursor_color);
     }
 
     fn paint_window(&self, c: &mut Canvas<'_>, w: &Window, focused: bool) {
@@ -1638,9 +2074,25 @@ impl Desktop {
         c.fill(t, if focused { theme::TITLE_FOCUSED } else { theme::TITLE });
         let ink = if focused { theme::TEXT } else { theme::TEXT_DIM };
         let ty = t.y + (t.h - m.fh) / 2;
-        c.clipped(Rect::new(t.x, t.y, t.w - t.h, t.h)).text(m.font, t.x + m.pad, ty, &w.title, ink);
+        let mx = self.max_rect(w);
+        let buttons = t.h + mx.w;
+        c.clipped(Rect::new(t.x, t.y, t.w - buttons, t.h)).text(m.font, t.x + m.pad, ty, &w.title, ink);
         let x = self.close_rect(f);
         c.glyph(m.font, x.x + (x.w - m.fw) / 2, ty, '×', ink);
+        if mx.w > 0 {
+            // A square to maximize; two overlapping ones to restore.
+            let side = (m.fh / 2) | 1;
+            let (bx, by) = (mx.x + (mx.w - side) / 2, mx.y + (mx.h - side) / 2);
+            if w.max.is_some() {
+                let k = (side / 4).max(2);
+                c.outline(Rect::new(bx + k, by - k, side, side), 1, ink);
+                c.fill(Rect::new(bx, by, side, side), if focused { theme::TITLE_FOCUSED } else { theme::TITLE });
+                c.outline(Rect::new(bx, by, side, side), 1, ink);
+            } else {
+                c.outline(Rect::new(bx, by, side, side), 1, ink);
+                c.fill(Rect::new(bx, by, side, 2), ink);
+            }
+        }
         let r = self.content_rect(f);
         c.clipped(r).blit(&w.content, r.x, r.y);
     }
@@ -2285,6 +2737,173 @@ mod tests {
         chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
         assert!(d.take_events().iter().all(|(_, e)| !matches!(e, Event::Configure { .. })));
         assert_eq!(d.window(w).expect("open").snapped, Some(Half::Left));
+    }
+
+    /// The `Configure`s sent since the last call.
+    fn configures(d: &mut Desktop) -> Vec<(u32, Event)> {
+        d.take_events().into_iter().filter(|(_, e)| matches!(e, Event::Configure { .. })).collect()
+    }
+
+    /// A resizable window's maximize button, double click and Super+Up /
+    /// Super+Down; a window that is not resizable has none.
+    #[test]
+    fn maximize_and_restore() {
+        let mut d = Desktop::new(1280, 800);
+        let id = notes(&mut d);
+        d.set_resizable(id, 100, 50);
+        let n = d.window(id).expect("open");
+        assert!(n.maximize.w > 0 && n.maximize.right() == n.close.x);
+        let (mw, mh) = d.max_content();
+        configures(&mut d);
+        d.take_log();
+        click(&mut d, n.maximize);
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 1, width: mw, height: mh })]);
+        let w = d.window(id).expect("open");
+        assert!(w.maximized);
+        assert_eq!((w.frame.x, w.frame.y), (0, 0), "to the corner at once");
+        d.resize(id, mw, mh);
+        assert_eq!(d.window(id).expect("open").frame, d.work_area(), "fills the work area");
+        assert_eq!(d.take_log(), ["maximized 'Notes'", &format!("resized 'Notes' to {mw}x{mh} at 0,0")]);
+        // Maximized: no edges to drag.
+        let f = d.window(id).expect("open").frame;
+        assert_eq!(d.hit(f.right() - 1, f.y + 100), Hit::Title(id), "the border, not an edge");
+        assert_eq!(d.hit(f.right() + 1, f.y + 100), Hit::Desktop);
+        // The button again restores the frame from before.
+        let w = d.window(id).expect("open");
+        click(&mut d, w.maximize);
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 2, width: 336, height: 176 })]);
+        d.resize(id, 336, 176);
+        let r = d.window(id).expect("open");
+        assert_eq!((r.frame, r.maximized), (n.frame, false));
+        // A double click on the title bar maximizes (two presses 400 ms
+        // apart at most), Super+Down restores, Super+Up maximizes.
+        let t = r.title;
+        point(&mut d, t.x + 30, t.y + 3);
+        for at in [5_000, 5_300] {
+            d.handle(Input::Button { button: Button::Left, pressed: true }, at);
+            d.handle(Input::Button { button: Button::Left, pressed: false }, at);
+        }
+        assert!(d.window(id).expect("open").maximized);
+        d.resize(id, mw, mh);
+        chord(&mut d, &[keys::LEFTMETA, keys::DOWN]);
+        d.resize(id, 336, 176);
+        assert_eq!(d.window(id).expect("open").frame, n.frame);
+        chord(&mut d, &[keys::LEFTMETA, keys::UP]);
+        d.resize(id, mw, mh);
+        assert!(d.window(id).expect("open").maximized);
+        // Snapped from maximized, Super+Down / the opposite half restore its
+        // own frame.
+        chord(&mut d, &[keys::LEFTMETA, keys::LEFT]);
+        let (hw, hh) = d.half_content(Half::Left);
+        d.resize(id, hw, hh);
+        let s = d.window(id).expect("open");
+        assert_eq!((s.snapped, s.maximized), (Some(Half::Left), false));
+        chord(&mut d, &[keys::LEFTMETA, keys::RIGHT]);
+        d.resize(id, 336, 176);
+        assert_eq!(d.window(id).expect("open").frame, n.frame);
+        // Slow presses are not a double click; Welcome is not resizable.
+        let w = welcome(&mut d);
+        let info = d.window(w).expect("open");
+        assert_eq!(info.maximize.w, 0);
+        configures(&mut d);
+        point(&mut d, info.title.x + 10, info.title.y + 3);
+        for at in [9_000, 9_100] {
+            d.handle(Input::Button { button: Button::Left, pressed: true }, at);
+            d.handle(Input::Button { button: Button::Left, pressed: false }, at);
+        }
+        chord(&mut d, &[keys::LEFTMETA, keys::UP]);
+        assert!(configures(&mut d).iter().all(|(_, e)| !matches!(e, Event::Configure { .. })));
+        assert!(!d.window(w).expect("open").maximized);
+    }
+
+    /// Dragging a resizable window's edges and corners: the cursor turns,
+    /// one `Configure` at a time follows the pointer, the opposite edge
+    /// stays, the minimum holds, and the goal is outlined until it arrives.
+    #[test]
+    fn edges_and_corners_resize() {
+        let mut d = Desktop::new(1280, 800);
+        let id = notes(&mut d);
+        d.set_resizable(id, 100, 50);
+        let n = d.window(id).expect("open");
+        let f = n.frame;
+        configures(&mut d);
+        // The right edge, just outside the frame.
+        point(&mut d, f.right() + 1, f.y + f.h / 2);
+        assert_eq!(d.cursor(), Cursor::Horizontal);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: 40, dy: 0 }, 0);
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 1, width: 376, height: 176 })]);
+        // Until the owner commits, further moves ask for nothing more.
+        d.handle(Input::Motion { dx: 60, dy: 0 }, 0);
+        assert!(configures(&mut d).is_empty());
+        let img = render_full(&d);
+        let goal = Rect::new(f.x, f.y, f.w + 100, f.h);
+        assert_eq!(px(&img, goal.right() - 1, goal.y + 40), theme::ACCENT, "the goal's outline");
+        // The commit of the first size asks for the latest.
+        d.resize(id, 376, 176);
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 2, width: 436, height: 176 })]);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        d.resize(id, 436, 176);
+        let w = d.window(id).expect("open");
+        assert_eq!(w.frame, goal);
+        assert!(configures(&mut d).is_empty());
+        assert!(d.take_log().iter().any(|l| l == &format!("sized 'Notes' by its frame to {}x{}", goal.w, goal.h)));
+        // The top-left corner: the bottom-right one stays; the minimum holds.
+        let f = w.frame;
+        point(&mut d, f.x - 1, f.y - 1);
+        assert_eq!(d.cursor(), Cursor::Falling);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: 1000, dy: 1000 }, 0);
+        let b = d.metrics().border;
+        let t = d.metrics().title_h;
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 3, width: 100, height: 50 })]);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        d.resize(id, 100, 50);
+        let w = d.window(id).expect("open");
+        assert_eq!((w.frame.right(), w.frame.bottom()), (f.right(), f.bottom()));
+        assert_eq!((w.frame.w, w.frame.h), (100 + 2 * b, 50 + t + 2 * b));
+        // The other corners and the bottom edge have their own cursors;
+        // the content's own pixels and the title bar are not edges.
+        let f = w.frame;
+        point(&mut d, f.right(), f.y);
+        assert_eq!(d.cursor(), Cursor::Rising);
+        point(&mut d, f.x + f.w / 2, f.bottom());
+        assert_eq!(d.cursor(), Cursor::Vertical);
+        point(&mut d, f.x + f.w / 2, f.y + t / 2 + b);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        let c = d.window(id).expect("open").content;
+        assert_eq!(d.hit(c.x + 2, c.y + 2), Hit::Content(id));
+        // Welcome is not resizable: its border drags it, no arrow.
+        let wl = welcome(&mut d);
+        let f = d.window(wl).expect("open").frame;
+        point(&mut d, f.x, f.y + f.h / 2);
+        assert_eq!(d.cursor(), Cursor::Arrow);
+        assert_eq!(d.hit(f.x, f.y + f.h / 2), Hit::Title(wl));
+    }
+
+    /// A maximized window dragged by its title bar gets its own size back,
+    /// under the pointer.
+    #[test]
+    fn dragging_a_maximized_window_restores_it() {
+        let mut d = Desktop::new(1280, 800);
+        let id = notes(&mut d);
+        d.set_resizable(id, 100, 50);
+        let n = d.window(id).expect("open");
+        chord(&mut d, &[keys::LEFTMETA, keys::UP]);
+        let (mw, mh) = d.max_content();
+        d.resize(id, mw, mh);
+        configures(&mut d);
+        let t = d.window(id).expect("open").title;
+        point(&mut d, t.x + 640, t.y + 5);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Motion { dx: 10, dy: 200 }, 0);
+        assert_eq!(configures(&mut d), [(OWNER, Event::Configure { id: 2, serial: 2, width: 336, height: 176 })]);
+        d.resize(id, 336, 176);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let w = d.window(id).expect("open");
+        let (px, py) = d.pointer();
+        assert_eq!((w.frame.w, w.frame.h, w.maximized), (n.frame.w, n.frame.h, false));
+        assert!(w.title.contains(px, py), "{:?} under ({px},{py})", w.title);
     }
 
     #[test]

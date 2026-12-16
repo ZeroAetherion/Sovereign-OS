@@ -63,6 +63,29 @@ pub struct Shot {
     pub sha256: String,
     /// The window title it set (empty: the default title).
     pub title: String,
+    /// The browser's log lines (without the `sovereign-browser: ` prefix).
+    pub log: Vec<String>,
+}
+
+impl Shot {
+    /// The window coordinates of the last logged click whose line starts
+    /// with `what` (`clicked the page at X,Y (window A,B)`, `clicked the
+    /// close button of tab N (window A,B)`): the same click on a desktop.
+    pub fn clicked(&self, what: &str) -> Option<(i32, i32)> {
+        let line = self.log.iter().rev().find(|l| l.starts_with(what))?;
+        let (a, b) = line.rsplit_once("(window ")?.1.strip_suffix(')')?.split_once(',')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    }
+
+    /// The title as the window shows it.
+    pub fn window_title(&self) -> String {
+        if self.title.is_empty() { TITLE.to_string() } else { self.title.clone() }
+    }
+}
+
+/// The address the click test types into the address bar.
+pub fn click_address() -> String {
+    format!("{}{}", web_serve::ADDR, web_serve::CLICK_PATH)
 }
 
 /// The test service at `host:port`, as QEMU's `guestfwd` routes it.
@@ -220,7 +243,8 @@ pub fn render(screen: (u32, u32), addresses: &[String]) -> Result<Shot> {
         }
     }
     let _ = std::fs::rename(&out, out_dir().join(format!("browser-ref-{}.ppm", &sha256[..16])));
-    Ok(Shot { image, sha256, title })
+    let log = text.lines().filter_map(|l| l.strip_prefix("sovereign-browser: ")).map(str::to_string).collect();
+    Ok(Shot { image, sha256, title, log })
 }
 
 #[cfg(test)]
@@ -235,6 +259,25 @@ mod tests {
         assert_eq!(sha, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         assert_eq!(title, "A \"b\" - S");
         assert_eq!(parse_headless("sovereign-browser: headless 1x1 sha256 ab title \"\""), None);
+    }
+
+    #[test]
+    fn clicks_from_the_log() {
+        let shot = Shot {
+            image: Image::new(1, 1, 0),
+            sha256: String::new(),
+            title: String::new(),
+            log: vec![
+                "clicked the page at 1,2 (window 3,4)".into(),
+                "clicked the page at 220,72 (window 220,124)".into(),
+                "clicked the close button of tab 3 (window 500,17)".into(),
+            ],
+        };
+        assert_eq!(shot.clicked("clicked the page at 220,72 "), Some((220, 124)));
+        assert_eq!(shot.clicked("clicked the page"), Some((220, 124)), "the last one");
+        assert_eq!(shot.clicked("clicked the close button of tab 3"), Some((500, 17)));
+        assert_eq!(shot.clicked("nothing"), None);
+        assert_eq!(shot.window_title(), TITLE);
     }
 
     #[test]
@@ -260,5 +303,55 @@ mod tests {
         let h = render((1280, 800), &[https_address()]).expect("over TLS");
         assert_eq!(h.title, t.title);
         assert_ne!(h.sha256, t.sha256, "the address bars differ");
+    }
+
+    /// The click test on the host: an ordinary link, a `target="_blank"`
+    /// link and a `window.open` popup that reports back to its opener.
+    #[test]
+    #[ignore = "runs the pinned browser"]
+    fn the_click_test_with_the_pinned_binary() {
+        use web_serve::ClickTarget;
+        let at = |t: ClickTarget| format!("@click={},{}", t.point().0, t.point().1);
+        let page = vec!["sovereign:start".to_string(), click_address()];
+        let with = |more: &[String]| -> Shot {
+            let mut s = page.clone();
+            s.extend_from_slice(more);
+            let shot = render((1280, 800), &s).expect("render");
+            eprintln!("{s:?}: {:?}\n{}", shot.title, shot.log.join("\n"));
+            shot
+        };
+        let p = with(&[]);
+        assert_eq!(p.title, "Click test - Sovereign Browser");
+        let l = with(&[at(ClickTarget::Link)]);
+        assert_eq!(l.title, "Clicked: an ordinary link - Sovereign Browser");
+        let b = with(&[at(ClickTarget::Blank)]);
+        assert!(b.log.iter().any(|l| l == "tab 2 opened by tab 1"), "{:?}", b.log);
+        assert_eq!(b.title, "Opened: a target=_blank link - Sovereign Browser");
+        let w = with(&[at(ClickTarget::Popup)]);
+        assert!(w.log.iter().any(|l| l == "tab 2 opened by tab 1"), "{:?}", w.log);
+        assert_eq!(w.title, "Popup: window.opener kept - Sovereign Browser");
+        // The smoke test's sequence: a tab closed by its button, the popup,
+        // Ctrl+W, the link, new sizes, Ctrl+W on the last tab.
+        let mut seq = vec![at(ClickTarget::Blank), "@close=2".into(), at(ClickTarget::Popup), "@ctrl=w".into()];
+        let o = with(&seq);
+        assert!(o.clicked("clicked the close button of tab 2").is_some(), "{:?}", o.log);
+        assert_eq!(o.title, "Click test: the popup reported back - Sovereign Browser");
+        seq.extend([at(ClickTarget::Link), "@size=1240x700".into()]);
+        let m = with(&seq);
+        assert_eq!((m.image.width(), m.image.height()), (1240, 700));
+        assert_eq!(m.title, "Clicked: an ordinary link - Sovereign Browser");
+        seq.push("@size=1024x640".into());
+        let r = with(&seq);
+        let l = with(&[
+            at(ClickTarget::Blank),
+            "@close=2".into(),
+            at(ClickTarget::Popup),
+            "@ctrl=w".into(),
+            at(ClickTarget::Link),
+        ]);
+        assert_eq!(r.sha256, l.sha256, "back at its first size, as before");
+        // The link after Ctrl+W navigates in place (no Ctrl left down).
+        let after = l.log.iter().rposition(|x| x.starts_with("clicked the page at 220,72")).expect("clicked");
+        assert!(!l.log[after..].iter().any(|x| x.contains("opened by tab")), "{:?}", l.log);
     }
 }

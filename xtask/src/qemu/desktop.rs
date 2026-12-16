@@ -42,7 +42,7 @@ use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
 use super::{Expect, SH_READY, Smoke, text, web};
 use crate::screen::write_ppm;
-use crate::{Result, ai_mock, out_dir};
+use crate::{Result, ai_mock, out_dir, web_serve};
 
 /// The compositor's ready line.
 pub const READY: &str = "sovereign-compositor: ready ";
@@ -117,6 +117,10 @@ struct Replay {
     dirty: bool,
     waiting: bool,
     serial: u32,
+    /// The size its surface has.
+    attached: (u32, u32),
+    /// The size the compositor last configured (`Configure`).
+    configured: Option<(u32, u32)>,
 }
 
 impl Replay {
@@ -129,6 +133,8 @@ impl Replay {
             dirty: false,
             waiting: false,
             serial: 0,
+            attached: (0, 0),
+            configured: None,
         };
         r.show(first);
         r
@@ -138,6 +144,13 @@ impl Replay {
     fn show(&mut self, shot: &web::Shot) {
         self.image = Some(shot.image.clone());
         self.dirty = true;
+        let size = (shot.image.width(), shot.image.height());
+        if self.open && size != self.attached {
+            // A frame at a configured size: the browser attaches a new surface.
+            let (width, height) = size;
+            self.out.push(Request::Attach { id: web::WINDOW, width, height, stride: width });
+            self.attached = size;
+        }
         let title = if shot.title.is_empty() { web::TITLE } else { shot.title.as_str() };
         if title != self.title {
             self.title = title.to_string();
@@ -162,6 +175,12 @@ impl Replay {
         (id == web::WINDOW).then_some(self.image.as_ref()).flatten()
     }
 
+    /// The browser closes its window itself (its last tab closed).
+    fn close(&mut self) {
+        self.out.push(Request::Destroy { id: web::WINDOW });
+        (self.image, self.open, self.dirty) = (None, false, false);
+    }
+
     fn handle(&mut self, ev: Event) -> Result {
         match ev {
             Event::Welcome { .. } if !self.open => {
@@ -176,7 +195,9 @@ impl Replay {
                     self.out.push(Request::SetTitle { id: web::WINDOW, title: self.title.clone() });
                 }
                 (self.open, self.dirty) = (true, true);
+                self.attached = (width, height);
             }
+            Event::Configure { id: web::WINDOW, width, height, .. } => self.configured = Some((width, height)),
             Event::Done { id: web::WINDOW, .. } => self.waiting = false,
             Event::Closed { id: web::WINDOW } => self.image = None,
             Event::Error { message } => return Err(format!("model browser refused: {message}")),
@@ -239,6 +260,10 @@ pub struct Model {
     ai_requests: Vec<AiRequest>,
     /// What the next browser the shell starts shows first.
     browser_first: Option<web::Shot>,
+    /// The model's clock (ms): a second passes at every button press, so
+    /// two presses are never a double click, as on the guest, where the
+    /// test's clicks are seconds apart.
+    now: u64,
 }
 
 impl Model {
@@ -251,6 +276,7 @@ impl Model {
             log: Vec::new(),
             ai_requests: Vec::new(),
             browser_first: None,
+            now: 0,
         };
         m.connect(App::Shell(Shell::new()));
         // The shell keeps the file manager running from the start; it has
@@ -356,6 +382,26 @@ impl Model {
         self.pump()
     }
 
+    fn browser_mut(&mut self) -> Result<&mut Replay> {
+        let b = self.clients.iter_mut().rev().find_map(|c| match &mut c.app {
+            App::Browser(b) if b.image.is_some() => Some(b),
+            _ => None,
+        });
+        b.ok_or_else(|| "model: no browser window".into())
+    }
+
+    /// The size the compositor last configured the newest browser window
+    /// to.
+    pub fn browser_configured(&mut self) -> Result<Option<(u32, u32)>> {
+        Ok(self.browser_mut()?.configured)
+    }
+
+    /// The newest browser closes its window (its last tab closed).
+    pub fn browser_close(&mut self) -> Result {
+        self.browser_mut()?.close();
+        self.pump()
+    }
+
     /// Exchange messages until every side is idle.
     fn pump(&mut self) -> Result {
         for _ in 0..1000 {
@@ -432,7 +478,11 @@ impl Model {
 
     /// Apply one input event.
     pub fn input(&mut self, i: Input) -> Result {
-        self.d.handle(i, 0);
+        if matches!(i, Input::Button { pressed: true, .. }) {
+            self.now += 1000;
+            self.server.set_now(self.now);
+        }
+        self.d.handle(i, self.now);
         self.pump()
     }
 
@@ -588,6 +638,12 @@ impl Session {
         self.input(Input::Button { button: Button::Left, pressed })
     }
 
+    /// Press and release the left button where the pointer is.
+    fn click_here(&mut self, s: &mut Smoke) -> Result {
+        self.button(s, true)?;
+        self.button(s, false)
+    }
+
     fn click_on(&mut self, s: &mut Smoke, r: Rect) -> Result {
         self.move_to(s, r.x + r.w / 2, r.y + r.h / 2)?;
         self.button(s, true)?;
@@ -686,6 +742,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
     files_steps(s, &mut ds)?;
     browser_steps(s, &mut ds)?;
     xdg_open_steps(s, &mut ds)?;
+    browser_click_steps(s, &mut ds)?;
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -1098,6 +1155,258 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.m.end_terminal()?;
     ds.expect_screen(s, "xdg-open-closed")?;
     println!("xtask: smoke  xdg-open: the shell started Sovereign Browser with the address (app.session.open_url)");
+    Ok(())
+}
+
+/// Linux key codes the click test presses.
+mod bkeys {
+    pub const L: u16 = 38;
+    pub const W: u16 = 17;
+}
+
+/// Sovereign Browser's clicks, new windows, tabs and window sizes, each
+/// screen compared with a host render of the same steps (`web-serve`'s
+/// click page; the pointer goes where the host run's log says it
+/// clicked):
+///
+/// 1. a `target="_blank"` link opens tab 2 after its opener;
+/// 2. the tab's × closes it;
+/// 3. a `window.open` popup (as a sign-in page opens) opens tab 2 with
+///    `window.opener` kept: it posts back and the opener's title changes;
+/// 4. Ctrl+W closes it;
+/// 5. an ordinary link navigates;
+/// 6. the compositor's maximize button maximizes the window and the
+///    browser repaints at the new size; restore; a drag on the right edge
+///    narrows it;
+/// 7. Ctrl+W on the last tab closes the window.
+fn browser_click_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    use web_serve::ClickTarget;
+    let d = ds.d().size();
+    let screen = (d.0 as u32, d.1 as u32);
+    let mut steps = vec!["sovereign:start".to_string()];
+    let start = web::render(screen, &steps)?;
+    let mut render = |step: String| -> Result<web::Shot> {
+        steps.push(step);
+        web::render(screen, &steps)
+    };
+    let at = |t: ClickTarget| format!("@click={},{}", t.point().0, t.point().1);
+    let typed = web::click_address();
+    let url = |path: &str| format!("http://{}{path}", web_serve::ADDR);
+    ds.m.browser_starts_with(start);
+    let from = s.log.len();
+    from_menu(s, ds, "Browser")?;
+    s.wait_for(
+        from,
+        &[line_of("launch 'Browser'"), text("sovereign-browser: shown sovereign:start (")],
+        Duration::from_secs(90),
+        "Sovereign Browser from the Apps menu again",
+    )?;
+
+    // The click page.
+    let page = render(typed.clone())?;
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, bkeys::L])?;
+    for _ in 0.."sovereign:start".len() {
+        ds.chord(s, &["backspace"], &[keys::BACKSPACE])?;
+    }
+    ds.type_text(s, &format!("{typed}\n"))?;
+    s.wait_for(
+        from,
+        &[text(&format!("sovereign-browser: shown {} (", url(web_serve::CLICK_PATH)))],
+        Duration::from_secs(60),
+        "the click page",
+    )?;
+    ds.m.browser_show(&page)?;
+    let title = page.window_title();
+    let w = ds.d().window_titled(&title).ok_or("the click page's window is not in the model")?;
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "click-page")?;
+    let content = w.content;
+    let on_page = |shot: &web::Shot, what: &str| -> Result<(i32, i32)> {
+        let (x, y) = shot.clicked(what).ok_or_else(|| format!("the host run logged no {what:?}"))?;
+        Ok((content.x + x, content.y + y))
+    };
+
+    // 1. target="_blank": tab 2, after its opener.
+    let blank = render(at(ClickTarget::Blank))?;
+    let (x, y) = on_page(&blank, "clicked the page at ")?;
+    let from = s.log.len();
+    ds.move_to(s, x, y)?;
+    ds.click_here(s)?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-browser: tab 2 opened by tab 1"),
+            text(&format!("sovereign-browser: shown {} (", url("/blank.html"))),
+        ],
+        Duration::from_secs(60),
+        "a target=_blank link opens a tab",
+    )?;
+    ds.m.browser_show(&blank)?;
+    ds.expect_screen(s, "click-blank")?;
+
+    // 2. Its ×.
+    let closed = render("@close=2".into())?;
+    let (x, y) = on_page(&closed, "clicked the close button of tab 2")?;
+    let from = s.log.len();
+    ds.move_to(s, x, y)?;
+    ds.click_here(s)?;
+    s.wait_for(from, &[text("sovereign-browser: tab 2 closed")], STEP, "the tab's close button")?;
+    ds.m.browser_show(&closed)?;
+    ds.expect_screen(s, "click-tab-closed")?;
+
+    // 3. window.open: a tab with window.opener.
+    let popup = render(at(ClickTarget::Popup))?;
+    if popup.title != "Popup: window.opener kept - Sovereign Browser" {
+        return Err(format!("the host run's popup: {:?}", popup.title));
+    }
+    let (x, y) = on_page(&popup, "clicked the page at ")?;
+    let from = s.log.len();
+    ds.move_to(s, x, y)?;
+    ds.click_here(s)?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-browser: tab 2 opened by tab 1"),
+            text(&format!("sovereign-browser: shown {} (", url("/popup.html"))),
+        ],
+        Duration::from_secs(60),
+        "a window.open popup opens a tab",
+    )?;
+    if s.log.since(from).contains("blocked a popup") {
+        return Err("the browser blocked a popup the person clicked for".into());
+    }
+    ds.m.browser_show(&popup)?;
+    ds.expect_screen(s, "click-popup")?;
+
+    // 4. Ctrl+W closes it; tab 1 shows the popup's message.
+    let back = render("@ctrl=w".into())?;
+    if back.title != "Click test: the popup reported back - Sovereign Browser" {
+        return Err(format!("the host run's opener after the popup: {:?}", back.title));
+    }
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "w"], &[keys::LEFTCTRL, bkeys::W])?;
+    s.wait_for(from, &[text("sovereign-browser: tab 2 closed")], STEP, "Ctrl+W")?;
+    ds.m.browser_show(&back)?;
+    ds.expect_screen(s, "click-opener")?;
+
+    // 5. An ordinary link.
+    let link = render(at(ClickTarget::Link))?;
+    let (x, y) = on_page(&link, "clicked the page at ")?;
+    let from = s.log.len();
+    ds.move_to(s, x, y)?;
+    ds.click_here(s)?;
+    s.wait_for(
+        from,
+        &[text(&format!("sovereign-browser: shown {} (", url("/clicked.html")))],
+        Duration::from_secs(60),
+        "an ordinary link",
+    )?;
+    // In the same tab: the page was not left believing Ctrl is down after
+    // Ctrl+W (that made every click a Ctrl+click on the 9800X3D).
+    if s.log.since(from).contains("opened by tab")
+        || link.log.iter().filter(|l| l.contains("opened by tab")).count() != 2
+    {
+        return Err("the ordinary link opened a tab (a Ctrl+click after a shortcut)".into());
+    }
+    ds.m.browser_show(&link)?;
+    ds.expect_screen(s, "click-link")?;
+    println!(
+        "xtask: smoke  browser clicks: an ordinary link, a target=_blank link and a window.open popup (window.opener kept) opened as on the host, a tab closed by its button and by Ctrl+W"
+    );
+
+    // 6. Maximize, restore, a drag on the right edge.
+    let title = link.window_title();
+    let w = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?;
+    let (normal_w, normal_h) = (w.content.w as u32, w.content.h as u32);
+    let from = s.log.len();
+    ds.click_on(s, w.maximize)?;
+    let (mw, mh) = ds.m.browser_configured()?.ok_or("the model did not configure the browser")?;
+    s.wait_for(
+        from,
+        &[line_of(&format!("maximized '{title}'")), text(&format!("sovereign-browser: resized to {mw}x{mh}"))],
+        STEP,
+        "the maximize button",
+    )?;
+    let max = render(format!("@size={mw}x{mh}"))?;
+    ds.m.browser_show(&max)?;
+    // Off the page (on the compositor's title bar): no hover anywhere.
+    let w = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?;
+    if !w.maximized {
+        return Err("the model's browser is not maximized".into());
+    }
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "browser-maximized")?;
+
+    let from = s.log.len();
+    ds.click_on(s, w.maximize)?;
+    if ds.m.browser_configured()? != Some((normal_w, normal_h)) {
+        return Err(format!(
+            "the model restored the browser to {:?}, not {normal_w}x{normal_h}",
+            ds.m.browser_configured()?
+        ));
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of(&format!("restored '{title}' from maximized")),
+            text(&format!("sovereign-browser: resized to {normal_w}x{normal_h}")),
+        ],
+        STEP,
+        "the restore button",
+    )?;
+    let restored = render(format!("@size={normal_w}x{normal_h}"))?;
+    ds.m.browser_show(&restored)?;
+    let w = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?;
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "browser-restored")?;
+
+    let edge = (w.frame.right() - 1, w.frame.y + w.frame.h / 2);
+    let from = s.log.len();
+    ds.move_to(s, edge.0, edge.1)?;
+    ds.button(s, true)?;
+    ds.move_to(s, edge.0 - 160, edge.1)?;
+    ds.button(s, false)?;
+    // The window keeps its frame (a goal outline shows the new one) until
+    // the browser commits the size the compositor asked for.
+    let (nw, nh) = ds.m.browser_configured()?.ok_or("the model did not configure the browser")?;
+    if (nw, nh) != (normal_w - 160, normal_h) {
+        return Err(format!("the model's drag sized the browser to {nw}x{nh}"));
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of(&format!("sized '{title}' by its frame to {}x", w.frame.w - 160)),
+            text(&format!("sovereign-browser: resized to {nw}x{nh}")),
+        ],
+        STEP,
+        "a drag on the right edge",
+    )?;
+    let narrow = render(format!("@size={nw}x{nh}"))?;
+    ds.m.browser_show(&narrow)?;
+    let w = ds.d().window_titled(&title).ok_or("the browser window is gone from the model")?;
+    if (w.content.w as u32, w.content.h as u32) != (nw, nh) {
+        return Err(format!("the model's browser window is {}x{} after its commit", w.content.w, w.content.h));
+    }
+    ds.expect_screen(s, "browser-narrowed")?;
+    println!(
+        "xtask: smoke  browser window: maximized to {mw}x{mh}, restored to {normal_w}x{normal_h}, narrowed by its edge to {nw}x{nh}, each repainted as on the host"
+    );
+
+    // 7. Ctrl+W on the last tab closes the window.
+    let from = s.log.len();
+    ds.chord(s, &["ctrl", "w"], &[keys::LEFTCTRL, bkeys::W])?;
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-browser: closing the window: the last tab was closed"),
+            line_of(&format!("closed '{title}'")),
+        ],
+        STEP,
+        "Ctrl+W on the last tab",
+    )?;
+    ds.m.browser_close()?;
+    ds.expect_screen(s, "browser-click-closed")?;
     Ok(())
 }
 
@@ -1720,6 +2029,52 @@ mod tests {
         m.input(Input::Motion { dx: r.x + r.w / 2 - px, dy: r.y + r.h / 2 - py }).expect("move");
         m.input(Input::Button { button: Button::Left, pressed: true }).expect("press");
         m.input(Input::Button { button: Button::Left, pressed: false }).expect("release");
+    }
+
+    fn shot(w: u32, h: u32, title: &str, colour: u32) -> web::Shot {
+        web::Shot { image: Image::new(w, h, colour), sha256: String::new(), title: title.into(), log: Vec::new() }
+    }
+
+    /// The browser stand-in follows the compositor's sizes: maximize,
+    /// restore and an edge drag configure it, a frame of that size
+    /// attaches a new surface, and it closes its window itself.
+    #[test]
+    fn model_browser_sizes_and_closes() {
+        let mut m = Model::new(1280, 800).expect("model");
+        m.browser_for_program(&shot(1024, 640, "Page - Sovereign Browser", 0xff20_4060)).expect("browser");
+        let title = "Page - Sovereign Browser";
+        let w = m.d.window_titled(title).expect("browser window");
+        assert!(w.maximize.w > 0, "the browser is resizable");
+        let normal = (w.content.w as u32, w.content.h as u32);
+        assert_eq!(normal, (1024, 640));
+        click(&mut m, w.maximize);
+        let (mw, mh) = m.browser_configured().expect("browser").expect("configured");
+        assert!(mw > 1024 && mh > 640, "{mw}x{mh}");
+        m.browser_show(&shot(mw, mh, title, 0xff40_6080)).expect("show");
+        let w = m.d.window_titled(title).expect("browser window");
+        assert!(w.maximized);
+        assert_eq!((w.content.w as u32, w.content.h as u32), (mw, mh));
+        click(&mut m, w.maximize);
+        assert_eq!(m.browser_configured().expect("browser"), Some(normal));
+        m.browser_show(&shot(normal.0, normal.1, title, 0xff20_4060)).expect("show");
+        let w = m.d.window_titled(title).expect("browser window");
+        assert!(!w.maximized);
+        // A drag of the right edge, 160 pixels to the left.
+        let (px, py) = m.d.pointer();
+        let (ex, ey) = (w.frame.right() - 1, w.frame.y + w.frame.h / 2);
+        m.input(Input::Motion { dx: ex - px, dy: ey - py }).expect("move");
+        m.input(Input::Button { button: Button::Left, pressed: true }).expect("press");
+        m.input(Input::Motion { dx: -160, dy: 0 }).expect("drag");
+        m.input(Input::Button { button: Button::Left, pressed: false }).expect("release");
+        let size = m.browser_configured().expect("browser").expect("configured");
+        assert_eq!(size, (normal.0 - 160, normal.1));
+        assert_eq!(m.d.window_titled(title).expect("window").content.w as u32, normal.0, "until the commit");
+        m.browser_show(&shot(size.0, size.1, title, 0xff20_4060)).expect("show");
+        assert_eq!(m.d.window_titled(title).expect("window").content.w as u32, size.0);
+        assert!(m.take_log().iter().any(|l| l.starts_with(&format!("sized '{title}' by its frame to "))));
+        m.browser_close().expect("close");
+        assert!(m.d.window_titled(title).is_none());
+        assert!(m.take_log().iter().any(|l| l == &format!("closed '{title}'")));
     }
 
     /// Files from the Apps menu opens the file manager's window (the shell

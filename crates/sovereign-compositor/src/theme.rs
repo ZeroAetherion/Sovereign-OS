@@ -129,6 +129,50 @@ pub const CURSOR: [&str; 17] = [
     "     X..X",
     "      XX",
 ];
+/// The resize cursors (hotspot in the middle): left-right,
+pub const CURSOR_HORIZONTAL: [&str; 7] = [
+    "   X       X   ",
+    "  XX       XX  ",
+    " X.XXXXXXXXX.X ",
+    "X.............X",
+    " X.XXXXXXXXX.X ",
+    "  XX       XX  ",
+    "   X       X   ",
+];
+/// up-down,
+pub const CURSOR_VERTICAL: [&str; 15] = [
+    "   X   ", "  X.X  ", " X...X ", "XXX.XXX", "  X.X  ", "  X.X  ", "  X.X  ", "  X.X  ", "  X.X  ", "  X.X  ",
+    "  X.X  ", "XXX.XXX", " X...X ", "  X.X  ", "   X   ",
+];
+/// top-left to bottom-right,
+pub const CURSOR_FALLING: [&str; 11] = [
+    "XXXXX      ",
+    "X...X      ",
+    "X..X       ",
+    "X.X.X      ",
+    "XX X.X     ",
+    "    X.X    ",
+    "     X.X XX",
+    "      X.X.X",
+    "       X..X",
+    "      X...X",
+    "      XXXXX",
+];
+/// bottom-left to top-right.
+pub const CURSOR_RISING: [&str; 11] = [
+    "      XXXXX",
+    "      X...X",
+    "       X..X",
+    "      X.X.X",
+    "     X.X XX",
+    "    X.X    ",
+    "XX X.X     ",
+    "X.X.X      ",
+    "X..X       ",
+    "X...X      ",
+    "XXXXX      ",
+];
+
 /// Cursor picture width in cells.
 pub const CURSOR_W: i32 = 11;
 
