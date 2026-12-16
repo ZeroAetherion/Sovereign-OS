@@ -686,9 +686,10 @@ fn line_of(what: &str) -> Expect {
 
 /// Boot lands on the desktop: drag a window, open Notes from the Apps menu,
 /// type, Alt+Tab, close a window, then Ctrl+Alt+Backspace to the console.
-/// Returns what `stty size` printed in the snapped terminal (`ROWS COLS`),
-/// for the console to check in the file it wrote.
-pub fn first_session(s: &mut Smoke) -> Result<String> {
+/// Returns the files `stty size` wrote in the snapped and the maximized
+/// terminal with the line each must hold (`ROWS COLS`), for the console
+/// to check.
+pub fn first_session(s: &mut Smoke) -> Result<Vec<(&'static str, String)>> {
     let mut ds = Session::start(s, 0)?;
     ds.expect_screen(s, "desktop")?;
     ai_steps(s, &mut ds)?;
@@ -738,7 +739,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
     s.wait_for(from, &[line_of("closed 'Notes'")], STEP, "close button")?;
     ds.expect_screen(s, "closed")?;
 
-    let snapped_size = apps_steps(s, &mut ds)?;
+    let tty_sizes = apps_steps(s, &mut ds)?;
     files_steps(s, &mut ds)?;
     browser_steps(s, &mut ds)?;
     xdg_open_steps(s, &mut ds)?;
@@ -765,7 +766,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
     )?;
     no_console_leak(&s.log.since(typed_from))?;
     println!("xtask: smoke  console session after the desktop; no desktop keystroke reached the console terminal");
-    Ok(snapped_size)
+    Ok(tty_sizes)
 }
 
 /// Open an app from the Apps menu.
@@ -845,9 +846,10 @@ fn terminal_shell_pid(log: &str) -> Option<u32> {
 /// terminal window ends the program's whole session (Aetherion sends no
 /// `SIGHUP`, PUI-6), grandchildren included. A snapped terminal fills its
 /// half (`sovereign-wire` v3 `Configure`) and its pty takes the new size.
-/// Returns the `stty size` line the snapped terminal's shell wrote to
-/// `/tmp/snap.txt`.
-fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
+/// Super+Up maximizes it and Super+Down restores it, the pty following
+/// each time. Returns the files `stty size` wrote in the snapped and the
+/// maximized terminal, each with the line it must hold (`ROWS COLS`).
+fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<Vec<(&'static str, String)>> {
     let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
     let b = ds.m.shell().button_rect(ShellApp::Terminal).ok_or("no Terminal button")?;
     let b = b.offset(w.content.x, w.content.y);
@@ -935,6 +937,7 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     )?;
     let pid = terminal_shell_pid(&s.log.since(from)).ok_or("unreadable terminal start line")?;
     // A cascaded window opens wholly above the bar, close button included.
+    let first = t.frame;
     let area = ds.d().work_area();
     if t.frame.intersect(&area) != t.frame {
         return Err(format!("the second terminal {:?} is not inside the work area {area:?}", t.frame));
@@ -969,11 +972,67 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
         t.frame.w, t.frame.h
     );
     ds.expect_screen(s, "terminal-snapped")?;
-    println!("xtask: smoke  terminal: stty size > /tmp/snap.txt; /bin/sh -c 'sleep 600'");
-    ds.type_text(s, "stty size > /tmp/snap.txt\n/bin/sh -c 'sleep 600'\n")?;
-    // Two commands, the second starting two processes: give the guest time
-    // to run them before the window closes (nothing of it shows in the log).
+    println!("xtask: smoke  terminal: stty size > /tmp/snap.txt");
+    ds.type_text(s, "stty size > /tmp/snap.txt\n")?;
+    // Nothing of it shows in the log: give the guest time to run it before
+    // the grid changes again.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut sizes = vec![("/tmp/snap.txt", format!("{rows} {cols}"))];
+
+    // Super+Up maximizes the snapped terminal: the grid and the pty follow
+    // again (what a full-screen program reads on SIGWINCH once Aetherion
+    // delivers it, PUI-28).
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "up"], &[keys::LEFTMETA, keys::UP])?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    if !t.maximized || t.frame != area {
+        return Err(format!("Super+Up did not maximize the terminal in the model: {:?} in {area:?}", t.frame));
+    }
+    let (mcols, mrows) = ds.m.terminal_grid().ok_or("no terminal grid in the model")?;
+    if (mcols, mrows) == (cols, rows) {
+        return Err("the maximized terminal kept the snapped grid in the model".into());
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of("maximized 'Terminal'"),
+            line_of(&format!("resized 'Terminal' to {}x{} at {},{}", t.content.w, t.content.h, area.x, area.y)),
+            text(&format!("sovereign-terminal: resized to {mcols}x{mrows} cells")),
+        ],
+        STEP,
+        "Super+Up",
+    )?;
+    ds.expect_screen(s, "terminal-maximized")?;
+    println!("xtask: smoke  terminal: maximized to {mcols}x{mrows} cells; stty size > /tmp/max.txt");
+    ds.type_text(s, "stty size > /tmp/max.txt\n")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    sizes.push(("/tmp/max.txt", format!("{mrows} {mcols}")));
+
+    // Super+Down restores it to its frame from before the snap.
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "down"], &[keys::LEFTMETA, keys::DOWN])?;
+    let r = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    if r.maximized || r.snapped.is_some() || (r.frame.w, r.frame.h) != (first.w, first.h) {
+        return Err(format!("Super+Down restored the terminal to {:?}, not {first:?}, in the model", r.frame));
+    }
+    let (rcols, rrows) = ds.m.terminal_grid().ok_or("no terminal grid in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of("restored 'Terminal' from maximized"),
+            line_of(&format!("resized 'Terminal' to {}x{} at {},{}", r.content.w, r.content.h, r.frame.x, r.frame.y)),
+            text(&format!("sovereign-terminal: resized to {rcols}x{rrows} cells")),
+        ],
+        STEP,
+        "Super+Down",
+    )?;
+    ds.expect_screen(s, "terminal-restored")?;
+    println!("xtask: smoke  terminal: restored to {rcols}x{rrows} cells; /bin/sh -c 'sleep 600'");
+    ds.type_text(s, "/bin/sh -c 'sleep 600'\n")?;
+    // It starts two processes: give the guest time to run them before the
+    // window closes.
     std::thread::sleep(Duration::from_millis(4000));
+    let t = r;
 
     // Its close button: the terminal ends the program's whole session.
     let from = s.log.len();
@@ -988,7 +1047,7 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<String> {
     }
     println!("xtask: smoke  terminal closed: session {pid} ended ({signals} signals, no SIGHUP needed)");
     ds.expect_screen(s, "terminal-closed")?;
-    Ok(format!("{rows} {cols}"))
+    Ok(sizes)
 }
 
 /// Sovereign Browser from the Apps menu: its start page, then the test
@@ -1136,6 +1195,7 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     )?;
     ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
     ds.expect_screen(s, "xdg-open-browser")?;
+    let w = side_by_side_steps(s, ds, &title, &url)?;
     let from = s.log.len();
     ds.click_on(s, w.close)?;
     s.wait_for(
@@ -1144,6 +1204,7 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         STEP,
         "close the browser",
     )?;
+    osc8_steps(s, ds, &url, &opened)?;
     let from = s.log.len();
     ds.type_text(s, "exit 0\n")?;
     s.wait_for(
@@ -1156,6 +1217,160 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.expect_screen(s, "xdg-open-closed")?;
     println!("xtask: smoke  xdg-open: the shell started Sovereign Browser with the address (app.session.open_url)");
     Ok(())
+}
+
+/// A program's `OSC 8` hyperlink, clicked in the terminal: the
+/// terminal runs `xdg-open` with its address, the shell starts Sovereign
+/// Browser with it (`app.session.open_url`), compared with a host render;
+/// then the browser closes.
+fn osc8_steps(s: &mut Smoke, ds: &mut Session, url: &str, opened: &web::Shot) -> Result {
+    // coreutils' printf (on every image) clears the screen and prints the
+    // link at the top left, then writes a marker to the clipboard (OSC 52):
+    // the compositor logs that, so the click waits until the link is on the
+    // screen (the long line takes the guest a while to type).
+    let printf = "/usr/lib/virtue-compat/bin/printf";
+    let label = "open-the-link";
+    let marker = "osc8-ready";
+    println!("xtask: smoke  terminal: {printf} an OSC 8 link to {url}; a click on it");
+    let from = s.log.len();
+    ds.type_text(
+        s,
+        &format!(
+            "{printf} '\\033[2J\\033[H\\033]8;;{url}\\007{label}\\033]8;;\\007\\n\\033]52;c;{}\\007'\n",
+            crate::compat::base64(marker.as_bytes())
+        ),
+    )?;
+    s.wait_for(
+        from,
+        &[line_of(&format!("clipboard: {} bytes from 'Terminal'", marker.len()))],
+        Duration::from_secs(30),
+        "the link printed (its clipboard marker)",
+    )?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    let (x, y, w, h) = ds.m.terminal().and_then(|t| t.cell_rect(label.len() / 2, 0)).ok_or("no terminal grid")?;
+    ds.move_to(s, t.content.x + x + w / 2, t.content.y + y + h / 2)?;
+    let from = s.log.len();
+    ds.click_here(s)?;
+    let intent = sovereign_bridge::session::OPEN_URL;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-terminal: click on a link: opening {url}")),
+            text(&format!("sovereign-terminal: started {} (pid ", sovereign_bridge::session::OPEN_URL_CALLER)),
+            text(&format!("sovereign-shell: {intent} for sovereign-termi (pid ")),
+            text(&format!("; starting Sovereign Browser with {url}")),
+            text(&format!("sovereign-browser: shown {url} (")),
+        ],
+        Duration::from_secs(90),
+        "a click on an OSC 8 link to a new browser",
+    )?;
+    ds.m.browser_for_program(opened)?;
+    let title = if opened.title.is_empty() { web::TITLE.to_string() } else { opened.title.clone() };
+    let w = ds.d().window_titled(&title).ok_or("the browser did not open in the model")?;
+    s.wait_for(
+        from,
+        &[line_of(&format!("opened '{}' at {},{}", web::TITLE, w.frame.x, w.frame.y))],
+        STEP,
+        "its window",
+    )?;
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "osc8-browser")?;
+    let from = s.log.len();
+    ds.click_on(s, w.close)?;
+    s.wait_for(
+        from,
+        &[text("sovereign-browser: window closed"), line_of(&format!("closed '{title}'"))],
+        STEP,
+        "close the browser",
+    )?;
+    println!("xtask: smoke  OSC 8: a clicked link opened Sovereign Browser through xdg-open and the shell");
+    Ok(())
+}
+
+/// Browser and terminal side by side: Super+Right snaps the browser to
+/// the right half (it repaints at the half's size, compared with a host
+/// render at that size), a click on its title bar gives the terminal the
+/// keyboard and Super+Left snaps it to the left half; the two fill the
+/// work area without overlapping. Returns the browser's window.
+fn side_by_side_steps(
+    s: &mut Smoke,
+    ds: &mut Session,
+    title: &str,
+    url: &str,
+) -> Result<sovereign_compositor::desktop::WindowInfo> {
+    let d = ds.d().size();
+    let screen = (d.0 as u32, d.1 as u32);
+    let area = ds.d().work_area();
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "right"], &[keys::LEFTMETA, keys::RIGHT])?;
+    let (bw, bh) = ds.m.browser_configured()?.ok_or("the model did not configure the browser")?;
+    s.wait_for(
+        from,
+        &[text(&format!("snapped '{title}' right at ")), text(&format!("sovereign-browser: resized to {bw}x{bh}"))],
+        STEP,
+        "Super+Right on the browser",
+    )?;
+    let half = web::render(screen, &[url.to_string(), format!("@size={bw}x{bh}")])?;
+    ds.m.browser_show(&half)?;
+    let b = ds.d().window_titled(title).ok_or("the browser window is gone from the model")?;
+    if b.snapped != Some(Half::Right) || (b.content.w as u32, b.content.h as u32) != (bw, bh) {
+        return Err(format!("the model's browser is not snapped right at {bw}x{bh}: {b:?}"));
+    }
+    s.wait_for(
+        from,
+        &[line_of(&format!("resized '{title}' to {bw}x{bh} at {},{}", b.frame.x, b.frame.y))],
+        STEP,
+        "the browser at the right half's size",
+    )?;
+
+    // A click on the left end of the terminal's title bar (the browser
+    // covers only the right half) gives it the keyboard.
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    let at = (t.title.x + 8, t.title.y + t.title.h / 2);
+    if at.0 >= b.frame.x {
+        return Err(format!("the terminal's title bar {:?} lies under the snapped browser {:?}", t.title, b.frame));
+    }
+    let from = s.log.len();
+    ds.move_to(s, at.0, at.1)?;
+    ds.click_here(s)?;
+    if !ds.d().window_titled("Terminal").is_some_and(|t| t.focused) {
+        return Err("a click on its title bar did not focus the terminal in the model".into());
+    }
+    s.wait_for(from, &[line_of("focus 'Terminal'")], STEP, "a click on the terminal's title bar")?;
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "left"], &[keys::LEFTMETA, keys::LEFT])?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    let (cols, rows) = ds.m.terminal_grid().ok_or("no terminal grid in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of(&format!("snapped 'Terminal' left at {},{}", area.x, area.y)),
+            line_of(&format!("resized 'Terminal' to {}x{} at {},{}", t.content.w, t.content.h, area.x, area.y)),
+            text(&format!("sovereign-terminal: resized to {cols}x{rows} cells")),
+        ],
+        STEP,
+        "Super+Left on the terminal",
+    )?;
+    let b = ds.d().window_titled(title).ok_or("the browser window is gone from the model")?;
+    let tiled = t.snapped == Some(Half::Left)
+        && t.frame.x == area.x
+        && t.frame.right() <= b.frame.x
+        && b.frame.right() == area.right()
+        && (t.frame.y, t.frame.h, b.frame.y, b.frame.h) == (area.y, area.h, area.y, area.h);
+    if !tiled {
+        return Err(format!(
+            "the model's terminal {:?} and browser {:?} do not tile the work area {area:?}",
+            t.frame, b.frame
+        ));
+    }
+    // The pointer on the browser's title bar (the compositor's), off the page.
+    ds.move_to(s, b.title.x + b.title.w / 2, b.title.y + b.title.h / 2)?;
+    ds.expect_screen(s, "side-by-side")?;
+    println!(
+        "xtask: smoke  side by side: terminal {}x{} ({cols}x{rows} cells) left, browser {bw}x{bh} right, as on the host",
+        t.frame.w, t.frame.h
+    );
+    Ok(b)
 }
 
 /// Linux key codes the click test presses.
@@ -1672,6 +1887,7 @@ fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     ds.expect_screen(s, "files-rolled-back")?;
     println!("xtask: smoke  Files: snapshot, delete, rollback: notes.txt is back");
+    files_resize_steps(s, ds)?;
 
     // An Open dialog for a terminal's program.
     let from = s.log.len();
@@ -1698,6 +1914,28 @@ fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
         "the Open dialog",
     )?;
     ds.expect_screen(s, "files-open-dialog")?;
+    // The dialog is resizable too: maximized, its Cancel and Open buttons
+    // move to the new right edge.
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "up"], &[keys::LEFTMETA, keys::UP])?;
+    let dw = ds.d().window_titled("Open (fstest)").ok_or("the dialog is gone from the model")?;
+    if !dw.maximized {
+        return Err("Super+Up did not maximize the Open dialog in the model".into());
+    }
+    s.wait_for(
+        from,
+        &[
+            line_of("maximized 'Open (fstest)'"),
+            text(&format!("sovereign-files: window #2 resized to {}x{} (", dw.content.w, dw.content.h)),
+            line_of(&format!(
+                "resized 'Open (fstest)' to {}x{} at {},{}",
+                dw.content.w, dw.content.h, dw.frame.x, dw.frame.y
+            )),
+        ],
+        STEP,
+        "Super+Up on the Open dialog",
+    )?;
+    ds.expect_screen(s, "files-open-dialog-maximized")?;
     let from = s.log.len();
     ds.chord(s, &["down"], &[fkeys::DOWN])?;
     ds.chord(s, &["down"], &[fkeys::DOWN])?;
@@ -1718,6 +1956,66 @@ fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     ds.expect_screen(s, "files-closed")?;
     println!("xtask: smoke  Files: an Open dialog over app.fs.open chose /home/user/notes.txt");
+    Ok(())
+}
+
+/// The Files window is resizable (`sovereign-wire` v3 `Configure`, its
+/// snapshot panel open): Super+Up maximizes it (more list and snapshot
+/// rows), Super+Down restores it, and a drag on its bottom-right corner
+/// makes it smaller; each screen compared with the model's.
+fn files_resize_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let area = ds.d().work_area();
+    let w0 = ds.d().window_titled("Files").ok_or("Files is gone")?;
+    let resized = |w: &sovereign_compositor::desktop::WindowInfo| {
+        [
+            text(&format!("sovereign-files: window #1 resized to {}x{} (", w.content.w, w.content.h)),
+            line_of(&format!("resized 'Files' to {}x{} at {},{}", w.content.w, w.content.h, w.frame.x, w.frame.y)),
+        ]
+    };
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "up"], &[keys::LEFTMETA, keys::UP])?;
+    let w = ds.d().window_titled("Files").ok_or("Files is gone")?;
+    if !w.maximized || w.frame != area {
+        return Err(format!("Super+Up did not maximize Files in the model: {:?} in {area:?}", w.frame));
+    }
+    let [a, b] = resized(&w);
+    s.wait_for(from, &[line_of("maximized 'Files'"), a, b], STEP, "Super+Up on Files")?;
+    ds.expect_screen(s, "files-maximized")?;
+
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "down"], &[keys::LEFTMETA, keys::DOWN])?;
+    let w = ds.d().window_titled("Files").ok_or("Files is gone")?;
+    if w.maximized || w.frame != w0.frame {
+        return Err(format!("Super+Down restored Files to {:?}, not {:?}, in the model", w.frame, w0.frame));
+    }
+    let [a, b] = resized(&w);
+    s.wait_for(from, &[line_of("restored 'Files' from maximized"), a, b], STEP, "Super+Down on Files")?;
+    ds.expect_screen(s, "files-restored")?;
+
+    // A drag on the bottom-right corner (on the border) sizes both ways.
+    let (dx, dy) = (-96, -64);
+    let corner = (w.frame.right() - 1, w.frame.bottom() - 1);
+    let from = s.log.len();
+    ds.move_to(s, corner.0, corner.1)?;
+    ds.button(s, true)?;
+    ds.move_to(s, corner.0 + dx, corner.1 + dy)?;
+    ds.button(s, false)?;
+    let n = ds.d().window_titled("Files").ok_or("Files is gone")?;
+    if (n.frame.x, n.frame.y, n.frame.w, n.frame.h) != (w.frame.x, w.frame.y, w.frame.w + dx, w.frame.h + dy) {
+        return Err(format!("the corner drag sized Files to {:?} from {:?} in the model", n.frame, w.frame));
+    }
+    let [a, b] = resized(&n);
+    s.wait_for(
+        from,
+        &[line_of(&format!("sized 'Files' by its frame to {}x{}", n.frame.w, n.frame.h)), a, b],
+        STEP,
+        "a drag on Files' corner",
+    )?;
+    ds.expect_screen(s, "files-sized")?;
+    println!(
+        "xtask: smoke  Files: maximized to {}x{}, restored, sized by its corner to {}x{}, each as the model draws it",
+        area.w, area.h, n.content.w, n.content.h
+    );
     Ok(())
 }
 
@@ -2104,8 +2402,35 @@ mod tests {
             key(&mut m, code);
         }
         assert!(m.files().fs().exists("/home/user/notes.txt"), "rolled back");
+        // Resizable: Super+Up fills the work area at the client's commit,
+        // Super+Down gives the frame back, a corner drag shrinks it.
+        let chord = |m: &mut Model, code: u16| {
+            m.input(Input::Key { code: keys::LEFTMETA, pressed: true }).expect("key");
+            key(m, code);
+            m.input(Input::Key { code: keys::LEFTMETA, pressed: false }).expect("key");
+        };
+        chord(&mut m, keys::UP);
+        let max = m.d.window_titled("Files").expect("Files");
+        assert!(max.maximized && max.frame == m.d.work_area(), "{max:?}");
+        let img = m.files().image(fsux_files::BROWSER).expect("image");
+        assert_eq!((img.width() as i32, img.height() as i32), (max.content.w, max.content.h));
+        assert_eq!(m.live_areas().len(), 4, "the panel's live rows follow the new size");
+        chord(&mut m, keys::DOWN);
+        assert_eq!(m.d.window_titled("Files").expect("Files").frame, w.frame, "restored");
+        let corner = (w.frame.right() - 1, w.frame.bottom() - 1);
+        let (px, py) = m.d.pointer();
+        m.input(Input::Motion { dx: corner.0 - px, dy: corner.1 - py }).expect("move");
+        m.input(Input::Button { button: Button::Left, pressed: true }).expect("press");
+        m.input(Input::Motion { dx: -96, dy: -64 }).expect("move");
+        m.input(Input::Button { button: Button::Left, pressed: false }).expect("release");
+        let small = m.d.window_titled("Files").expect("Files");
+        assert_eq!((small.frame.w, small.frame.h), (w.frame.w - 96, w.frame.h - 64));
+        let img = m.files().image(fsux_files::BROWSER).expect("image");
+        assert_eq!((img.width() as i32, img.height() as i32), (small.content.w, small.content.h));
         m.open_dialog(9, "Open (fstest)").expect("dialog");
         assert!(m.d.window_titled("Open (fstest)").expect("dialog").focused);
+        chord(&mut m, keys::UP);
+        assert!(m.d.window_titled("Open (fstest)").expect("dialog").maximized);
         for code in [fkeys::DOWN, fkeys::DOWN, keys::ENTER] {
             key(&mut m, code);
         }
@@ -2210,6 +2535,24 @@ mod tests {
         let after = m.terminal_grid().expect("terminal");
         assert!(after.1 > before.1, "more rows: {before:?} -> {after:?}");
         check(&mut m, &mut screen, "snapped");
+        // Super+Up maximizes it (more columns too), Super+Down gives back
+        // its frame from before the snap and its first grid.
+        let super_key = |m: &mut Model, code: u16| {
+            for (code, pressed) in [(keys::LEFTMETA, true), (code, true), (code, false), (keys::LEFTMETA, false)] {
+                m.input(Input::Key { code, pressed }).expect("key");
+            }
+        };
+        super_key(&mut m, keys::UP);
+        assert_eq!(m.d.window_titled("Terminal").expect("terminal").frame, a);
+        let max = m.terminal_grid().expect("terminal");
+        assert!(max.0 > after.0 && max.1 >= after.1, "maximized: {after:?} -> {max:?}");
+        check(&mut m, &mut screen, "maximized");
+        super_key(&mut m, keys::DOWN);
+        let r = m.d.window_titled("Terminal").expect("terminal");
+        assert!(!r.maximized && r.snapped.is_none());
+        assert_eq!(m.terminal_grid(), Some(before), "restored to its first grid");
+        super_key(&mut m, keys::LEFT);
+        assert_eq!(m.terminal_grid(), Some(after));
         // The Quick Box over it all.
         m.input(Input::Key { code: keys::LEFTCTRL, pressed: true }).expect("key");
         m.input(Input::Key { code: keys::SPACE, pressed: true }).expect("key");

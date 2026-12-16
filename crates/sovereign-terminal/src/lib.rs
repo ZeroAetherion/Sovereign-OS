@@ -27,6 +27,16 @@
 //! clipboard (the compositor takes it only while the window has the
 //! keyboard).
 //!
+//! Hyperlinks: a click (the left button pressed and released on the same
+//! cell, no drag) on a cell a program printed inside an `OSC 8` link
+//! ([`vt::Screen::link_at`]) hands its address to the binary
+//! ([`Terminal::take_links`]), which opens it with `xdg-open`, the same
+//! path a program's own `xdg-open` takes (the shell's
+//! `app.session.open_url`, then Sovereign Browser), as kitty does. Not
+//! Ctrl+click: the compositor tells clients of no modifier on its own and
+//! pointer events carry none. A program that asked for mouse reports gets
+//! its clicks instead.
+//!
 //! The binary (`src/main.rs`) runs the program and the loop. When the
 //! window closes, Aetherion sends the program no `SIGHUP` (closing a pty
 //! master only ends the slave side), so the binary ends the program's
@@ -269,6 +279,8 @@ pub struct Terminal {
     /// A paste arriving, and the serial of the one asked for last.
     paste: Assembly,
     paste_serial: u32,
+    /// Links clicked, for the binary to open.
+    links: Vec<String>,
 }
 
 /// Selected text: from `anchor` to `head`, `(line, column)` as
@@ -331,6 +343,7 @@ impl Terminal {
             selection: None,
             paste: Assembly::new(),
             paste_serial: 0,
+            links: Vec::new(),
         }
     }
 
@@ -353,6 +366,12 @@ impl Terminal {
     /// the binary sets the pty's size from it.
     pub fn take_resize(&mut self) -> Option<(u16, u16, u16, u16)> {
         self.resized.take()
+    }
+
+    /// Addresses of `OSC 8` links clicked since the last call, for
+    /// the binary to open.
+    pub fn take_links(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.links)
     }
 
     /// The screen.
@@ -532,7 +551,19 @@ impl Terminal {
                 self.screen.redraw();
             }
         } else {
+            // Released where it went down, nothing selected: a click, which
+            // opens the link under it.
+            let click = self.anchor.is_some() && self.anchor == self.cell_at(x, y) && self.selection.is_none();
             self.anchor = None;
+            if let (true, Some(m)) = (click, self.m) {
+                let col = (((x as i32 - m.pad).max(0) / m.fw) as usize).min(m.cols - 1);
+                let row = (((y as i32 - m.pad).max(0) / m.fh) as usize).min(m.rows - 1);
+                if let Some(url) = self.screen.link_at(col, row) {
+                    let shown = url.split(['?', '#']).next().unwrap_or(url);
+                    self.log.push(format!("click on a link: opening {shown}"));
+                    self.links.push(url.to_string());
+                }
+            }
         }
     }
 
@@ -806,6 +837,44 @@ mod tests {
         assert_eq!(t.take_requests(), [Request::Hello { version: VERSION, name: NAME.into() }]);
         t.handle(Event::Welcome { version: VERSION, width: 1280, height: 800 }).expect("welcome");
         t
+    }
+
+    #[test]
+    fn a_click_opens_a_link() {
+        use sovereign_wire::PointerButton::Left;
+        let mut t = connected();
+        t.take_requests();
+        t.take_log();
+        t.feed(b"see \x1b]8;;https://example.com/p?code=secret\x1b\\the docs\x1b]8;;\x1b\\ now\r\n");
+        let at = |col: u32, row: u32| (4 + col * 8 + 3, 4 + row * 16 + 5);
+        let click = |t: &mut Terminal, (x, y): (u32, u32)| {
+            t.handle(Event::Button { id: WINDOW, x, y, button: Left, pressed: true }).expect("press");
+            t.handle(Event::Button { id: WINDOW, x, y, button: Left, pressed: false }).expect("release");
+        };
+        click(&mut t, at(5, 0));
+        assert_eq!(t.take_links(), ["https://example.com/p?code=secret"]);
+        // Logged without its query.
+        assert_eq!(t.take_log(), ["click on a link: opening https://example.com/p"]);
+        // Off the link, a click is only a click.
+        click(&mut t, at(14, 0));
+        assert!(t.take_links().is_empty());
+        // A drag that starts on the link selects, and opens nothing.
+        let ((x0, y0), (x1, y1)) = (at(5, 0), at(9, 0));
+        t.handle(Event::Button { id: WINDOW, x: x0, y: y0, button: Left, pressed: true }).expect("press");
+        t.handle(Event::Motion { id: WINDOW, x: x1, y: y1, buttons: Left.bit() }).expect("drag");
+        t.handle(Event::Button { id: WINDOW, x: x1, y: y1, button: Left, pressed: false }).expect("release");
+        assert!(t.take_links().is_empty());
+        assert_eq!(t.selected_text().as_deref(), Some("he do"));
+        // Pressed on the link, released elsewhere: nothing.
+        t.handle(Event::Button { id: WINDOW, x: x0, y: y0, button: Left, pressed: true }).expect("press");
+        t.handle(Event::Button { id: WINDOW, x: x1, y: y1, button: Left, pressed: false }).expect("release");
+        assert!(t.take_links().is_empty());
+        // The program asked for mouse reports: its clicks are its own.
+        t.feed(b"\x1b[?1000;1006h");
+        t.take_input();
+        click(&mut t, at(5, 0));
+        assert!(t.take_links().is_empty());
+        assert!(!t.take_input().is_empty(), "reported");
     }
 
     #[test]

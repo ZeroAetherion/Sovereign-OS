@@ -13,12 +13,16 @@
 //!    program's whole session itself: Aetherion sends no `SIGHUP` when a pty
 //!    master closes), or when the program ends (then it closes the window).
 //!
+//! A clicked `OSC 8` link is opened with [`XDG_OPEN`] (at most
+//! [`MAX_OPENING`] at a time), the one program the shell's
+//! `app.session.open_url` answers.
+//!
 //! It logs its lifecycle to stdout; what is typed and shown never is.
 
 #![forbid(unsafe_code)]
 
 use std::io::ErrorKind;
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use sovereign_client::Connection;
@@ -38,6 +42,12 @@ const GRACE: Duration = Duration::from_millis(500);
 const READ_PER_WAKE: usize = 64 << 10;
 /// Most typed input kept while the program is not reading.
 const MAX_PENDING_INPUT: usize = 64 << 10;
+
+/// What opens a link: the compat tree's `xdg-open`, on every image
+/// (`sovereign_bridge::session::OPEN_URL_CALLER`).
+const XDG_OPEN: &str = "/usr/lib/virtue-compat/bin/xdg-open";
+/// Most links on their way at once.
+const MAX_OPENING: usize = 4;
 
 const COMPOSITOR: u64 = 0;
 const PTY: u64 = 1;
@@ -120,6 +130,7 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
     poller.add(pty, PTY).map_err(|e| format!("epoll: {e}"))?;
     let mut buf = vec![0u8; 16 << 10];
     let mut pending: Vec<u8> = Vec::new();
+    let mut opening: Vec<Child> = Vec::new();
     loop {
         // Typed input the pty did not take yet: try again soon.
         let timeout = if pending.is_empty() { None } else { Some(Duration::from_millis(20)) };
@@ -141,7 +152,11 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
             for line in term.take_log() {
                 log!("{line}");
             }
+            for url in term.take_links() {
+                open_link(&mut opening, &url);
+            }
         }
+        reap(&mut opening);
         if ready.contains(&PTY) {
             let mut taken = 0;
             while taken < READ_PER_WAKE {
@@ -180,4 +195,37 @@ fn serve(conn: &mut Connection, term: &mut Terminal, pty: &Pty) -> Result<End, S
         }
         flush(conn, term)?;
     }
+}
+
+/// Open `url` with [`XDG_OPEN`] (nothing of it on the pty: its output is
+/// discarded and its exit status logged).
+fn open_link(opening: &mut Vec<Child>, url: &str) {
+    reap(opening);
+    if opening.len() >= MAX_OPENING {
+        log!("{MAX_OPENING} links are still opening; this one is not");
+        return;
+    }
+    let child =
+        Command::new(XDG_OPEN).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match child {
+        Ok(c) => {
+            log!("started {XDG_OPEN} (pid {})", c.id());
+            opening.push(c);
+        }
+        Err(e) => log!("{XDG_OPEN}: {e}"),
+    }
+}
+
+/// Reap the link openers that ended.
+fn reap(opening: &mut Vec<Child>) {
+    opening.retain_mut(|c| match c.try_wait() {
+        Ok(None) => true,
+        Ok(Some(status)) => {
+            if !status.success() {
+                log!("{XDG_OPEN} (pid {}) ended: {status}", c.id());
+            }
+            false
+        }
+        Err(_) => false,
+    });
 }

@@ -598,7 +598,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
         Duration::from_secs(180),
         "boot to the desktop",
     )?;
-    let snapped_size = desktop::first_session(s)?;
+    let tty_sizes = desktop::first_session(s)?;
     let console_from = s.log.len();
     // Typed on the USB keyboard; `$SMOKE` keeps the echoed input from matching.
     s.step("export SMOKE=passed; echo smoke-$SMOKE", &[line("smoke-passed")])?;
@@ -638,9 +638,11 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // What the terminal's shell wrote on the desktop.
     s.step("cat /tmp/term.txt", &[line("terminal-ok")])?;
     s.step("cat /tmp/clip.txt", &[line("pasted-clip-me-ok")])?;
-    // What `stty size` said in the terminal snapped to half the screen: the
-    // pty took the resized grid (TIOCSWINSZ).
-    s.step("cat /tmp/snap.txt", &[line(&snapped_size)])?;
+    // What `stty size` said in the terminal snapped to half the screen and
+    // then maximized: the pty took each resized grid (TIOCSWINSZ).
+    for (path, size) in &tty_sizes {
+        s.step(&format!("cat {path}"), &[line(size)])?;
+    }
     // The path the Open dialog gave `fstest` on the desktop, and the file
     // index: hits re-hashed by `fstest` (BLAKE3) match the index.
     s.step("cat /tmp/open.txt", &[line("fstest: open: chose /home/user/notes.txt")])?;

@@ -40,6 +40,10 @@ pub const BROWSER: u32 = 1;
 pub const MAX_DIALOGS: usize = 4;
 /// Content size in cells, when the screen has room.
 pub const CELLS: (usize, usize) = (72, 24);
+/// The smallest window, in cells: the button rows with the panel open
+/// ("Hide snapshots"), a snapshot line, and with the panel open a list
+/// and at least one snapshot row above the field and status rows.
+pub const MIN_CELLS: (usize, usize) = (56, 18);
 /// Rows of the list while the snapshot panel is open.
 const PANEL_ROWS: usize = 7;
 /// `EBUSY`.
@@ -181,6 +185,9 @@ struct View {
     prompt: Option<Prompt>,
     status: Option<(String, bool)>,
     m: Metrics,
+    /// The fewest cells the layout takes (the compositor keeps the window
+    /// at least this large).
+    min: (usize, usize),
     image: Image,
     damage: Damage,
     waiting: bool,
@@ -438,7 +445,9 @@ impl<F: Fs> Files<F> {
         let cols = CELLS.0.min(((screen.0 as i32 - 8 * fw) / fw).max(48) as usize);
         let rows = CELLS.1.min(((screen.1 as i32 - 8 * fh) / fh).max(16) as usize);
         let m = Metrics { font, fw, fh, pad, cols, rows };
-        let (w, h) = ((cols as i32 * fw + 2 * pad) as u32, (rows as i32 * fh + 2 * pad) as u32);
+        let size = |c: usize, r: usize| ((c as i32 * fw + 2 * pad) as u32, (r as i32 * fh + 2 * pad) as u32);
+        let (w, h) = size(cols, rows);
+        let min = (MIN_CELLS.0.min(cols), MIN_CELLS.1.min(rows));
         let mut v = View {
             id,
             kind,
@@ -456,12 +465,15 @@ impl<F: Fs> Files<F> {
             prompt: None,
             status: None,
             m,
+            min,
             image: Image::new(w, h, BG),
             damage: Damage::new(w, h),
             waiting: false,
             serial: 0,
         };
         self.out.push(Request::CreateWindow { id, title, width: w, height: h });
+        let (min_width, min_height) = size(min.0, min.1);
+        self.out.push(Request::Resizable { id, min_width, min_height });
         self.out.push(Request::Attach { id, width: w, height: h, stride: w });
         self.log.push(match kind {
             Kind::Browse => format!("files window at {dir}"),
@@ -557,6 +569,11 @@ impl<F: Fs> Files<F> {
                 }
             }
             Event::Closed { id } => self.close(id, false),
+            Event::Configure { id, width, height, .. } => {
+                if let Some(i) = self.views.iter().position(|v| v.id == id) {
+                    self.configure(i, width, height);
+                }
+            }
             Event::Key { id, code, state, mods, ch } if state != KeyState::Released => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id) {
                     self.key(i, code, mods, ch);
@@ -581,6 +598,22 @@ impl<F: Fs> Files<F> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The compositor resized window `i` (maximized, snapped, its frame
+    /// dragged): as many cells as fit (never fewer than the layout takes;
+    /// what does not fit is clipped), the rest padding, then a surface of
+    /// exactly that size. Its commit waits for the one in flight.
+    fn configure(&mut self, i: usize, width: u32, height: u32) {
+        let v = &mut self.views[i];
+        let cells = |px: u32, cell: i32, least: usize| ((px as i32 - 2 * v.m.pad) / cell).max(least as i32) as usize;
+        v.m.cols = cells(width, v.m.fw, v.min.0);
+        v.m.rows = cells(height, v.m.fh, v.min.1);
+        v.image = Image::new(width, height, BG);
+        v.damage = Damage::new(width, height);
+        self.out.push(Request::Attach { id: v.id, width, height, stride: width });
+        self.log.push(format!("window #{} resized to {width}x{height} ({}x{} cells)", v.id, v.m.cols, v.m.rows));
+        self.redraw(i);
     }
 
     /// Close window `id`: a dialog answers `-ECANCELED` unless `chosen`.
@@ -1062,7 +1095,8 @@ mod tests {
         f.browse(None);
         let r = f.take_requests();
         assert!(matches!(&r[0], Request::CreateWindow { id: BROWSER, title, .. } if title == TITLE), "{r:?}");
-        assert!(matches!(r[2], Request::Commit { id: BROWSER, serial: 1, .. }));
+        assert!(matches!(r[1], Request::Resizable { id: BROWSER, .. }), "{r:?}");
+        assert!(matches!(r[3], Request::Commit { id: BROWSER, serial: 1, .. }));
         assert_eq!(f.dir_of(BROWSER), Some("/home/user"));
         // docs/ is first; Enter goes in, Backspace comes back.
         key(&mut f, BROWSER, keys::ENTER, None);
@@ -1175,5 +1209,66 @@ mod tests {
         // Rows are drawn.
         let img = f.image(f.dialogs()[0]).expect("image");
         assert!(img.pixels().contains(&ACCENT));
+    }
+
+    #[test]
+    fn windows_are_resizable() {
+        let mut f = connected();
+        f.take_requests();
+        f.browse(None);
+        let r = f.take_requests();
+        let Request::CreateWindow { id: BROWSER, width: w, height: h, .. } = r[0] else { panic!("{r:?}") };
+        // 72x24 cells and a cell of padding on each side.
+        let (fw, fh) = (w / (CELLS.0 as u32 + 2), (h - 2 * (w / (CELLS.0 as u32 + 2))) / CELLS.1 as u32);
+        let min = ((MIN_CELLS.0 as u32 + 2) * fw, MIN_CELLS.1 as u32 * fh + 2 * fw);
+        assert_eq!(r[1], Request::Resizable { id: BROWSER, min_width: min.0, min_height: min.1 });
+        assert_eq!(r[2], Request::Attach { id: BROWSER, width: w, height: h, stride: w });
+        assert!(matches!(r[3], Request::Commit { id: BROWSER, serial: 1, .. }), "{r:?}");
+        let rows = |f: &Files<MemFs>| (0..).take_while(|i| f.row_rect(BROWSER, *i).is_some()).count();
+        let before = rows(&f);
+        let up = f.button_rect(BROWSER, Action::Up).expect("up");
+        // Maximized while a commit is in flight: the surface goes out at
+        // once, its commit after Done.
+        f.take_log();
+        f.handle(Event::Configure { id: BROWSER, serial: 1, width: 1270, height: 740 }).expect("configure");
+        let cols = (1270 - 2 * fw) / fw;
+        let lines = (740 - 2 * fw) / fh;
+        assert_eq!(f.take_log(), [format!("window #1 resized to 1270x740 ({cols}x{lines} cells)")]);
+        assert_eq!(f.take_requests(), [Request::Attach { id: BROWSER, width: 1270, height: 740, stride: 1270 }]);
+        f.handle(Event::Done { id: BROWSER, serial: 1 }).expect("done");
+        assert!(matches!(f.take_requests()[..], [Request::Commit { id: BROWSER, serial: 2, .. }]));
+        assert_eq!(f.image(BROWSER).map(|i| (i.width(), i.height())), Some((1270, 740)));
+        assert_eq!(rows(&f), before + (lines as usize - CELLS.1), "more list rows");
+        assert_eq!(f.button_rect(BROWSER, Action::Up), Some(up), "the buttons stay put");
+        // Smaller than the layout takes: an image of exactly that size, the
+        // layout at its least (clipped), the snapshot panel still fits.
+        f.handle(Event::Configure { id: BROWSER, serial: 2, width: 200, height: 100 }).expect("configure");
+        assert_eq!(f.image(BROWSER).map(|i| (i.width(), i.height())), Some((200, 100)));
+        key(&mut f, BROWSER, keys::F5, None);
+        let v = &f.views[0];
+        assert_eq!((v.m.cols, v.m.rows), MIN_CELLS);
+        assert!(v.panel && v.panel_top() + 3 < v.m.rows - 2, "a snapshot row fits");
+        // A dialog follows its new right edge.
+        f.dialog(5, false, "", None, None).expect("dialog");
+        let d = f.dialogs()[0];
+        f.take_requests();
+        let choose = f.button_rect(d, Action::Choose).expect("choose");
+        f.handle(Event::Configure { id: d, serial: 1, width: 1000, height: 600 }).expect("configure");
+        let moved = f.button_rect(d, Action::Choose).expect("choose");
+        assert!(moved.x > choose.x && moved.y > choose.y, "{choose:?} -> {moved:?}");
+        f.handle(Event::Button {
+            id: d,
+            x: moved.x as u32 + 1,
+            y: moved.y as u32 + 1,
+            button: PointerButton::Left,
+            pressed: true,
+        })
+        .expect("click");
+        // Nothing chosen yet (the selection is a folder): still open.
+        assert!(f.take_answers().is_empty());
+        f.take_requests();
+        // Another window's configure changes nothing.
+        f.handle(Event::Configure { id: 99, serial: 1, width: 300, height: 300 }).expect("other");
+        assert!(f.take_requests().iter().all(|r| !matches!(r, Request::Attach { .. })));
     }
 }

@@ -27,9 +27,12 @@
 //!   XTVERSION (`CSI > q`), and the `OSC 10`/`11` colour queries. There is
 //!   no answer to `CSI ? u`: Kitty's keyboard protocol is not supported,
 //!   and the DA1 that follows such a query tells the program so;
-//! - `OSC 0`/`2` (the window title, [`Screen::take_title`]) and `OSC 52`
-//!   (writing the clipboard, [`Screen::take_clipboard`]; reading it is
-//!   refused).
+//! - `OSC 0`/`2` (the window title, [`Screen::take_title`]), `OSC 8`
+//!   (hyperlinks: the cells printed while one is open carry it,
+//!   [`Screen::link_at`]; only `http` and `https` addresses of at most
+//!   [`MAX_LINK`] bytes, at most [`MAX_LINKS`] distinct ones a screen)
+//!   and `OSC 52` (writing the clipboard, [`Screen::take_clipboard`];
+//!   reading it is refused).
 //!
 //! Everything else (other OSC strings, charset designations, other modes,
 //! DCS strings) is consumed and ignored, so it never prints garbage.
@@ -105,12 +108,15 @@ pub struct Cell {
     pub ch: char,
     /// How.
     pub style: Style,
+    /// The `OSC 8` hyperlink it belongs to (0: none; else the screen's
+    /// link number, [`Screen::link`]).
+    pub link: u16,
 }
 
 impl Cell {
     /// The `ch` of the cell a wide character covers on its right.
     pub const TAIL: char = '\0';
-    const BLANK: Cell = Cell { ch: ' ', style: Style::PLAIN };
+    const BLANK: Cell = Cell { ch: ' ', style: Style::PLAIN, link: 0 };
 }
 
 /// Which pointer events the program asked to be told about.
@@ -193,6 +199,11 @@ const MAX_PARAM: u16 = 9999;
 const MAX_OSC: usize = 65_536;
 /// The longest clipboard text a program may set.
 pub const MAX_CLIPBOARD: usize = 49_152;
+/// The longest `OSC 8` address kept (`app.session.open_url`'s limit).
+pub const MAX_LINK: usize = 4096;
+/// The most distinct `OSC 8` addresses a screen keeps (scrollback
+/// included); a link beyond them prints as plain text.
+pub const MAX_LINKS: usize = 256;
 
 /// The screen.
 #[derive(Clone, Debug)]
@@ -236,6 +247,10 @@ pub struct Screen {
     replies: Vec<u8>,
     title: Option<String>,
     clipboard: Option<String>,
+    /// The `OSC 8` link the next printed cells carry (0: none).
+    link: u16,
+    /// Link `n` is `links[n - 1]`.
+    links: Vec<String>,
     /// Default colours, for `OSC 10`/`11` answers.
     colours: ((u8, u8, u8), (u8, u8, u8)),
 }
@@ -273,6 +288,8 @@ impl Screen {
             replies: Vec::new(),
             title: None,
             clipboard: None,
+            link: 0,
+            links: Vec::new(),
             colours: ((0xff, 0xff, 0xff), (0, 0, 0)),
         }
     }
@@ -449,6 +466,35 @@ impl Screen {
         self.title.take()
     }
 
+    /// The `OSC 8` address of the cell shown at (`x`, `y`) of the view.
+    pub fn link_at(&self, x: usize, y: usize) -> Option<&str> {
+        self.link(self.cell(x, y).link)
+    }
+
+    /// Link number `n`'s address.
+    pub fn link(&self, n: u16) -> Option<&str> {
+        self.links.get(usize::from(n).checked_sub(1)?).map(String::as_str)
+    }
+
+    /// The number of link `uri` (an `http` or `https` address, no space or
+    /// control character, at most [`MAX_LINK`] bytes), kept once; 0 for
+    /// anything else or when [`MAX_LINKS`] are kept.
+    fn link_number(&mut self, uri: &str) -> u16 {
+        let lower = uri.get(..8).unwrap_or(uri).to_ascii_lowercase();
+        let web = lower.starts_with("https://") || lower.starts_with("http://");
+        if !web || uri.len() > MAX_LINK || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return 0;
+        }
+        if let Some(i) = self.links.iter().position(|l| l == uri) {
+            return (i + 1) as u16;
+        }
+        if self.links.len() >= MAX_LINKS {
+            return 0;
+        }
+        self.links.push(uri.to_string());
+        self.links.len() as u16
+    }
+
     /// Text the program put on the clipboard (`OSC 52`), once.
     pub fn take_clipboard(&mut self) -> Option<String> {
         self.clipboard.take()
@@ -468,7 +514,7 @@ impl Screen {
 
     /// A blank cell in the current background.
     fn blank(&self) -> Cell {
-        Cell { ch: ' ', style: Style { bg: self.style.bg, ..Style::PLAIN } }
+        Cell { ch: ' ', style: Style { bg: self.style.bg, ..Style::PLAIN }, link: 0 }
     }
 
     /// Apply a program's output. The view snaps back to the live screen.
@@ -581,9 +627,9 @@ impl Screen {
                 _ => {}
             }
         }
-        self.cells[row + self.x] = Cell { ch: c, style: self.style };
+        self.cells[row + self.x] = Cell { ch: c, style: self.style, link: self.link };
         if w == 2 {
-            self.cells[row + self.x + 1] = Cell { ch: Cell::TAIL, style: self.style };
+            self.cells[row + self.x + 1] = Cell { ch: Cell::TAIL, style: self.style, link: self.link };
         }
         self.touch(self.y);
         if self.x + w >= self.cols {
@@ -692,9 +738,12 @@ impl Screen {
             b'c' => {
                 let colours = self.colours;
                 let history = std::mem::take(&mut self.history);
+                // The scrollback's cells still name their links.
+                let links = std::mem::take(&mut self.links);
                 *self = Screen::new(self.cols, self.rows);
                 self.colours = colours;
                 self.history = history;
+                self.links = links;
             }
             _ => {}
         }
@@ -1045,6 +1094,11 @@ impl Screen {
                 self.replies
                     .extend_from_slice(format!("\x1b]{code};rgb:{}/{}/{}\x1b\\", hex(r), hex(g), hex(b)).as_bytes());
             }
+            "8" => {
+                // `8;PARAMS;URI` opens a link, an empty URI closes it.
+                let uri = rest.split_once(';').map_or("", |(_, u)| u);
+                self.link = if uri.is_empty() { 0 } else { self.link_number(uri) };
+            }
             "52" => {
                 // `52;c;BASE64`: set. A query (`?`) is never answered.
                 let data = rest.split_once(';').map_or("", |(_, d)| d);
@@ -1226,6 +1280,45 @@ mod tests {
         // `CSI < u` (pop a Kitty keyboard mode) is not a cursor restore.
         let s = screen(10, 2, "\x1b[2;5H\x1b[<u");
         assert_eq!(s.cursor(), (4, 1));
+    }
+
+    #[test]
+    fn hyperlinks() {
+        let url = "https://example.com/a?b=c";
+        let mut s = screen(
+            30,
+            3,
+            &format!(
+                "go \x1b]8;id=1;{url}\x1b\\h\x1b[1mere\x1b[0m\x1b]8;;\x1b\\ ok\r\n\x1b]8;;HTTP://x.org/\x07wide\u{4e16}\x1b]8;;\x07"
+            ),
+        );
+        assert_eq!(s.row_text(0), "go here ok");
+        assert_eq!(s.link_at(2, 0), None);
+        for x in 3..7 {
+            assert_eq!(s.link_at(x, 0), Some(url), "SGR does not end a link (x {x})");
+        }
+        assert_eq!(s.link_at(7, 0), None);
+        // A wide character's both halves; a link printed twice is kept once.
+        assert_eq!(s.link_at(5, 1), Some("HTTP://x.org/"));
+        s.feed(format!("\x1b]8;;{url}\x07again\x1b]8;;\x07").as_bytes());
+        assert_eq!(s.cell(10, 1).link, s.cell(3, 0).link);
+        // Not a web address, too long, or with a space: plain text.
+        for bad in
+            ["file:///etc/passwd", "javascript:alert(1)", "https://a b", &format!("https://{}", "a".repeat(MAX_LINK))]
+        {
+            let mut t = screen(10, 1, &format!("\x1b]8;;{bad}\x07x"));
+            assert_eq!(t.link_at(0, 0), None, "{bad}");
+            t.feed(b"\x1b]8;;\x07");
+        }
+        // At most MAX_LINKS distinct addresses; the rest print plain. A
+        // reset keeps the scrollback's links.
+        let mut t = screen(4, 2, "");
+        for i in 0..=MAX_LINKS {
+            t.feed(format!("\x1b]8;;http://h/{i}\x07x\x1b]8;;\x07\r\n").as_bytes());
+        }
+        assert_eq!(t.link_at(0, 0), None, "the 257th is plain");
+        t.feed(b"\x1bc");
+        assert_eq!(t.link(1), Some("http://h/0"));
     }
 
     #[test]
