@@ -624,6 +624,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("uriel-index-angel"),
             line("angelctl"),
             line("baremetal-probe"),
+            line("compat-probe"),
             line("sovereign-files"),
             line("fstest"),
             line("wiretest"),
@@ -633,6 +634,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.4.0 (Phase 4)\"")])?;
     licence_steps(s)?;
     compat_steps(s)?;
+    probe_steps(s)?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
@@ -823,6 +825,57 @@ fn compat_steps(s: &mut Smoke) -> Result {
     println!(
         "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; claude and xdg-open refuse as they should"
     );
+    Ok(())
+}
+
+/// `compat-probe --keys` on the console, gated by `virtue_compat::probe`'s
+/// table: every check whose fix is filed for a release at or below the
+/// pinned kernel must say `ok`, every other one `gap` (`TODO(PUI-N)`, the
+/// row's comment), and none may `fail`. A pin bump that fixes an item
+/// flips its row; one that does not, or a fix that comes early, stops here
+/// until the table says so.
+fn probe_steps(s: &mut Smoke) -> Result {
+    use virtue_compat::probe::{self, CHECKS, Status};
+    let pin = crate::guard::AETHERION_PIN;
+    let from = s.log.len();
+    println!("xtask: smoke  $ compat-probe --keys");
+    s.qmp()?.type_text("compat-probe --keys\n")?;
+    s.wait_for(from, &[text("press the Up arrow, then x")], Duration::from_secs(180), "compat-probe")?;
+    // The Up arrow, then `x` and Enter: what Up typed is what came before x.
+    s.qmp()?.chord(&["up"])?;
+    s.qmp()?.type_text("x\n")?;
+    let done = format!("compat-probe: {} checks: ", CHECKS.len());
+    s.wait_for(from, &[Expect::Ended(done)], Duration::from_secs(60), "compat-probe")?;
+    let out = s.log.since(from);
+    let mut problems = Vec::new();
+    let (mut ok, mut gaps) = (0, 0);
+    for c in CHECKS {
+        let found =
+            out.lines().find_map(|l| probe::parse_report_line(l).filter(|(_, n)| *n == c.name).map(|(st, _)| (st, l)));
+        let Some((got, l)) = found else {
+            problems.push(format!("{}: no report line", c.name));
+            continue;
+        };
+        let want = probe::expected(c, pin);
+        let item = format!("PUI-{} (#{})", c.pui, c.issue);
+        match (got, want) {
+            (Status::Ok, Status::Ok) => ok += 1,
+            (Status::Gap, Status::Gap) => gaps += 1,
+            (Status::Ok, _) => problems.push(format!(
+                "{}: ok on {pin}, so {item} is fixed: set its fixed_in in virtue_compat::probe::CHECKS ({})",
+                c.name,
+                l.trim()
+            )),
+            (Status::Gap, _) => {
+                problems.push(format!("{}: still a gap on {pin}, which should fix {item}: {}", c.name, l.trim()))
+            }
+            (Status::Fail, _) => problems.push(format!("{}: the check failed: {}", c.name, l.trim())),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!("compat-probe on Aetherion {pin}:\n  {}", problems.join("\n  ")));
+    }
+    println!("xtask: smoke  compat-probe on Aetherion {pin}: {ok} ok, {gaps} gaps as expected (TODO(PUI-N) rows)");
     Ok(())
 }
 

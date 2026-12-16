@@ -34,6 +34,8 @@
 //! * [`bus`]: `/dev/aetherion-bus`: call typed intents by name, serve
 //!   `app.*` intents of one's own.
 //! * [`tty`]: raw terminal input for a program that edits lines itself.
+//! * [`probe`]: kernel conformance probes (the Linux calls foreign programs
+//!   make), for `compat-probe`.
 //!
 //! ## Unsafe policy
 //!
@@ -60,6 +62,7 @@ pub mod evdev;
 pub mod net;
 pub mod poll;
 pub mod power;
+pub mod probe;
 pub mod process;
 pub mod pty;
 pub mod session;

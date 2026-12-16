@@ -18,6 +18,8 @@
 //! - [`vendor`]: the vendor's release manifest, and a binary checked against
 //!   it by size and SHA-256;
 //! - [`open`]: what `xdg-open` accepts;
+//! - [`probe`]: `compat-probe`, one check per tracked kernel item, each
+//!   `ok` or a gap named by its upstream issue;
 //! - [`doctor`]: what is missing for a program to run, kernel gaps
 //!   included, each named by its upstream issue.
 //!
@@ -36,6 +38,7 @@ pub mod elf;
 pub mod env;
 pub mod layout;
 pub mod open;
+pub mod probe;
 pub mod scope;
 pub mod vendor;
 

@@ -1396,6 +1396,7 @@ dependencies = [
  "sovereign-shell",
  "sovereign-terminal",
  "sovereign-wire",
+ "virtue-compat",
  "webpki-root-certs",
 ]
 

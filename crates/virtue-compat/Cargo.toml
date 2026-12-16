@@ -21,6 +21,10 @@ path = "src/bin/xdg-open.rs"
 name = "claude"
 path = "src/bin/claude.rs"
 
+[[bin]]
+name = "compat-probe"
+path = "src/bin/compat-probe.rs"
+
 [dependencies]
 sovereign-sdk.workspace = true
 sovereign-bridge.workspace = true

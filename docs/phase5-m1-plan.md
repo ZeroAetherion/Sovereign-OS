@@ -103,8 +103,10 @@ These come from the host (2026-12-14 spike; 2026-12-15 traces of `claude`
   `mincore` and the rest of Aetherion's answers unchanged, `--version` and
   `--help` run on the host. So nothing of `claude` runs on the guest before
   PUI-37; the remaining guest checks move to step 2, after the pin bump.
-- `compat-probe` is not written yet. It is built in step 1 as each accepted
-  fix's regression check (H).
+- `compat-probe` (H) exists since 2026-12-16 (`crates/virtue-compat`,
+  `/bin/compat-probe`): 27 checks, all gaps on v4.1.0, each named by its
+  PUI; the smoke test expects `ok` for every check whose fix is filed for
+  the pinned release or earlier, so each accepted fix flips its row.
 
 ## The sign-in path (target)
 

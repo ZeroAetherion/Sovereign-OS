@@ -21,6 +21,9 @@
 //! * [`aetherion`]: `prctl(PR_AETHERION_CAPS)` (a raw x86-64 `syscall`:
 //!   rustix has no generic `prctl`) and the `'P'` directory-snapshot
 //!   ioctls;
+//! * [`probe`]: raw system calls by number for the conformance probe, and
+//!   the SDK's one signal handler (installed with the C library's
+//!   `signal()`);
 //! * [`pty`]: the hook that runs in a forked child before `exec`
 //!   (`setsid` + `TIOCSCTTY`), for programs started on a pseudo-terminal.
 //!
@@ -38,4 +41,5 @@ pub(crate) mod drm;
 pub(crate) mod evdev;
 pub(crate) mod map;
 pub(crate) mod net;
+pub(crate) mod probe;
 pub(crate) mod pty;

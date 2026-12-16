@@ -159,6 +159,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/fstest".into(), read(&bins.fstest)?),
         ("/bin/virtue-compat".into(), read(&bins.compat)?),
         ("/bin/claude".into(), read(&bins.claude)?),
+        ("/bin/compat-probe".into(), read(&bins.compat_probe)?),
         // The only program the shell's `app.session.open_url` answers.
         (sovereign_bridge::session::OPEN_URL_CALLER.into(), read(&bins.xdg_open)?),
     ];
