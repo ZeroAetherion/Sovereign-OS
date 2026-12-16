@@ -37,11 +37,9 @@ use crate::{Result, root};
 pub const REPO: &str = "ZeroAetherion/sovereign-browser";
 /// The pinned release.
 pub const TAG: &str = "v0.3.0";
-/// SHA-256 of the pinned release's `MANIFEST`.
-// DEVELOPMENT BUILD of v0.3.0 against this working tree (its MANIFEST says
-// so): re-pin to the published release, built `--locked` from the pushed
-// Sovereign-OS commit, before any push.
-pub const MANIFEST_SHA256: &str = "9a471259f2de2a285808dd6a183d936294dd0614b9440012ebb78c28efd0531d";
+/// SHA-256 of the pinned release's `MANIFEST` (v0.3.0, built `--locked`
+/// from its tag `959e7bd`, which pins Sovereign-OS `e0abb70`).
+pub const MANIFEST_SHA256: &str = "2ccf110c6e4e0832098ad4f70b7853171dbfcd166b6779405b2b28e4bf9b751d";
 /// Where its files may go on the image (relative to `/`).
 pub const BINARY: &str = "bin/sovereign-browser";
 /// The browser's data directory on the image (relative to `/`).
