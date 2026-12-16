@@ -467,7 +467,8 @@ pushed Sovereign commit, then pinned in `xtask/src/browser.rs`):**
      interface in the terminal.
 
   `cargo xtask web-serve` gains the authorize page and `tls-serve` gains the
-  token endpoint.
+  token endpoint (done 2026-12-16, `xtask/src/oauth_serve.rs`, host-tested
+  end to end over TLS 1.3; the client waits on PUI-27).
 
 ## Order of work
 

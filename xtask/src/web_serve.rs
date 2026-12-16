@@ -11,11 +11,14 @@
 //! `target="_blank"` link and a `window.open` popup that reports back to
 //! its opener, each a large block at a fixed place ([`ClickTarget`]).
 //!
+//! And the stand-in CLI's authorization page
+//! ([`oauth_serve::AUTHORIZE_PATH`]).
+//!
 //! Also the HTTP helpers `tls-serve` shares.
 
 use std::io::{self, BufRead, BufReader, Write};
 
-use crate::{Result, browser};
+use crate::{Result, browser, oauth_serve};
 
 /// The guest address QEMU forwards to this server.
 pub const ADDR: &str = "10.0.2.103";
@@ -124,22 +127,58 @@ pub fn not_found() -> Response {
     ("404 Not Found", "text/plain", b"not found\n".to_vec())
 }
 
-/// The request's method and path, its headers skipped (`None`: the
-/// stream ended first).
-pub fn read_request(r: &mut impl BufRead) -> io::Result<Option<(String, String)>> {
+/// An HTTP request: its method, path (with the query) and, for a `POST`,
+/// its content type and body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// `GET`, `POST`, ...
+    pub method: String,
+    /// The request target, query included.
+    pub path: String,
+    /// The `Content-Type` header (empty when absent).
+    pub content_type: String,
+    /// The body (`Content-Length` bytes, at most [`MAX_BODY`]).
+    pub body: Vec<u8>,
+}
+
+/// The largest request body read.
+pub const MAX_BODY: usize = 64 << 10;
+
+/// Read one request (`None`: the stream ended first). Headers other than
+/// `Content-Type` and `Content-Length` are skipped.
+pub fn read_request(r: &mut impl BufRead) -> io::Result<Option<Request>> {
     let mut request = String::new();
     if r.read_line(&mut request)? == 0 {
         return Ok(None);
     }
+    let (mut content_type, mut length) = (String::new(), 0usize);
     loop {
         let mut line = String::new();
         let n = r.read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-type") {
+                content_type = value.to_string();
+            } else if name.eq_ignore_ascii_case("content-length") {
+                length = value.parse().map_err(|_| io::Error::other("bad Content-Length"))?;
+            }
+        }
     }
+    if length > MAX_BODY {
+        return Err(io::Error::other(format!("a {length}-byte body (at most {MAX_BODY})")));
+    }
+    let mut body = vec![0u8; length];
+    r.read_exact(&mut body)?;
     let mut parts = request.split_whitespace();
-    Ok(Some((parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string())))
+    Ok(Some(Request {
+        method: parts.next().unwrap_or_default().to_string(),
+        path: parts.next().unwrap_or_default().to_string(),
+        content_type,
+        body,
+    }))
 }
 
 /// The answer to `method path`, `answer` deciding for a `GET`.
@@ -150,10 +189,11 @@ pub fn respond(method: &str, path: &str, answer: impl FnOnce(&str) -> Response) 
     }
 }
 
-/// The response's bytes (`Connection: close`).
+/// The response's bytes (`Connection: close`, `Cache-Control: no-store`:
+/// nothing these test servers answer is to be kept, tokens least of all).
 pub fn encode((status, ctype, body): &Response) -> Vec<u8> {
     let mut out = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -162,6 +202,9 @@ pub fn encode((status, ctype, body): &Response) -> Vec<u8> {
 }
 
 fn answer(path: &str) -> Response {
+    if path.split('?').next() == Some(oauth_serve::AUTHORIZE_PATH) {
+        return oauth_serve::authorize_page(path);
+    }
     if let Some(page) = click_page(path) {
         return ("200 OK", "text/html; charset=utf-8", page);
     }
@@ -180,11 +223,11 @@ pub fn run() -> Result {
 /// Serve one exchange: the request from `input`, the answer to `output`.
 pub fn serve(input: impl io::Read, mut output: impl Write) -> Result {
     let mut input = BufReader::new(input);
-    let Some((method, path)) = read_request(&mut input).map_err(|e| format!("web-serve: request: {e}"))? else {
+    let Some(req) = read_request(&mut input).map_err(|e| format!("web-serve: request: {e}"))? else {
         return Ok(());
     };
     output
-        .write_all(&encode(&respond(&method, &path, answer)))
+        .write_all(&encode(&respond(&req.method, &req.path, answer)))
         .and_then(|()| output.flush())
         .map_err(|e| format!("web-serve: write: {e}"))
 }
@@ -196,7 +239,17 @@ mod tests {
     #[test]
     fn requests_and_responses() {
         let mut r = io::Cursor::new(b"GET /x HTTP/1.1\r\nHost: a\r\n\r\nrest".to_vec());
-        assert_eq!(read_request(&mut r).expect("read"), Some(("GET".into(), "/x".into())));
+        let req = read_request(&mut r).expect("read").expect("a request");
+        assert_eq!((req.method.as_str(), req.path.as_str(), req.body.len()), ("GET", "/x", 0));
+        let mut r = io::Cursor::new(
+            b"POST /oauth/token HTTP/1.1\r\ncontent-type: application/json\r\nContent-Length: 2\r\n\r\n{}rest".to_vec(),
+        );
+        let req = read_request(&mut r).expect("read").expect("a request");
+        assert_eq!((req.content_type.as_str(), req.body.as_slice()), ("application/json", b"{}".as_slice()));
+        let mut r = io::Cursor::new(b"POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n".to_vec());
+        assert!(read_request(&mut r).is_err());
+        let mut r = io::Cursor::new(b"POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nshort".to_vec());
+        assert!(read_request(&mut r).is_err());
         assert_eq!(read_request(&mut io::Cursor::new(Vec::new())).expect("read"), None);
         assert_eq!(respond("POST", "/x", |_| not_found()).0, "400 Bad Request");
         let bytes = encode(&("200 OK", "text/html", b"hi".to_vec()));
@@ -210,5 +263,7 @@ mod tests {
         assert!(page.contains(r#"href="/clicked.html""#) && page.contains(r#"target="_blank""#));
         assert_eq!(ClickTarget::Link.point(), (220, 72));
         assert!(String::from_utf8(answer("/popup.html").2).expect("utf-8").contains("window.opener.postMessage"));
+        // The stand-in's authorization page answers here; a bad request is a 400 page.
+        assert_eq!(answer(oauth_serve::AUTHORIZE_PATH).0, "400 Bad Request");
     }
 }

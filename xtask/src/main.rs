@@ -20,6 +20,7 @@ mod image;
 mod kernel;
 mod licence;
 mod limine;
+mod oauth_serve;
 mod qemu;
 mod qmp;
 mod rootfs;
