@@ -128,15 +128,15 @@ version = "0.1.0"
 
 [[package]]
 name = "cherub-cap"
-version = "4.0.1"
+version = "4.1.0"
 
 [[package]]
 name = "cherub-crypto"
-version = "4.0.1"
+version = "4.1.0"
 
 [[package]]
 name = "cherub-fs"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "cherub-cap",
  "cherub-crypto",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "dominion-bus"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "cherub-cap",
  "dominion-ring",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "dominion-ring"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "cherub-cap",
  "ophanim-agent",
@@ -599,10 +599,17 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ophanim-agent"
-version = "4.0.1"
+version = "4.1.0"
 dependencies = [
  "cherub-cap",
  "seraph-frame",
+]
+
+[[package]]
+name = "ophanim-attest"
+version = "4.1.0"
+dependencies = [
+ "cherub-crypto",
 ]
 
 [[package]]
@@ -894,7 +901,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "seraph-frame"
-version = "4.0.1"
+version = "4.1.0"
 
 [[package]]
 name = "serde"
@@ -1372,6 +1379,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "cherub-fs",
+ "ophanim-attest",
  "rustls",
  "serde_json",
  "sha2",

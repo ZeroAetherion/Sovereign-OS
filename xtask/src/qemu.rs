@@ -94,6 +94,24 @@ const FOREIGN_UNTOUCHED: &str = "holds no AetherionFS volume (not formatting): n
 const SH_READY: &str = "sovereign-sh: ready";
 /// Size of the foreign NVMe drive.
 const FOREIGN_MIB: usize = 16;
+/// Higher-half (kernel) addresses written as `0x` + 16 hex digits in `text`.
+/// Aetherion v4.1.0 (M8) prints none on its console (no HHDM, GDT/IDT, heap
+/// or dynamic-window bases), and nothing in Sovereign OS prints one either.
+fn kernel_addresses(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("0x") {
+        let digits: String = text[at + 2..].chars().take_while(char::is_ascii_hexdigit).collect();
+        let address = format!("0x{digits}");
+        if digits.len() == 16
+            && u64::from_str_radix(&digits, 16).is_ok_and(|v| v >= 0xffff_8000_0000_0000)
+            && !found.contains(&address)
+        {
+            found.push(address);
+        }
+    }
+    found
+}
+
 /// Never acceptable in a log.
 const FORBIDDEN: &[&str] = &[
     "KERNEL PANIC",
@@ -260,7 +278,8 @@ pub fn run(opts: &Opts, art: &Artifacts) -> Result {
     let (usb, writable) = stick(art, tag)?;
     let mut cmd = command(opts, (&usb, writable), &files)?;
     if opts.smoke {
-        return smoke(cmd, &files, tag);
+        let pcr8 = kernel::logged_pcr8(&kernel::measure(&art.kernel)?);
+        return smoke(cmd, &files, tag, &pcr8);
     }
     println!(
         "xtask: booting {}{} ({} IOMMU, root volume in RAM{}). Type in the QEMU window, or type lines here (sent \
@@ -441,7 +460,9 @@ impl Smoke {
     }
 }
 
-fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
+/// `pcr8`: what the kernel must print of the PCR 8 the booted ELF measures
+/// to ([`kernel::logged_pcr8`]).
+fn smoke(mut cmd: Command, files: &RunFiles, tag: &str, pcr8: &str) -> Result {
     let log_path = out_dir().join(format!("smoke-{tag}.log"));
     let mut child = cmd
         .stdin(Stdio::null())
@@ -538,10 +559,17 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str) -> Result {
             Err(e) => problems.push(format!("{}: {e}", disk.display())),
         }
     }
+    if !text.contains(pcr8) {
+        problems.push(format!("log lacks the booted kernel's PCR 8 {pcr8:?} on its attest line"));
+    }
     for bad in FORBIDDEN {
         if text.contains(bad) {
             problems.push(format!("log contains {bad:?}"));
         }
+    }
+    let leaked = kernel_addresses(&text);
+    if !leaked.is_empty() {
+        problems.push(format!("log shows kernel addresses (Aetherion v4.1.0's console is pointer-free): {leaked:?}"));
     }
     if problems.is_empty() {
         println!("xtask: smoke  [{tag}] PASS in {}s (log {})", started.elapsed().as_secs(), log_path.display());
@@ -1302,6 +1330,10 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
             problems.push(format!("log contains {bad:?}"));
         }
     }
+    let leaked = kernel_addresses(&text);
+    if !leaked.is_empty() {
+        problems.push(format!("log shows kernel addresses (Aetherion v4.1.0's console is pointer-free): {leaked:?}"));
+    }
     if problems.is_empty() {
         println!("xtask: smoke  [{tag}] ok (log {})", log_path.display());
         Ok(())
@@ -1315,6 +1347,15 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_addresses_are_found() {
+        let old = "  hhdm        0xffff800000000000\n  gdt         base 0xffffffff803ab020 limit 0x37\n\
+                   heap at 0xffffe08000000000 and again 0xffff800000000000\n";
+        assert_eq!(kernel_addresses(old), ["0xffff800000000000", "0xffffffff803ab020", "0xffffe08000000000"]);
+        let user = "ld-musl at 0x7f0000000000, MSI 0xfee00000, colour 0xffffff, mask 0x00007fffffffffff";
+        assert!(kernel_addresses(user).is_empty());
+    }
 
     #[test]
     fn wc_counts() {

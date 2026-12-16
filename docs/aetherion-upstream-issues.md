@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.1-hardening (`73694ec`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.1.0 (`50c1c96`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the

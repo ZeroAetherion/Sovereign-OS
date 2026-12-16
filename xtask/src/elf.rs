@@ -95,6 +95,74 @@ pub fn check_kernel(d: &[u8]) -> Result {
     Ok(())
 }
 
+const SHT_SYMTAB: u32 = 2;
+
+/// The value of the symbol `name` in the ELF's `SHT_SYMTAB`, if it has one.
+pub fn symbol(d: &[u8], name: &str) -> Option<u64> {
+    let shoff = usize::try_from(u64_at(d, 40)?).ok()?;
+    let shentsize = usize::from(u16_at(d, 58)?);
+    let shnum = usize::from(u16_at(d, 60)?);
+    if shentsize < 64 {
+        return None;
+    }
+    let section = |i: usize| -> Option<(u32, usize, usize, u32)> {
+        let o = shoff.checked_add(i.checked_mul(shentsize)?)?;
+        let offset = usize::try_from(u64_at(d, o + 24)?).ok()?;
+        let size = usize::try_from(u64_at(d, o + 32)?).ok()?;
+        Some((u32_at(d, o + 4)?, offset, size, u32_at(d, o + 40)?))
+    };
+    for i in 0..shnum {
+        let (ty, offset, size, link) = section(i)?;
+        if ty != SHT_SYMTAB {
+            continue;
+        }
+        let (_, str_off, str_size, _) = section(usize::try_from(link).ok()?)?;
+        let strtab = d.get(str_off..str_off.checked_add(str_size)?)?;
+        let syms = d.get(offset..offset.checked_add(size)?)?;
+        for sym in syms.as_chunks::<24>().0 {
+            let at = usize::try_from(u32_at(sym, 0)?).ok()?;
+            let rest = strtab.get(at..)?;
+            let end = rest.iter().position(|&b| b == 0)?;
+            if &rest[..end] == name.as_bytes() {
+                return u64_at(sym, 8);
+            }
+        }
+    }
+    None
+}
+
+/// The kernel's text and read-only data as loaded, `__text_start..__rodata_end`:
+/// each byte from the `PT_LOAD` segment that covers it, zero where none does.
+/// This is what Aetherion measures into PCR 8 (`docs/reproducible-builds.md`,
+/// the same rule as its `xtask/src/repro.rs` `kernel_image`).
+pub fn kernel_image(d: &[u8]) -> Result<Vec<u8>> {
+    let start = symbol(d, "__text_start").ok_or("the kernel has no __text_start symbol")?;
+    let end = symbol(d, "__rodata_end").ok_or("the kernel has no __rodata_end symbol")?;
+    let len = end.checked_sub(start).filter(|&l| l > 0 && l < 1 << 30).ok_or("bad __text_start..__rodata_end")?;
+    let mut image = vec![0u8; len as usize];
+    let bad = || "truncated program header".to_string();
+    let phoff = u64_at(d, 32).ok_or_else(bad)? as usize;
+    let phentsize = usize::from(u16_at(d, 54).ok_or_else(bad)?);
+    let phnum = usize::from(u16_at(d, 56).ok_or_else(bad)?);
+    for i in 0..phnum {
+        let o = phoff + i * phentsize;
+        if u32_at(d, o).ok_or_else(bad)? != PT_LOAD {
+            continue;
+        }
+        let offset = u64_at(d, o + 8).ok_or_else(bad)?;
+        let vaddr = u64_at(d, o + 16).ok_or_else(bad)?;
+        let filesz = u64_at(d, o + 32).ok_or_else(bad)?;
+        let (lo, hi) = (vaddr.max(start), (vaddr + filesz).min(end));
+        if lo >= hi {
+            continue;
+        }
+        let from = (offset + (lo - vaddr)) as usize;
+        let src = d.get(from..from + (hi - lo) as usize).ok_or("a PT_LOAD segment lies outside the file")?;
+        image[(lo - start) as usize..(hi - start) as usize].copy_from_slice(src);
+    }
+    Ok(image)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

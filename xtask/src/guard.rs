@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/aetherion` is pinned to `v4.1-hardening` (`73694ec`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to `v4.1.0` (`50c1c96`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -30,13 +30,13 @@ use std::process::Command;
 
 use crate::{Result, aetherion_dir, root};
 
-/// The Aetherion revision Sovereign OS builds on: a release tag, or (as
-/// now) a branch of `ZeroAetherion/Aetherion` whose commit is pinned below.
+/// The Aetherion revision Sovereign OS builds on: (as now) a release tag,
+/// or a branch of `ZeroAetherion/Aetherion`, whose commit is pinned below.
 /// The version the kernel prints is its own `Cargo.toml`'s
 /// ([`crate::kernel::version`]).
-pub const AETHERION_PIN: &str = "v4.1-hardening";
+pub const AETHERION_PIN: &str = "v4.1.0";
 /// Its commit.
-pub const AETHERION_COMMIT: &str = "73694ecb7b215040e8d5db338b701cc88b8b219c";
+pub const AETHERION_COMMIT: &str = "50c1c964637b9a34e8b346883a45f34c6205af9d";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 

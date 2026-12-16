@@ -191,8 +191,8 @@ The workspace has about 45,000 lines of Rust and about 280 host unit tests.
 | 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | Complete (`phase-4-complete`): verified on the 9800X3D (2.5 GbE networking, Sovereign Browser loading a live HTTPS site, the assistant's `/probe` and audit chain, boot records kept on the stick's log partition); this run also closed Phase 3's bare-metal gate |
 | 5 | Compatibility (`virtue-compat`): run existing static Linux programs, starting with standalone command-line tools | Next |
 
-The kernel is pinned at **Aetherion `v4.1-hardening`** (`73694ec`, ahead of
-the v4.1.0 tag). Gaps found in the kernel are
+The kernel is pinned at **Aetherion `v4.1.0`** (`50c1c96`); a release build
+of it here is byte-identical to Aetherion's published kernel. Gaps found in the kernel are
 written up in [`docs/aetherion-upstream-issues.md`](docs/aetherion-upstream-issues.md)
 and filed upstream. They are never patched here. Open ones include:
 - no kernel log readable from user space;
