@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the index may read: the RAM root, within size limits, and never
 //! the kernel's synthesized trees, the boot files, the assistant's keys
-//! and state, or anything named like a secret.
+//! and state, the `virtue-compat` tree of foreign system programs, or
+//! anything named like a secret.
 
 /// The verdict on one path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,8 +14,12 @@ pub enum Decision {
     Exclude,
 }
 
-/// Trees never indexed, relative to the root.
-pub const EXCLUDED: &[&str] = &["/proc", "/sys", "/dev", "/boot", "/etc/sovereign-ai", "/var/lib/sovereign-ai"];
+/// Trees never indexed, relative to the root. `/usr/lib/virtue-compat` holds
+/// foreign system programs (coreutils under 105 names, the same bytes
+/// each time): nothing a person searches for, and hashing it would keep
+/// every boot's first scans busy.
+pub const EXCLUDED: &[&str] =
+    &["/proc", "/sys", "/dev", "/boot", "/etc/sovereign-ai", "/var/lib/sovereign-ai", "/usr/lib/virtue-compat"];
 
 /// The index's rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +107,7 @@ mod tests {
             "/boot/rootfs.img",
             "/etc/sovereign-ai/keys",
             "/var/lib/sovereign-ai/audit.jsonl",
+            "/usr/lib/virtue-compat/bin/ls",
             "/home/a/.env",
             "/home/a/id_ed25519",
             "/srv/tls/server.key",
@@ -111,7 +117,9 @@ mod tests {
         ] {
             assert_eq!(p.decide(path), Decision::Exclude, "{path}");
         }
-        for path in ["/", "/etc/motd", "/home/user/notes.txt", "/processes.txt", "/devices", "/var/lib/other"] {
+        for path in
+            ["/", "/etc/motd", "/home/user/notes.txt", "/processes.txt", "/devices", "/var/lib/other", "/usr/lib/other"]
+        {
             assert_eq!(p.decide(path), Decision::Index, "{path}");
         }
         let t = Policy::for_root("/tmp/t/");
