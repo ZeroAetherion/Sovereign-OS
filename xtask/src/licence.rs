@@ -83,6 +83,8 @@ pub fn image_files() -> Result<Vec<(String, Vec<u8>)>> {
     out.push((format!("{IMAGE_DIR}/limine/LICENSE"), crate::limine::licence()?));
     out.push((format!("{IMAGE_DIR}/spleen/LICENSE"), crate::fonts::licence()?));
     out.push((crate::third_party::RUST_NOTICES.to_string(), crate::third_party::rust_notices()?));
+    // The virtue-compat tree's components (`compat::LICENCES`).
+    out.extend(crate::compat::tree()?.licences.iter().cloned());
     Ok(out)
 }
 

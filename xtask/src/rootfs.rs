@@ -26,8 +26,16 @@
 //! * `/bin/drmtest`        display and input bring-up tool
 //! * `/bin/wiretest`       checks the kernel's memfd seals and descriptor
 //!   passing the way the compositor relies on them
-//! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen,rust}/`  the
-//!   licence texts of what the image contains (`licence::image_files`)
+//! * `/bin/virtue-compat`, `/bin/claude`, `/usr/lib/virtue-compat/bin/xdg-open`
+//!   the Virtues' launcher for foreign Linux programs, the `claude` front and
+//!   the open-URL helper (the vendor's programs are never shipped)
+//! * the `virtue-compat` tree (`compat::tree`): musl's `libc.so` as
+//!   `/lib/ld-musl-x86_64.so.1` and `/lib/libc.musl-x86_64.so.1`, brush as
+//!   `/usr/lib/virtue-compat/bin/bash`, the uutils in the same directory
+//!   (coreutils' multicall binary under each of its names: copies the
+//!   volume stores once), `/etc/ssl/certs/ca-certificates.crt`
+//! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen,rust,virtue-compat}/`
+//!   the licence texts of what the image contains (`licence::image_files`)
 //! * everything under the repository's `rootfs/` (except `README.md`)
 //! * empty `/root`, `/tmp`, `/var`, `/var/log`, `/run` (init's Angel record)
 
@@ -46,7 +54,8 @@ pub const MIN_SIZE_MIB: u64 = 64;
 /// the assistant's state, the user's files, snapshots).
 pub const FREE_MIB: u64 = 64;
 
-/// The volume size for files of `bytes` in all: the files with an eighth
+/// The volume size for files of `bytes` in all (identical contents counted
+/// once: the volume deduplicates extents): the files with an eighth
 /// more for metadata and block rounding, plus [`FREE_MIB`], rounded up to
 /// 16 MiB, at least [`MIN_SIZE_MIB`]. Deterministic for the same files.
 pub fn size_mib(bytes: u64) -> u64 {
@@ -148,6 +157,10 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         ("/bin/baremetal-probe".into(), read(&bins.probe)?),
         ("/bin/sovereign-files".into(), read(&bins.files)?),
         ("/bin/fstest".into(), read(&bins.fstest)?),
+        ("/bin/virtue-compat".into(), read(&bins.compat)?),
+        ("/bin/claude".into(), read(&bins.claude)?),
+        // The only program the shell's `app.session.open_url` answers.
+        (sovereign_bridge::session::OPEN_URL_CALLER.into(), read(&bins.xdg_open)?),
     ];
     files.extend(static_files()?);
     files.extend(crate::licence::image_files()?);
@@ -156,8 +169,31 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), text.as_bytes().to_vec()));
     }
     files.extend(extra.iter().cloned());
+    let compat = crate::compat::tree()?;
+    files.extend(compat.files.iter().cloned());
+    // Copies of a file (coreutils under each name, musl's two names): the
+    // same contents again, which the volume stores once.
+    let mut copies: Vec<(&str, usize)> = Vec::new();
+    for (path, of) in &compat.copies {
+        let i = files
+            .iter()
+            .position(|(p, _)| p == of)
+            .ok_or(format!("{path}: a copy of {of}, which is not on the volume"))?;
+        copies.push((path.as_str(), i));
+    }
+    let mut paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).chain(copies.iter().map(|(p, _)| *p)).collect();
     // Dev-only files reach an image only through `--dev-probe`, all together.
-    crate::devprobe::check_root(&files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>())?;
+    crate::devprobe::check_root(&paths)?;
+    paths.sort_unstable();
+    if let Some(w) = paths.windows(2).find(|w| w[0] == w[1]) {
+        return Err(format!("{}: two files of the root volume have this path", w[0]));
+    }
+    let all = || {
+        files
+            .iter()
+            .map(|(p, d)| (p.as_str(), d.as_slice()))
+            .chain(copies.iter().map(|&(p, i)| (p, files[i].1.as_slice())))
+    };
 
     if let Some(parent) = img.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -170,13 +206,17 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         .create_new(true)
         .open(img)
         .map_err(|e| format!("{}: {e}", img.display()))?;
-    let size_mib = size_mib(files.iter().map(|(_, d)| d.len() as u64).sum());
+    let mut unique = std::collections::BTreeMap::new();
+    for (_, d) in &files {
+        unique.insert(*cherub_fs::blake3::hash(d).as_bytes(), d.len() as u64);
+    }
+    let size_mib = size_mib(unique.values().sum());
     file.set_len(size_mib << 20).map_err(|e| e.to_string())?;
     let mut disk = FileDisk { file, blocks: (size_mib << 20) / BLOCK_SIZE as u64 };
 
     // Deterministic volume UUID from the contents.
     let mut seed = b"sovereign-os rootfs\0".to_vec();
-    for (p, d) in &files {
+    for (p, d) in all() {
         seed.extend_from_slice(p.as_bytes());
         seed.extend_from_slice(cherub_fs::blake3::hash(d).as_bytes());
     }
@@ -190,7 +230,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     for d in DIRS {
         fs.mkdir(d).map_err(|e| fail(d, e))?;
     }
-    for (path, data) in &files {
+    for (path, data) in all() {
         // Parent directories of rootfs/ files (e.g. /etc/sovereign).
         let mut parent = String::new();
         for comp in path.trim_start_matches('/').split('/').collect::<Vec<_>>().split_last().map_or(&[][..], |(_, d)| d)
@@ -209,9 +249,9 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
 
     // Read it back through a fresh mount: every file must match.
     let mut fs = AetherionFs::mount(disk, [0; 32]).map_err(|e| format!("re-mount: {e:?}"))?;
-    for (path, data) in &files {
+    for (path, data) in all() {
         let back = fs.read_file(path).map_err(|e| fail(path, e))?;
-        if &back != data {
+        if back != data {
             return Err(format!("{path}: read back differs from what was written"));
         }
     }
@@ -222,7 +262,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         img.display(),
         info.used_blocks,
         info.total_blocks,
-        files.len()
+        files.len() + copies.len()
     );
     Ok(())
 }

@@ -57,7 +57,9 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 
 use crate::qmp::Qmp;
 use crate::screen::Screen;
-use crate::{Artifacts, Opts, Result, ai_mock, devprobe, esp, image, kernel, licence, out_dir, tls_serve, web_serve};
+use crate::{
+    Artifacts, Opts, Result, ai_mock, compat, devprobe, esp, image, kernel, licence, out_dir, tls_serve, web_serve,
+};
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
 pub const ECHO_ADDR: &str = "10.0.2.100";
@@ -602,6 +604,7 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     )?;
     s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.4.0 (Phase 4)\"")])?;
     licence_steps(s)?;
+    compat_steps(s)?;
     // The RAM root is writable.
     s.step("echo persisted > /tmp/s.txt && cat /tmp/s.txt | wc -l", &[line("1")])?;
     // What the terminal's shell wrote on the desktop.
@@ -730,6 +733,63 @@ fn licence_steps(s: &mut Smoke) -> Result {
     for (path, data) in &files {
         s.step(&format!("wc {path}"), &[line(&wc(data))])?;
     }
+    Ok(())
+}
+
+/// The `virtue-compat` tree (`compat::tree`): musl's loader, brush and
+/// coreutils run on Aetherion; `virtue-compat doctor` finds the tree and
+/// names the kernel gaps; `/bin/claude` refuses to start unconfined
+/// (Landlock, PUI-35) and points to the explicit command; `xdg-open` on
+/// the console, where no session serves `app.session.open_url`, prints
+/// the address for the person.
+fn compat_steps(s: &mut Smoke) -> Result {
+    let bin = compat::BIN;
+    // Run as a program, musl's loader prints its version and usage.
+    s.step(compat::MUSL_NAMES[0], &[line("musl libc (x86_64)"), line("Version 1.2.6")])?;
+    s.step(&format!("{bin}/bash -c 'echo brush-$((6 * 7)) $BASH_VERSION'"), &[text("brush-42 ")])?;
+    // coreutils' multicall binary by the name it was started under.
+    s.step(&format!("{bin}/uname -sr"), &[line("Linux 6.6.0-aetherion")])?;
+    let tree = compat::tree()?;
+    let names = tree
+        .files
+        .iter()
+        .chain(tree.licences.iter())
+        .map(|(p, _)| p.as_str())
+        .chain(tree.copies.iter().map(|(p, _)| p.as_str()));
+    let in_bin = names.filter(|p| p.starts_with(&format!("{bin}/"))).count() + 1; // + xdg-open
+    s.step(&format!("{bin}/ls {bin} | {bin}/wc -l"), &[line(&in_bin.to_string())])?;
+    s.step(&format!("{bin}/ls {bin}/bash"), &[line(&format!("{bin}/bash"))])?;
+    let ca = compat::ca_bundle();
+    s.step(
+        &format!("{bin}/sha256sum {}", compat::CA_BUNDLE),
+        &[line(&format!("{}  {}", crate::browser::sha256(&ca), compat::CA_BUNDLE))],
+    )?;
+    s.step(
+        "virtue-compat doctor",
+        &[
+            text("ok       musl loader"),
+            text("ok       bash (brush)"),
+            text("ok       CA certificates"),
+            text("missing  program"),
+            text("missing  Landlock"),
+        ],
+    )?;
+    s.step(
+        "claude; echo claude-$?",
+        &[
+            text("Landlock is not available yet (PUI-35"),
+            text("virtue-compat run --unconfined claude"),
+            line("claude-126"),
+        ],
+    )?;
+    let url = format!("http://{}", web::plain_address());
+    s.step(
+        &format!("{} {url}; echo open-$?", sovereign_bridge::session::OPEN_URL_CALLER),
+        &[text("xdg-open: the session did not open it ("), line(&url), line("open-3")],
+    )?;
+    println!(
+        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; claude and xdg-open refuse as they should"
+    );
     Ok(())
 }
 

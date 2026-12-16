@@ -10,3 +10,10 @@ licence texts in `/usr/share/licenses/` (`xtask/src/licence.rs`, with
 
 `etc/angels/*.angel` are the Angel manifests `dominion-init` reads at boot
 (format: `crates/sovereign-choir`); `cargo xtask check` validates them.
+
+`etc/hosts`, `etc/passwd`, `etc/group` and `etc/resolv.conf` are for the
+foreign Linux programs `virtue-compat` runs (their musl reads them); the
+rest of the `virtue-compat` tree (musl, brush, the uutils, the CA bundle)
+comes from pinned downloads (`xtask/src/compat.rs`). `resolv.conf` names
+the loopback resolver the net angel will serve once Aetherion has `AF_INET`
+loopback (PUI-27).

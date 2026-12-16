@@ -19,6 +19,7 @@ sovereign-gfx.workspace = true
 sovereign-wire.workspace = true
 sovereign-client.workspace = true
 sovereign-fs-ux.workspace = true
+sovereign-bridge.workspace = true
 
 [lints]
 workspace = true

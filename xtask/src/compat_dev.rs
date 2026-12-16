@@ -4,14 +4,11 @@
 //! `virtue-compat` measurements (Step 0's guest run, then the vendor run on
 //! QEMU). Never a release, never CI, never `usb-image`.
 //!
-//! `cargo xtask qemu --compat-dev DIR` adds what the user put in `DIR`:
-//! - `DIR/ld-musl-x86_64.so.1` (musl's `libc.so`, required) as
-//!   `/lib/ld-musl-x86_64.so.1` and again as `/lib/libc.musl-x86_64.so.1`.
-//!   Both are regular copies, because AetherionFS has no links (PUI-34). The
-//!   second name is also how the vendor's installer recognises musl.
-//! - every other regular file `DIR/NAME` as `/var/lib/virtue-compat/dev/NAME`
-//!   (the vendor's `claude`, for example), installed by the user and never
-//!   shipped or redistributed.
+//! `cargo xtask qemu --compat-dev DIR` adds every regular file `DIR/NAME` as
+//! `/var/lib/virtue-compat/dev/NAME` (the vendor's `claude`, for example),
+//! installed by the user and never shipped or redistributed. musl's loader
+//! is no longer taken from `DIR`: every image carries the pinned one
+//! (`compat::tree`), so a `DIR/ld-musl-x86_64.so.1` is refused.
 //!
 //! The image is `target/sovereign/sovereign-usb-compat-dev.img`. It holds
 //! third-party programs: keep it to yourself.
@@ -20,11 +17,9 @@ use std::path::Path;
 
 use crate::Result;
 
-/// The loader's file name in `DIR` and on the image.
+/// musl's loader, which `DIR` must not hold any more.
 pub const LOADER: &str = "ld-musl-x86_64.so.1";
-/// Where the vendor's installer looks for musl.
-pub const LIBC_ALIAS: &str = "libc.musl-x86_64.so.1";
-/// Where every other file of `DIR` goes.
+/// Where the files of `DIR` go.
 pub const DEV_DIR: &str = "/var/lib/virtue-compat/dev";
 /// The image's file name under `target/sovereign/`.
 pub const IMAGE_NAME: &str = "sovereign-usb-compat-dev.img";
@@ -49,8 +44,11 @@ pub fn root_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         names.push(name);
     }
     names.sort();
-    if !names.iter().any(|n| n == LOADER) {
-        return Err(format!("--compat-dev: {} has no {LOADER} (musl's libc.so)", dir.display()));
+    if names.iter().any(|n| n == LOADER || n == "libc.musl-x86_64.so.1") {
+        return Err(format!(
+            "--compat-dev: remove musl from {}: every image carries the pinned musl in /lib now",
+            dir.display()
+        ));
     }
     let mut files = Vec::new();
     for name in names {
@@ -61,12 +59,7 @@ pub fn root_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         }
         let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("xtask: compat-dev  {name} ({size} bytes, sha256 {})", &crate::browser::sha256(&data)[..16]);
-        if name == LOADER {
-            files.push((format!("/lib/{LOADER}"), data.clone()));
-            files.push((format!("/lib/{LIBC_ALIAS}"), data));
-        } else {
-            files.push((format!("{DEV_DIR}/{name}"), data));
-        }
+        files.push((format!("{DEV_DIR}/{name}"), data));
     }
     Ok(files)
 }
@@ -85,27 +78,23 @@ mod tests {
     }
 
     #[test]
-    fn loader_twice_and_programs_under_dev() -> R {
+    fn programs_under_dev() -> R {
         let d = dir("ok")?;
-        std::fs::write(d.join(LOADER), b"ld")?;
         std::fs::write(d.join("claude"), b"elf")?;
         let f = root_files(&d)?;
         let paths: Vec<_> = f.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(
-            paths,
-            ["/var/lib/virtue-compat/dev/claude", "/lib/ld-musl-x86_64.so.1", "/lib/libc.musl-x86_64.so.1"]
-        );
-        assert!(f.iter().filter(|(p, _)| p.starts_with("/lib/")).all(|(_, d)| d == b"ld"));
+        assert_eq!(paths, ["/var/lib/virtue-compat/dev/claude"]);
         let _ = std::fs::remove_dir_all(&d);
         Ok(())
     }
 
     #[test]
-    fn refuses_a_dir_without_the_loader_or_with_a_subdirectory() -> R {
+    fn refuses_musl_or_a_subdirectory() -> R {
         let d = dir("bad")?;
         std::fs::write(d.join("claude"), b"elf")?;
-        assert!(root_files(&d).is_err_and(|e| e.contains("no ld-musl")));
         std::fs::write(d.join(LOADER), b"ld")?;
+        assert!(root_files(&d).is_err_and(|e| e.contains("remove musl")));
+        std::fs::remove_file(d.join(LOADER))?;
         std::fs::create_dir(d.join("sub"))?;
         assert!(root_files(&d).is_err_and(|e| e.contains("not a regular file")));
         let _ = std::fs::remove_dir_all(&d);

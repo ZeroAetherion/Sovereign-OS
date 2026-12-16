@@ -35,11 +35,14 @@ pub const RUST_NOTICES: &str = "/usr/share/licenses/rust/COPYRIGHT-library.html"
 const LICENCE_FILES: &[&str] = &["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE", "AUTHORS"];
 
 /// One package from `cargo metadata`.
-struct Package {
-    licence: Option<String>,
+pub struct Package {
+    /// Its SPDX licence expression.
+    pub licence: Option<String>,
     licence_file: Option<String>,
-    dir: PathBuf,
-    member: bool,
+    /// Its source directory.
+    pub dir: PathBuf,
+    /// A member of the workspace `cargo metadata` ran in.
+    pub member: bool,
 }
 
 fn rustc(args: &[&str]) -> Result<String> {
@@ -48,7 +51,7 @@ fn rustc(args: &[&str]) -> Result<String> {
 }
 
 /// The pinned toolchain's Rust documentation directory.
-fn rust_doc() -> Result<PathBuf> {
+pub fn rust_doc() -> Result<PathBuf> {
     Ok(PathBuf::from(rustc(&["--print", "sysroot"])?).join("share").join("doc").join("rust"))
 }
 
@@ -62,7 +65,13 @@ pub fn rust_notices() -> Result<Vec<u8>> {
 }
 
 fn packages() -> Result<BTreeMap<(String, String), Package>> {
-    let text = deps::run(cargo().current_dir(root()).args(["metadata", "--locked", "--format-version", "1"]))?;
+    packages_of(cargo().current_dir(root()).args(["metadata", "--locked", "--format-version", "1"]))
+}
+
+/// The packages `cmd` (a `cargo metadata --format-version 1` command)
+/// lists, by `(name, version)`.
+pub fn packages_of(cmd: &mut Command) -> Result<BTreeMap<(String, String), Package>> {
+    let text = deps::run(cmd)?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("cargo metadata: {e}"))?;
     let members: BTreeSet<&str> = v["workspace_members"]
         .as_array()
@@ -104,7 +113,7 @@ fn linked() -> Result<BTreeSet<(String, String)>> {
 }
 
 /// Every licence file of a package: `(file name, text)`, sorted by name.
-fn licence_texts(p: &Package) -> Result<Vec<(String, String)>> {
+pub fn licence_texts(p: &Package) -> Result<Vec<(String, String)>> {
     let mut names: Vec<String> = fs::read_dir(&p.dir)
         .map_err(|e| format!("{}: {e}", p.dir.display()))?
         .filter_map(|e| e.ok())

@@ -2,41 +2,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What `xdg-open` (`/usr/lib/virtue-compat/bin/xdg-open`) accepts: one
 //! `http` or `https` address, which it hands to the session over the
-//! `app.session.open-url` intent (the shell opens it in Sovereign Browser).
-//! Nothing else: no files, no other schemes, no options.
+//! `app.session.open_url` intent (the shell opens it in Sovereign Browser).
+//! Nothing else: no files, no other schemes, no options. The checks are
+//! the session's own ([`sovereign_bridge::session::web_address`]), so the
+//! shell and the browser refuse exactly what this refuses.
 
-/// The intent.
-pub const INTENT: &str = "app.session.open-url";
-/// Longest address.
-pub const MAX_URL: usize = 8 << 10;
+use sovereign_bridge::session::web_address;
+pub use sovereign_bridge::session::{MAX_URL, OPEN_URL as INTENT, logged};
 
 /// The address in `args` (the arguments after the program name), checked.
 pub fn address(args: &[String]) -> Result<&str, String> {
     let [url] = args else { return Err(format!("takes one address, not {}", args.len())) };
-    if url.len() > MAX_URL {
-        return Err(format!("address over {MAX_URL} bytes"));
-    }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("address with spaces or control characters".into());
-    }
-    let lower = url.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .ok_or("only http and https addresses are opened")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    if host.is_empty() || host.starts_with(':') {
-        return Err("address without a host".into());
-    }
-    Ok(url)
-}
-
-/// The address as logged: scheme, host and path, the query and fragment
-/// cut (they carry sign-in state and challenges).
-pub fn logged(url: &str) -> String {
-    let cut = url.find(['?', '#']).unwrap_or(url.len());
-    if cut < url.len() { format!("{}?...", &url[..cut]) } else { url.to_string() }
+    web_address(url).map_err(str::to_string)
 }
 
 #[cfg(test)]
@@ -68,7 +45,7 @@ mod tests {
         ] {
             assert!(address(&args(bad)).is_err(), "{bad:?}");
         }
-        assert!(address(&[format!("https://a.example/{}", "x".repeat(MAX_URL))]).is_err());
+        assert!(address(&[format!("https://a.example/{}", "x".repeat(usize::from(MAX_URL)))]).is_err());
     }
 
     #[test]

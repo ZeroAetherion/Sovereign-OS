@@ -104,6 +104,13 @@ fn run_client(socket: &str) -> Result<String, String> {
     check(e.kind() == Some(ErrorKind::Blocked), "sinkholed name: not Blocked")?;
     let e = net.connect(TEST_HOST, 4317).err().ok_or("a denied port connected")?;
     check(e.kind() == Some(ErrorKind::Blocked), "denied port: not Blocked")?;
+    // localhost is answered here (RFC 6761); loopback waits on PUI-27.
+    check(net.resolve("localhost").ok() == Some(vec![std::net::Ipv4Addr::LOCALHOST]), "localhost: not 127.0.0.1")?;
+    let e = net.connect("localhost", 43117).err().ok_or("a loopback connection was made")?;
+    check(
+        e.kind() == Some(ErrorKind::Refused) && e.to_string().contains(sovereign_net::proto::LOOPBACK_REFUSED),
+        "loopback: not refused with its reason",
+    )?;
 
     let mut echo = net.connect(TEST_HOST, ECHO_PORT).map_err(|e| format!("echo connect: {e}"))?;
     let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -132,7 +139,7 @@ fn run_client(socket: &str) -> Result<String, String> {
     let st = net.status().map_err(|e| e.to_string())?;
     check(st.blocked >= 1, "the sinkhole counted nothing")?;
     Ok(format!(
-        "lease {}/24 in {lease_ms} ms, DNS, sinkhole, deny list, TCP echo {} bytes, TLS 1.3 HTTPS verified",
+        "lease {}/24 in {lease_ms} ms, DNS, sinkhole, deny list, localhost, TCP echo {} bytes, TLS 1.3 HTTPS verified",
         mock::CLIENT,
         payload.len()
     ))

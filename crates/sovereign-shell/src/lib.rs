@@ -29,6 +29,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod open_url;
+
 use sovereign_gfx::color::{Color, rgb};
 use sovereign_gfx::{Damage, Font, Image, Rect};
 use sovereign_wire::{

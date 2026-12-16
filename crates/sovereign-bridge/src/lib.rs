@@ -32,8 +32,16 @@
 //! local page instead, and hands it to whoever presents its `state` (only
 //! the assistant that started the sign-in knows it) through [`REDIRECT`].
 //! The code is useless without the assistant's PKCE verifier.
+//!
+//! **Opening addresses for programs.** [`session`]: the
+//! `app.session.open_url` intent the shell serves for `xdg-open`, the
+//! `app.browser.open` intent the browser serves for the shell, and the
+//! browser's loopback rule (a loopback address loads only as a top-level
+//! navigation).
 
 #![forbid(unsafe_code)]
+
+pub mod session;
 
 use sovereign_sdk::bus::{Field, Spec, Type, Value};
 

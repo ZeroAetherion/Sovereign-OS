@@ -8,6 +8,7 @@
 mod ai_mock;
 mod browser;
 mod choir;
+mod compat;
 mod compat_dev;
 mod deps;
 mod devprobe;

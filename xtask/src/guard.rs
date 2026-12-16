@@ -188,12 +188,14 @@ pub fn check() -> Result {
     let (manifests, scanned) = crate::choir::check()?;
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
+    let compat = crate::compat::check()?;
     println!(
         "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; \
          licences per LICENSING.md (MPL-2.0 core, MIT OR Apache-2.0 SDK, {headers} source headers); \
          {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
-         Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception)",
+         Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception); \
+         {compat}",
         &AETHERION_COMMIT[..7],
         crate::browser::TAG
     );

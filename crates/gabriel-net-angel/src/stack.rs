@@ -316,6 +316,9 @@ impl<L: FrameLink> Stack<L> {
         if let Ok(ip) = name.parse::<Ipv4Addr>() {
             return Ok(Lookup::Done(vec![ip]));
         }
+        if sovereign_net::proto::is_localhost(name) {
+            return Ok(Lookup::Done(vec![Ipv4Addr::LOCALHOST]));
+        }
         if !sovereign_net::proto::valid_name(name) {
             return Err((ErrorKind::BadRequest, "not a host name".into()));
         }
@@ -364,6 +367,10 @@ impl<L: FrameLink> Stack<L> {
     pub fn connect(&mut self, ip: Ipv4Addr, port: u16) -> Result<SocketHandle, Refusal> {
         if port == 0 {
             return Err((ErrorKind::BadRequest, "port 0".into()));
+        }
+        // TODO(PUI-27): a loopback connection goes to the kernel's AF_INET.
+        if ip.is_loopback() {
+            return Err((ErrorKind::Refused, sovereign_net::proto::LOOPBACK_REFUSED.into()));
         }
         if let Err(why) = self.policy.check_endpoint(ip, port) {
             self.log.push(format!("refused {ip}:{port}: {why}"));

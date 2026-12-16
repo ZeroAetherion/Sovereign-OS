@@ -304,6 +304,20 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
+/// Whether `name` is `localhost` or a name under `.localhost`: always
+/// `127.0.0.1`, answered without a query (RFC 6761).
+pub fn is_localhost(name: &str) -> bool {
+    let lower = name.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
+}
+
+/// Why a connection to `127.0.0.0/8` is refused (`ErrorKind::Refused`):
+/// Aetherion has no `AF_INET` loopback yet (PUI-27,
+/// ZeroAetherion/Aetherion#29), so nothing on this machine listens there.
+/// The host stand-ins of the smoke test answer with the same words.
+// TODO(PUI-27): relay loopback connections to the kernel's AF_INET.
+pub const LOOPBACK_REFUSED: &str = "nothing listens on this machine's loopback yet (Aetherion PUI-27)";
+
 impl Request {
     /// The frame.
     pub fn encode(&self) -> Vec<u8> {
@@ -448,6 +462,16 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localhost_names() {
+        for yes in ["localhost", "LOCALHOST", "localhost.", "app.localhost"] {
+            assert!(is_localhost(yes), "{yes}");
+        }
+        for no in ["localhost.evil.example", "notlocalhost", "local", ""] {
+            assert!(!is_localhost(no), "{no}");
+        }
+    }
 
     #[test]
     fn requests_and_replies_round_trip() {

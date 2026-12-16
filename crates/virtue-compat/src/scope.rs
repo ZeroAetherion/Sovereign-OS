@@ -46,7 +46,7 @@ pub fn unconfined_notice(name: &str) -> String {
 /// The intent handles it may call. A process cannot drop intent handles it
 /// already holds (PUI-16), so `virtue-compat` acquires none but these
 /// before the exec.
-pub const INTENTS: [&str; 1] = ["app.session.open-url"];
+pub const INTENTS: [&str; 1] = ["app.session.open_url"];
 
 /// Landlock access groups (mapped onto `LANDLOCK_ACCESS_FS_*` bits by the
 /// SDK once PUI-35 lands).

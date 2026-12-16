@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-bridge"
-description = "The app.ai.browser.* intents on /dev/aetherion-bus: how Sovereign AI inspects and drives Sovereign Browser (a bounded WebDriver-style command set) and collects a sign-in redirect the browser captured"
+description = "The app.ai.browser.* intents on /dev/aetherion-bus: how Sovereign AI inspects and drives Sovereign Browser (a bounded WebDriver-style command set) and collects a sign-in redirect the browser captured; app.session.open_url and app.browser.open, and the browser's loopback rule"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

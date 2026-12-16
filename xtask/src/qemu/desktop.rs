@@ -334,6 +334,13 @@ impl Model {
         self.pump()
     }
 
+    /// The shell starts a browser for a program (`app.session.open_url`
+    /// when no browser serves `app.browser.open`): it shows `shot` first.
+    pub fn browser_for_program(&mut self, shot: &web::Shot) -> Result {
+        self.connect(App::Browser(Replay::new(shot)));
+        self.pump()
+    }
+
     /// The next browser started shows `shot` first.
     pub fn browser_starts_with(&mut self, shot: web::Shot) {
         self.browser_first = Some(shot);
@@ -678,6 +685,7 @@ pub fn first_session(s: &mut Smoke) -> Result<String> {
     let snapped_size = apps_steps(s, &mut ds)?;
     files_steps(s, &mut ds)?;
     browser_steps(s, &mut ds)?;
+    xdg_open_steps(s, &mut ds)?;
 
     // Leave for the console. The compositor grabs the keyboard, so nothing
     // typed on the desktop reached the console terminal (PUI-7, fixed in
@@ -1006,6 +1014,8 @@ fn browser_load(s: &mut Smoke, ds: &mut Session, typed: &str, test: &web::Shot) 
             text(&format!("sovereign-browser: load {url}")),
             // The browser's own filter: the page's ad pixel never leaves.
             text("sovereign-browser: blocked ads.doubleclick.net: ad/tracker blocklist (doubleclick.net)"),
+            // The loopback rule: a web page cannot load from this machine.
+            text("sovereign-browser: blocked 127.0.0.1: loopback: a web page cannot load from this machine"),
             text(&format!("sovereign-browser: shown {url} (")),
         ],
         Duration::from_secs(60),
@@ -1016,7 +1026,83 @@ fn browser_load(s: &mut Smoke, ds: &mut Session, typed: &str, test: &web::Shot) 
     Ok(if test.title.is_empty() { web::TITLE.to_string() } else { test.title.clone() })
 }
 
-/// The address typed to stand for a provider's sign-in redirect.
+/// A program opens an address the way `claude auth login` will: a
+/// terminal runs the virtue-compat tree's `xdg-open`, which asks the shell
+/// (`app.session.open_url`, answered only for that program); no browser
+/// serves `app.browser.open` now, so the shell starts
+/// `sovereign-browser --open URL`, whose window must show the frame the
+/// pinned binary renders on the host for that address. Then the browser
+/// and the terminal close.
+fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let screen = ds.d().size();
+    let url = format!("http://{}", web::plain_address());
+    let opened = web::render((screen.0 as u32, screen.1 as u32), std::slice::from_ref(&url))?;
+    let from = s.log.len();
+    from_menu(s, ds, "Terminal")?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal did not open in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of("launch 'Terminal'"),
+            text("sovereign-terminal: started /bin/sovereign-sh (pid "),
+            line_of(&format!("opened 'Terminal' at {},{}", t.frame.x, t.frame.y)),
+        ],
+        STEP,
+        "Terminal from the Apps menu",
+    )?;
+    let xdg = sovereign_bridge::session::OPEN_URL_CALLER;
+    println!("xtask: smoke  terminal: {xdg} {url}");
+    let from = s.log.len();
+    ds.type_text(s, &format!("{xdg} {url}\n"))?;
+    let intent = sovereign_bridge::session::OPEN_URL;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-shell: {intent} for sovereign-sh (pid ")),
+            text(") via xdg-open (pid "),
+            text(&format!("; starting Sovereign Browser with {url}")),
+            text("sovereign-shell: started /bin/sovereign-browser (pid "),
+            text(&format!("sovereign-browser: shown {url} (")),
+        ],
+        Duration::from_secs(90),
+        "xdg-open through the shell to a new browser",
+    )?;
+    ds.m.browser_for_program(&opened)?;
+    let title = if opened.title.is_empty() { web::TITLE.to_string() } else { opened.title.clone() };
+    let w = ds.d().window_titled(&title).ok_or("the browser did not open in the model")?;
+    // A window opens under the browser's name and takes the page's title later.
+    s.wait_for(
+        from,
+        &[line_of(&format!("opened '{}' at {},{}", web::TITLE, w.frame.x, w.frame.y))],
+        STEP,
+        "its window",
+    )?;
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "xdg-open-browser")?;
+    let from = s.log.len();
+    ds.click_on(s, w.close)?;
+    s.wait_for(
+        from,
+        &[text("sovereign-browser: window closed"), line_of(&format!("closed '{title}'"))],
+        STEP,
+        "close the browser",
+    )?;
+    let from = s.log.len();
+    ds.type_text(s, "exit 0\n")?;
+    s.wait_for(
+        from,
+        &[text("ended: exit code 0; closing the window"), line_of("closed 'Terminal'")],
+        STEP,
+        "the terminal's shell exits",
+    )?;
+    ds.m.end_terminal()?;
+    ds.expect_screen(s, "xdg-open-closed")?;
+    println!("xtask: smoke  xdg-open: the shell started Sovereign Browser with the address (app.session.open_url)");
+    Ok(())
+}
+
+/// The address typed to stand for a command-line program's sign-in
+/// redirect (`claude auth login` listens on loopback for it).
 const SIGNIN_REDIRECT: &str = "127.0.0.1:8085/?state=smoke&code=x";
 
 /// Phase 4 milestone 4 in the browser, after the test page loaded:
@@ -1031,8 +1117,11 @@ const SIGNIN_REDIRECT: &str = "127.0.0.1:8085/?state=smoke&code=x";
 /// 2. The System Health deck: Shift+Tab twice; the compositor logs the
 ///    live Kingdom (init's record, the index's Scribe pass, the workers).
 /// 3. Ctrl+Shift+2 splits the window into two panes.
-/// 4. A sign-in redirect typed into the address bar is kept for Sovereign
-///    AI, not loaded: the browser shows `sovereign:signin`.
+/// 4. A loopback sign-in redirect typed into an ordinary tab (not one
+///    Sovereign AI opened for its own sign-in) is not captured: it loads as
+///    a top-level navigation, as `claude`'s redirect will, and fails with
+///    the net angel's reason (nothing listens on loopback before PUI-27),
+///    its query never logged.
 ///
 /// Returns the window title.
 fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: &str) -> Result<String> {
@@ -1044,7 +1133,7 @@ fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: 
     };
     let tabs = web::render(screen, &script(&[]))?;
     let split = web::render(screen, &script(&["@panes=2"]))?;
-    let signin = web::render(screen, &script(&["@panes=2", SIGNIN_REDIRECT]))?;
+    let loopback = web::render(screen, &script(&["@panes=2", SIGNIN_REDIRECT]))?;
 
     // 1. The assistant reads the page and, approved, opens it again.
     let from = s.log.len();
@@ -1151,7 +1240,8 @@ fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: 
     ds.m.browser_show(&split)?;
     ds.expect_screen(s, "browser-split")?;
 
-    // 4. A sign-in redirect is captured, never loaded.
+    // 4. A loopback redirect in an ordinary tab loads (top level) and
+    // fails with the net angel's reason; nothing is captured.
     let from = s.log.len();
     ds.chord(s, &["ctrl", "l"], &[keys::LEFTCTRL, 38])?;
     for _ in 0..url.len() {
@@ -1161,22 +1251,25 @@ fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: 
     s.wait_for(
         from,
         &[
-            text("sovereign-browser: captured a sign-in redirect to 127.0.0.1:8085; kept for Sovereign AI"),
-            text("sovereign-browser: load sovereign:signin"),
-            text("sovereign-browser: shown sovereign:signin ("),
+            text("sovereign-browser: load http://127.0.0.1:8085/?..."),
+            text("sovereign-browser: shown http://127.0.0.1:8085/?... ("),
         ],
         Duration::from_secs(60),
-        "the captured sign-in redirect",
+        "a typed loopback redirect",
     )?;
-    if s.log.since(from).contains("state=smoke") {
-        return Err("the captured redirect reached the log".into());
+    let seen = s.log.since(from);
+    if seen.contains("state=smoke") || seen.contains("code=x") {
+        return Err("the loopback redirect's query reached the log".into());
     }
-    ds.m.browser_show(&signin)?;
-    ds.expect_screen(s, "browser-signin")?;
+    if seen.contains("captured a sign-in redirect") {
+        return Err("a redirect in a tab Sovereign AI did not open was captured".into());
+    }
+    ds.m.browser_show(&loopback)?;
+    ds.expect_screen(s, "browser-loopback")?;
     println!(
-        "xtask: smoke  browser: the assistant read the page and opened a tab (approved), two panes, a sign-in redirect kept: all matched host renders"
+        "xtask: smoke  browser: the assistant read the page and opened a tab (approved), two panes, a loopback redirect loaded top level and refused by the net angel (PUI-27): all matched host renders"
     );
-    Ok(if signin.title.is_empty() { web::TITLE.to_string() } else { signin.title.clone() })
+    Ok(if loopback.title.is_empty() { web::TITLE.to_string() } else { loopback.title.clone() })
 }
 
 /// What `/find` looks for: in two of the demo home's files.

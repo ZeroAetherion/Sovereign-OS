@@ -24,7 +24,9 @@ members = [
 ]
 # The pinned Aetherion kernel is its own workspace. Excluding it keeps the
 # `cherub-fs` path dependency of xtask inside Aetherion's workspace (read-only).
-exclude = ["kernel/aetherion"]
+# `target/compat` holds the source crates of the virtue-compat tree's
+# prebuilts, which xtask reads with `cargo metadata` and `cargo tree` only.
+exclude = ["kernel/aetherion", "target/compat"]
 
 [workspace.package]
 version = "0.1.0"
@@ -63,6 +65,7 @@ sovereign-bridge = { path = "crates/sovereign-bridge" }
 rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "zeroize"] }
 webpki-roots = "1.0.12"
+webpki-root-certs = "1.0.12"
 # Display width of characters (wide CJK and emoji, zero-width marks) for the terminal.
 unicode-width = { version = "0.2.3", default-features = false }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
@@ -87,3 +90,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# xtask writes and reads back every root volume through `cherub-fs` (BLAKE3
+# per extent, the virtue-compat tree's copies included): optimised even in
+# xtask's debug build.
+[profile.dev.package.cherub-fs]
+opt-level = 3
