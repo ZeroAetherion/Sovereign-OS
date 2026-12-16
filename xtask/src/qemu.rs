@@ -685,7 +685,10 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // Networking on a simulated LAN inside the net angel (DHCP, DNS, sinkhole, TCP,
     // TLS 1.3 against the test CA). Threads, getrandom and the RTC clock
     // are the kernel's.
-    s.step("gabriel-net-angel --selftest", &[text("gabriel-net-angel: selftest ok: lease 10.0.2.15/24")])?;
+    s.step(
+        "gabriel-net-angel --selftest",
+        &[text("gabriel-net-angel: selftest ok: lease 10.0.2.15/24"), text("DNS (EDNS0 1232, TCP fallback)")],
+    )?;
     net_steps(s)?;
     browser_steps(s)?;
     // The assistant end to end against a scripted provider: tiers,

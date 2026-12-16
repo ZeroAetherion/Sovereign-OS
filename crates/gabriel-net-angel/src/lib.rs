@@ -6,7 +6,9 @@
 //!   Aetherion v3.2.0+: a raw lane of `/dev/aetherion-net`, [`aetherion`];
 //!   without one the net angel serves its socket offline);
 //! * [`stack::Stack`]: smoltcp over the link, DHCPv4, DNS through the
-//!   leased servers, TCP;
+//!   leased servers ([`resolver`]: queries advertise at most 1232 bytes,
+//!   since Aetherion drops IPv4 fragments; a truncated answer is asked
+//!   again over TCP), TCP;
 //! * [`policy::Policy`]: the telemetry sinkhole and the deny list, checked
 //!   before anything leaves the machine;
 //! * [`server::Server`]: the private `AF_UNIX` socket programs use through
@@ -21,6 +23,7 @@ pub mod aetherion;
 pub mod link;
 pub mod mock;
 pub mod policy;
+pub mod resolver;
 pub mod server;
 pub mod stack;
 
@@ -41,7 +44,8 @@ fn check(ok: bool, what: &str) -> Result<(), String> {
 
 /// The whole path on a simulated LAN, through a real socket: the net angel on a
 /// thread at the abstract socket `socket`, `sovereign-net` as the client.
-/// DHCP lease, DNS lookup, sinkholed name, denied port, TCP echo, TLS 1.3
+/// DHCP lease, DNS lookup (and an answer too large for UDP, asked again
+/// over TCP), sinkholed name, denied port, TCP echo, TLS 1.3
 /// with a verified test certificate (and a refused one), HTTP over it; the
 /// sinkholed name and the denied port never reached the wire. Returns a
 /// summary line.
@@ -72,7 +76,12 @@ pub fn selftest(socket: &str) -> Result<String, String> {
         wire.query_wire.iter().all(|q| stack::dns_udp_payload(q).is_some_and(|n| n <= stack::DNS_UDP_PAYLOAD_MAX)),
         "a DNS query advertised a UDP payload above 1232 bytes (or was malformed)",
     )?;
-    check(wire.truncated == 0, "a DNS answer was truncated")?;
+    // Only the large answer was truncated, and it came again over TCP.
+    check(wire.truncated == 1 && wire.tcp_queries() == 1, "the large DNS answer did not come over TCP")?;
+    check(
+        log.iter().any(|l| l.contains(&format!("DNS answer for {} too large for UDP", mock::MANY_HOST))),
+        "no TCP fallback log line",
+    )?;
     check(!wire.syns.iter().any(|(_, p)| *p == 4317), "a SYN to a denied port went out")?;
     check(log.iter().any(|l| l.starts_with("DHCP lease 10.0.2.15/24")), "no lease log line")?;
     Ok(summary)
@@ -98,6 +107,12 @@ fn run_client(socket: &str) -> Result<String, String> {
 
     let addrs = net.resolve(TEST_HOST).map_err(|e| format!("resolve {TEST_HOST}: {e}"))?;
     check(addrs == [mock::SERVER], "resolved address")?;
+    // Too large for 1232 bytes: truncated over UDP, then whole over TCP.
+    let many = net.resolve(mock::MANY_HOST).map_err(|e| format!("resolve {}: {e}", mock::MANY_HOST))?;
+    check(
+        many.len() == sovereign_net::proto::MAX_ADDRS && many[0] == std::net::Ipv4Addr::new(10, 0, 3, 1),
+        "the large answer's addresses",
+    )?;
     let e = net.resolve("nosuch.sovereign.internal").err().ok_or("a missing name resolved")?;
     check(e.kind() == Some(ErrorKind::NotFound), "missing name: not NotFound")?;
     let e = net.resolve("telemetry.example.com").err().ok_or("a sinkholed name resolved")?;
@@ -139,7 +154,7 @@ fn run_client(socket: &str) -> Result<String, String> {
     let st = net.status().map_err(|e| e.to_string())?;
     check(st.blocked >= 1, "the sinkhole counted nothing")?;
     Ok(format!(
-        "lease {}/24 in {lease_ms} ms, DNS, sinkhole, deny list, localhost, TCP echo {} bytes, TLS 1.3 HTTPS verified",
+        "lease {}/24 in {lease_ms} ms, DNS (EDNS0 1232, TCP fallback), sinkhole, deny list, localhost, TCP echo {} bytes, TLS 1.3 HTTPS verified",
         mock::CLIENT,
         payload.len()
     ))
@@ -147,6 +162,42 @@ fn run_client(socket: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// A lost DNS query is sent again (the same id and question, a second
+    /// later) and its answer is cached.
+    #[test]
+    fn a_lost_query_is_asked_again() {
+        use std::time::{Duration, Instant};
+
+        use crate::stack::Lookup;
+        let mut stack = crate::stack::Stack::new(crate::mock::SimLink::default(), crate::policy::Policy::builtin());
+        let start = Instant::now();
+        while stack.lease().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no lease");
+            stack.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stack.link().net.lose_queries = 1;
+        let host = crate::mock::TEST_HOST;
+        assert_eq!(stack.resolve(host), Ok(Lookup::Pending));
+        let start = Instant::now();
+        let addrs = loop {
+            stack.poll();
+            if let Some(r) = stack.lookup(host) {
+                break r.expect("answered");
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no answer after a lost query");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(addrs, [crate::mock::SERVER]);
+        assert!(start.elapsed() >= Duration::from_millis(900), "resent only after its wait");
+        let sent = &stack.link().net.query_wire;
+        assert_eq!(sent.len(), 2, "sent twice");
+        assert_eq!(sent[0], sent[1], "the same query (id and question) again");
+        // Cached: no third query.
+        assert_eq!(stack.resolve(host), Ok(Lookup::Done(vec![crate::mock::SERVER])));
+        assert_eq!(stack.link().net.query_wire.len(), 2);
+    }
+
     #[test]
     fn selftest_on_the_simulated_lan() {
         let socket = format!("gabriel-net-angel-test-{}", std::process::id());

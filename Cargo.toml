@@ -68,7 +68,7 @@ webpki-roots = "1.0.12"
 webpki-root-certs = "1.0.12"
 # Display width of characters (wide CJK and emoji, zero-width marks) for the terminal.
 unicode-width = { version = "0.2.3", default-features = false }
-smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

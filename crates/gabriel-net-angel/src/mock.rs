@@ -8,8 +8,12 @@
 //! * the router `10.0.2.2` answers ARP and DHCPv4 (Discover/Offer,
 //!   Request/Ack: `10.0.2.15/24`, gateway `10.0.2.2`, DNS `10.0.2.3`);
 //! * the DNS server `10.0.2.3` answers A queries from a fixed table
-//!   ([`TEST_HOST`] -> [`SERVER`]) and `NXDOMAIN` for anything else, and
-//!   records every name it was asked;
+//!   ([`TEST_HOST`] -> [`SERVER`], and [`MANY_HOST`] with [`MANY_COUNT`]
+//!   addresses, an answer too large for 1232 bytes) and `NXDOMAIN` for
+//!   anything else, and records every name it was asked. Over UDP, an
+//!   answer larger than the query advertises goes out truncated (`TC`), as
+//!   a real server does; over TCP (served by the server host, which also
+//!   holds `10.0.2.3`) it goes out whole;
 //! * the server host [`SERVER`] (its own smoltcp stack) runs a TCP echo
 //!   service on [`ECHO_PORT`] and a TLS 1.3 HTTPS server on [`HTTPS_PORT`]
 //!   with the test certificate (`sovereign_net::testing`), answering any
@@ -50,6 +54,10 @@ pub const ECHO_PORT: u16 = 7;
 pub const HTTPS_PORT: u16 = 443;
 /// What the HTTPS service answers.
 pub const HTTPS_BODY: &str = "sovereign selftest ok\n";
+/// A name with so many addresses that its answer exceeds 1232 bytes.
+pub const MANY_HOST: &str = "many.sovereign.internal";
+/// How many: `10.0.3.1` to `10.0.3.MANY_COUNT`.
+pub const MANY_COUNT: u8 = 100;
 
 const ROUTER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
 const SERVER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x10];
@@ -129,6 +137,12 @@ struct ServerHost {
     sockets: SocketSet<'static>,
     echo: Vec<SocketHandle>,
     https: Vec<(SocketHandle, Option<Https>)>,
+    /// DNS over TCP on `DNS_SERVER:53`: each socket's bytes so far.
+    dns: Vec<(SocketHandle, Vec<u8>)>,
+    /// The DNS table (the UDP server in [`MockNet`] answers from it too).
+    names: Vec<(String, Ipv4Addr)>,
+    /// DNS queries answered over TCP.
+    tcp_queries: u32,
     epoch: std::time::Instant,
 }
 
@@ -144,11 +158,16 @@ impl ServerHost {
         let mut iface = Interface::new(config, &mut dev, Instant::from_millis(0));
         iface.update_ip_addrs(|a| {
             let _ = a.push(IpCidr::new(IpAddress::Ipv4(SERVER), 24));
+            let _ = a.push(IpCidr::new(IpAddress::Ipv4(DNS_SERVER), 24));
         });
         let mut sockets = SocketSet::new(Vec::new());
         let echo = (0..pool).map(|_| sockets.add(tcp_socket())).collect();
         let https = (0..pool).map(|_| (sockets.add(tcp_socket()), None)).collect();
-        let mut host = Self { dev, iface, sockets, echo, https, epoch: std::time::Instant::now() };
+        let dns = (0..POOL).map(|_| (sockets.add(tcp_socket()), Vec::new())).collect();
+        let mut names = vec![(TEST_HOST.to_string(), SERVER)];
+        names.extend((1..=MANY_COUNT).map(|i| (MANY_HOST.to_string(), Ipv4Addr::new(10, 0, 3, i))));
+        let epoch = std::time::Instant::now();
+        let mut host = Self { dev, iface, sockets, echo, https, dns, names, tcp_queries: 0, epoch };
         host.serve();
         host
     }
@@ -172,7 +191,41 @@ impl ServerHost {
             busy |= self.serve_https(h, &mut session);
             self.https[i].1 = session;
         }
+        for i in 0..self.dns.len() {
+            let (h, mut buf) = (self.dns[i].0, std::mem::take(&mut self.dns[i].1));
+            busy |= self.serve_dns(h, &mut buf);
+            self.dns[i].1 = buf;
+        }
         busy
+    }
+
+    /// DNS over TCP: one length-prefixed query, one whole answer, close.
+    fn serve_dns(&mut self, h: SocketHandle, buf: &mut Vec<u8>) -> bool {
+        let s = self.sockets.get_mut::<tcp::Socket>(h);
+        if !s.is_open() {
+            buf.clear();
+            let _ = s.listen((IpAddress::Ipv4(DNS_SERVER), 53));
+            return false;
+        }
+        let mut busy = false;
+        while s.can_recv() {
+            let mut b = [0u8; 2048];
+            let n = s.recv_slice(&mut b).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&b[..n]);
+            busy = true;
+        }
+        let Some(q) = crate::resolver::tcp_message(buf) else { return busy };
+        if let Some((_, answer)) = dns_answer(q, &self.names) {
+            let _ = s.send_slice(&crate::resolver::tcp_frame(&answer));
+            self.tcp_queries += 1;
+        }
+        s.close();
+        buf.clear();
+        buf.push(0xff); // answered: wait for the close
+        true
     }
 
     fn serve_echo(&mut self, h: SocketHandle) -> bool {
@@ -268,7 +321,6 @@ impl ServerHost {
 pub struct MockNet {
     to_client: VecDeque<Vec<u8>>,
     host: ServerHost,
-    names: Vec<(String, Ipv4Addr)>,
     /// Every name the DNS server was asked, in order.
     pub queries: Vec<String>,
     /// Every DNS query as it arrived (UDP payload), in order.
@@ -276,6 +328,8 @@ pub struct MockNet {
     /// Answers sent truncated (TC set) because they exceeded the size the
     /// query advertised.
     pub truncated: u32,
+    /// DNS queries over UDP still to be lost (recorded, never answered).
+    pub lose_queries: u32,
     /// DHCP acknowledgements sent.
     pub leases: u32,
     /// Packets that would have left the LAN: destination address and
@@ -363,15 +417,18 @@ fn dns_answer(q: &[u8], table: &[(String, Ipv4Addr)]) -> Option<(String, Vec<u8>
     let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
     let question = q.get(12..i + 4)?;
     let name = labels.join(".");
-    let hit = table.iter().find(|(n, _)| *n == name).map(|(_, ip)| *ip);
-    let mut r = Vec::with_capacity(q.len() + 16);
+    let hits: Vec<Ipv4Addr> = table.iter().filter(|(n, _)| *n == name).map(|(_, ip)| *ip).collect();
+    let mut r = Vec::with_capacity(q.len() + 16 * hits.len());
     r.extend_from_slice(&q[0..2]);
-    let rcode = if hit.is_none() { 3 } else { 0 };
+    let rcode = if hits.is_empty() { 3 } else { 0 };
     r.extend_from_slice(&[0x81, 0x80 | rcode]);
-    let answer = hit.filter(|_| qtype == 1);
-    r.extend_from_slice(&[0, 1, 0, u8::from(answer.is_some()), 0, 0, 0, 0]);
+    let answers = if qtype == 1 { hits } else { Vec::new() };
+    let count = u16::try_from(answers.len()).ok()?;
+    r.extend_from_slice(&[0, 1]);
+    r.extend_from_slice(&count.to_be_bytes());
+    r.extend_from_slice(&[0, 0, 0, 0]);
     r.extend_from_slice(question);
-    if let Some(ip) = answer {
+    for ip in answers {
         r.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
         r.extend_from_slice(&ip.octets());
     }
@@ -390,10 +447,10 @@ impl MockNet {
         Self {
             to_client: VecDeque::new(),
             host: ServerHost::new(n),
-            names: vec![(TEST_HOST.into(), SERVER)],
             queries: Vec::new(),
             query_wire: Vec::new(),
             truncated: 0,
+            lose_queries: 0,
             leases: 0,
             outside: Vec::new(),
             syns: Vec::new(),
@@ -402,7 +459,12 @@ impl MockNet {
 
     /// Also answer `name` with `ip`.
     pub fn add_name(&mut self, name: &str, ip: Ipv4Addr) {
-        self.names.push((name.to_ascii_lowercase(), ip));
+        self.host.names.push((name.to_ascii_lowercase(), ip));
+    }
+
+    /// DNS queries the server answered over TCP.
+    pub fn tcp_queries(&self) -> u32 {
+        self.host.tcp_queries
     }
 
     /// A frame from the client's NIC.
@@ -467,6 +529,14 @@ impl MockNet {
             self.host.dev.rx.push_back(frame.to_vec());
             return;
         }
+        if ip.dst_addr == DNS_SERVER && ip.next_header == IpProtocol::Tcp {
+            // DNS over TCP: the server host holds 10.0.2.3 too (the client
+            // addressed the router's MAC, as ARP told it).
+            let mut f = frame.to_vec();
+            f[..6].copy_from_slice(&SERVER_MAC);
+            self.host.dev.rx.push_back(f);
+            return;
+        }
         if ip.next_header != IpProtocol::Udp {
             if !in_lan(ip.dst_addr) {
                 self.outside.push((ip.dst_addr, ports(payload)));
@@ -480,9 +550,13 @@ impl MockNet {
         if udp.dst_port == 67 {
             self.dhcp(udpp.payload());
         } else if ip.dst_addr == DNS_SERVER && udp.dst_port == 53 {
-            if let Some((name, mut answer)) = dns_answer(udpp.payload(), &self.names) {
+            if let Some((name, mut answer)) = dns_answer(udpp.payload(), &self.host.names) {
                 self.queries.push(name);
                 self.query_wire.push(udpp.payload().to_vec());
+                if self.lose_queries > 0 {
+                    self.lose_queries -= 1;
+                    return;
+                }
                 // As a real server: an answer larger than the query's UDP
                 // size goes out as header + question with TC set.
                 let limit = crate::stack::dns_udp_payload(udpp.payload()).unwrap_or(512);
