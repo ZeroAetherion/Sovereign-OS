@@ -801,10 +801,15 @@ fn compat_steps(s: &mut Smoke) -> Result {
         .iter()
         .chain(tree.licences.iter())
         .map(|(p, _)| p.as_str())
-        .chain(tree.copies.iter().map(|(p, _)| p.as_str()));
+        .chain(tree.links.iter().map(|(p, _)| p.as_str()));
     let in_bin = names.filter(|p| p.starts_with(&format!("{bin}/"))).count() + 1; // + xdg-open
     s.step(&format!("{bin}/ls {bin} | {bin}/wc -l"), &[line(&in_bin.to_string())])?;
     s.step(&format!("{bin}/ls {bin}/bash"), &[line(&format!("{bin}/bash"))])?;
+    // The tree's other names are symbolic links (v4.2.0, PUI-34): musl's
+    // second name and coreutils' names, each resolved by the kernel.
+    for (path, target) in tree.links.iter().filter(|(p, _)| *p == compat::MUSL_NAMES[1] || p.ends_with("/uname")) {
+        s.step(&format!("{bin}/readlink {path}"), &[line(target)])?;
+    }
     let ca = compat::ca_bundle();
     s.step(
         &format!("{bin}/sha256sum {}", compat::CA_BUNDLE),

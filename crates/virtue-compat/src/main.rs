@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -98,10 +98,11 @@ fn install(layout: &Layout, args: &[String]) -> Result<(), String> {
     let parent = dest.parent().ok_or("no directory")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     copy_exec(Path::new(file), &dest)?;
-    // No symbolic links on AetherionFS yet (PUI-34): a second copy.
+    // `~/.local/bin/NAME` is a symbolic link to the version, as the
+    // vendors' own installers make it (AetherionFS has links since v4.2.0).
     let bin = layout.local_bin();
     fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    copy_exec(Path::new(file), &bin.join(name))?;
+    link_to(&dest, &bin.join(name))?;
     let cur = layout.home.join(".local/share/virtue-compat").join(name).join("current");
     fs::write(&cur, format!("{}\n", release.version)).map_err(|e| format!("{}: {e}", cur.display()))?;
     println!(
@@ -114,6 +115,18 @@ fn install(layout: &Layout, args: &[String]) -> Result<(), String> {
         println!("virtue-compat: {} is on the RAM root: it is gone at power-off", layout.home.display());
     }
     Ok(())
+}
+
+/// `link` becomes a symbolic link to `target`, replacing what was there (a
+/// file of an earlier install or an older link).
+fn link_to(target: &Path, link: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(link) {
+        Ok(m) if m.is_dir() => return Err(format!("{}: a directory is in the way", link.display())),
+        Ok(_) => fs::remove_file(link).map_err(|e| format!("{}: {e}", link.display()))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", link.display())),
+    }
+    std::os::unix::fs::symlink(target, link).map_err(|e| format!("{} -> {}: {e}", link.display(), target.display()))
 }
 
 fn copy_exec(from: &Path, to: &Path) -> Result<(), String> {
@@ -140,7 +153,8 @@ fn remove(layout: &Layout, name: &str) -> Result<(), String> {
     let bin = layout.local_bin().join(name);
     let share = layout.home.join(".local/share/virtue-compat").join(name);
     let mut gone = false;
-    if bin.is_file() {
+    // The link (or a file an older install copied there), dangling or not.
+    if fs::symlink_metadata(&bin).is_ok_and(|m| !m.is_dir()) {
         fs::remove_file(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         gone = true;
     }

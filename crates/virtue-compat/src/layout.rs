@@ -3,9 +3,10 @@
 //! Where things live.
 //!
 //! The tree on the image (read-only, from xtask): musl's loader in `/lib`
-//! under both of its names (AetherionFS has no symbolic links yet, PUI-34),
-//! the shell and commands in [`LIB_BIN`], the CA bundle. What the user
-//! installs and their sign-ins live under the home.
+//! (its second name a symbolic link to it), the shell and commands in
+//! [`LIB_BIN`] (coreutils' names symbolic links to its one binary), the CA
+//! bundle. What the user installs and their sign-ins live under the home,
+//! `~/.local/bin/NAME` a symbolic link to the version installed.
 
 use std::path::{Path, PathBuf};
 

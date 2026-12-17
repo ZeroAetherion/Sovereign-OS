@@ -4,13 +4,14 @@
 //! a foreign Linux program run by `/bin/virtue-compat` finds around it.
 //!
 //! - musl's `libc.so` from a pinned Alpine package (decision D7), as
-//!   `/lib/ld-musl-x86_64.so.1` and again as `/lib/libc.musl-x86_64.so.1`
-//!   (two regular files: AetherionFS has no links, PUI-34);
+//!   `/lib/ld-musl-x86_64.so.1`, with `/lib/libc.musl-x86_64.so.1` a
+//!   symbolic link to it, as on Alpine (AetherionFS has links since
+//!   Aetherion v4.2.0, PUI-34);
 //! - brush (MIT) as `/usr/lib/virtue-compat/bin/bash` (no GNU bash on any
 //!   image), from its pinned release;
 //! - uutils coreutils (MIT, decision D5): its multicall binary under every
-//!   name its musl release build has (copies AetherionFS stores once, see
-//!   [`Tree::copies`]), from its pinned release. findutils and diffutils are
+//!   name its musl release build has (symbolic links to the one file, see
+//!   [`Tree::links`]), from its pinned release. findutils and diffutils are
 //!   left out of M1 (the user's decision, 2026-12-15). findutils: its 0.11.0
 //!   musl release compiles the Oniguruma C it bundles for AVX2 with no
 //!   runtime check, so `find` dies of an invalid opcode wherever AVX2 is
@@ -116,7 +117,7 @@ struct Tool {
     /// The features the release build enables beside the defaults.
     features: &'static [&'static str],
     /// `(member of the archive, names in [`BIN`])`; the first name is the
-    /// file, the others copies.
+    /// file, the others symbolic links to it.
     programs: &'static [(&'static str, &'static [&'static str])],
     /// The multicall member whose names come from the release's features.
     multicall: Option<&'static str>,
@@ -173,9 +174,10 @@ const TOOLS: &[Tool] = &[
 pub struct Tree {
     /// `(absolute path, contents)`: programs, musl, the CA bundle.
     pub files: Vec<(String, Vec<u8>)>,
-    /// `(absolute path, path in files)`: the same contents again under
-    /// another name (AetherionFS stores them once).
-    pub copies: Vec<(String, String)>,
+    /// `(absolute path, target)`: symbolic links, each to a file of
+    /// [`Tree::files`] in the same directory, named by its file name (a
+    /// relative target, as Alpine and the release archives have them).
+    pub links: Vec<(String, String)>,
     /// `(absolute path, contents)` under [`LICENCES`].
     pub licences: Vec<(String, Vec<u8>)>,
     /// What the licence gate checked: `(component, crates)`.
@@ -464,7 +466,7 @@ fn tool(t: &Tool, tree: &mut Tree) -> Result {
         crate::elf::check_user(&data).map_err(|e| format!("{} {rel}: {e}", t.name))?;
         let first = format!("{BIN}/{}", names[0]);
         for n in &names[1..] {
-            tree.copies.push((format!("{BIN}/{n}"), first.clone()));
+            tree.links.push((format!("{BIN}/{n}"), names[0].to_string()));
         }
         tree.files.push((first, data));
         binaries.push(tree.files.len() - 1);
@@ -475,7 +477,7 @@ fn tool(t: &Tool, tree: &mut Tree) -> Result {
         let names = multicall_names(&manifest, t)?;
         let first = format!("{BIN}/{}", names[0]);
         for n in &names[1..] {
-            tree.copies.push((format!("{BIN}/{n}"), first.clone()));
+            tree.links.push((format!("{BIN}/{n}"), names[0].to_string()));
         }
         tree.files.push((first, data));
         binaries.push(tree.files.len() - 1);
@@ -559,13 +561,14 @@ fn build() -> Result<Tree> {
         return Err(format!("{}: {MUSL_MEMBER} is not a shared object", MUSL.file));
     }
     tree.files.push((MUSL_NAMES[0].into(), loader));
-    tree.copies.push((MUSL_NAMES[1].into(), MUSL_NAMES[0].into()));
+    let loader_name = MUSL_NAMES[0].rsplit('/').next().unwrap_or(MUSL_NAMES[0]);
+    tree.links.push((MUSL_NAMES[1].into(), loader_name.into()));
     let _ = fs::remove_dir_all(&x);
     tree.licences.push((format!("{LICENCES}/musl/COPYRIGHT"), read(&fetch(&MUSL_COPYRIGHT)?)?));
     tree.licences.push((
         format!("{LICENCES}/musl/README"),
         format!(
-            "{} and {}: musl 1.2.6's libc.so from Alpine Linux's package {}\n({}, SHA-256 {}).\nmusl is MIT-licensed: COPYRIGHT beside this file.\n",
+            "{} (and {}, a symbolic link to it): musl 1.2.6's libc.so from Alpine Linux's package {}\n({}, SHA-256 {}).\nmusl is MIT-licensed: COPYRIGHT beside this file.\n",
             MUSL_NAMES[0], MUSL_NAMES[1], MUSL.file, MUSL.url, MUSL.sha256
         )
         .into_bytes(),
@@ -589,9 +592,9 @@ pub fn check() -> Result<String> {
     let t = tree()?;
     let crates: Vec<String> = t.checked.iter().map(|(c, n)| format!("{c} ({n} crates)")).collect();
     Ok(format!(
-        "virtue-compat tree: {} files and {} copies, licences within ALLOWED + {COMPAT_ONLY:?}: {}",
+        "virtue-compat tree: {} files and {} symbolic links, licences within ALLOWED + {COMPAT_ONLY:?}: {}",
         t.files.len(),
-        t.copies.len(),
+        t.links.len(),
         crates.join(", ")
     ))
 }

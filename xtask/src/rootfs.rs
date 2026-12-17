@@ -30,10 +30,10 @@
 //!   the Virtues' launcher for foreign Linux programs, the `claude` front and
 //!   the open-URL helper (the vendor's programs are never shipped)
 //! * the `virtue-compat` tree (`compat::tree`): musl's `libc.so` as
-//!   `/lib/ld-musl-x86_64.so.1` and `/lib/libc.musl-x86_64.so.1`, brush as
-//!   `/usr/lib/virtue-compat/bin/bash`, the uutils in the same directory
-//!   (coreutils' multicall binary under each of its names: copies the
-//!   volume stores once), `/etc/ssl/certs/ca-certificates.crt`
+//!   `/lib/ld-musl-x86_64.so.1` (`/lib/libc.musl-x86_64.so.1` a symbolic
+//!   link to it), brush as `/usr/lib/virtue-compat/bin/bash`, the uutils in
+//!   the same directory (coreutils' multicall binary once, its other names
+//!   symbolic links to it), `/etc/ssl/certs/ca-certificates.crt`
 //! * `/usr/share/licenses/{sovereign-os,aetherion,limine,spleen,rust,virtue-compat}/`
 //!   the licence texts of what the image contains (`licence::image_files`)
 //! * everything under the repository's `rootfs/` (except `README.md`)
@@ -172,29 +172,28 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     files.extend(extra.iter().cloned());
     let compat = crate::compat::tree()?;
     files.extend(compat.files.iter().cloned());
-    // Copies of a file (coreutils under each name, musl's two names): the
-    // same contents again, which the volume stores once.
-    let mut copies: Vec<(&str, usize)> = Vec::new();
-    for (path, of) in &compat.copies {
-        let i = files
-            .iter()
-            .position(|(p, _)| p == of)
-            .ok_or(format!("{path}: a copy of {of}, which is not on the volume"))?;
-        copies.push((path.as_str(), i));
+    // Symbolic links (coreutils' other names, musl's second name): each to
+    // a file of the volume in its own directory, by file name.
+    let mut links: Vec<(&str, &str)> = Vec::new();
+    for (path, target) in &compat.links {
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        if target.is_empty() || target.contains('/') {
+            return Err(format!("{path}: link target {target:?} is not a file name in its directory"));
+        }
+        let to = format!("{dir}/{target}");
+        if !files.iter().any(|(p, _)| *p == to) {
+            return Err(format!("{path}: a link to {to}, which is not a file of the volume"));
+        }
+        links.push((path.as_str(), target.as_str()));
     }
-    let mut paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).chain(copies.iter().map(|(p, _)| *p)).collect();
+    let mut paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).chain(links.iter().map(|&(p, _)| p)).collect();
     // Dev-only files reach an image only through `--dev-probe`, all together.
     crate::devprobe::check_root(&paths)?;
     paths.sort_unstable();
     if let Some(w) = paths.windows(2).find(|w| w[0] == w[1]) {
         return Err(format!("{}: two files of the root volume have this path", w[0]));
     }
-    let all = || {
-        files
-            .iter()
-            .map(|(p, d)| (p.as_str(), d.as_slice()))
-            .chain(copies.iter().map(|&(p, i)| (p, files[i].1.as_slice())))
-    };
+    let all = || files.iter().map(|(p, d)| (p.as_str(), d.as_slice()));
 
     if let Some(parent) = img.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -221,6 +220,11 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         seed.extend_from_slice(p.as_bytes());
         seed.extend_from_slice(cherub_fs::blake3::hash(d).as_bytes());
     }
+    for &(p, target) in &links {
+        seed.extend_from_slice(p.as_bytes());
+        seed.extend_from_slice(b"\0->");
+        seed.extend_from_slice(target.as_bytes());
+    }
     let uuid: [u8; 16] =
         *cherub_fs::blake3::hash(&seed).as_bytes().first_chunk().ok_or("blake3 digest shorter than 16 bytes")?;
 
@@ -244,6 +248,9 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         }
         fs.write_file(path, data).map_err(|e| fail(path, e))?;
     }
+    for &(path, target) in &links {
+        fs.symlink(path, target).map_err(|e| fail(path, e))?;
+    }
     fs.commit().map_err(|e| fail("commit", e))?;
     let info = fs.info();
     let disk = fs.unmount().map_err(|e| fail("unmount", e))?;
@@ -256,14 +263,20 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
             return Err(format!("{path}: read back differs from what was written"));
         }
     }
+    for &(path, target) in &links {
+        if fs.readlink(path).map_err(|e| fail(path, e))? != target {
+            return Err(format!("{path}: read back a link target other than {target}"));
+        }
+    }
     fs.unmount().map_err(|e| fail("unmount", e))?;
 
     println!(
-        "xtask: rootfs {} ({size_mib} MiB AetherionFS, {} of {} blocks used, {} files verified)",
+        "xtask: rootfs {} ({size_mib} MiB AetherionFS, {} of {} blocks used, {} files and {} symbolic links verified)",
         img.display(),
         info.used_blocks,
         info.total_blocks,
-        files.len() + copies.len()
+        files.len(),
+        links.len()
     );
     Ok(())
 }

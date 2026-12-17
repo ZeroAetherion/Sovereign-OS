@@ -203,7 +203,7 @@ SHA-256 or BLAKE3, like Limine:
 
 | Path | What | Source | Licence |
 |---|---|---|---|
-| `/lib/ld-musl-x86_64.so.1`, `/lib/libc.musl-x86_64.so.1` | musl's `libc.so` under both names (AetherionFS has no links, PUI-34); the second name is also how the vendor's installer recognises musl | pinned musl package (D7) | MIT |
+| `/lib/ld-musl-x86_64.so.1`, `/lib/libc.musl-x86_64.so.1` | musl's `libc.so`, the second name a symbolic link to the first (since v4.2.0, PUI-34); the second name is also how the vendor's installer recognises musl | pinned musl package (D7) | MIT |
 | `/usr/lib/virtue-compat/bin/bash` | brush 0.5.x, static musl | pinned release tarball | MIT (bundled deps incl. WTFPL: D4) |
 | `/usr/lib/virtue-compat/bin/{ls,cat,cp,mv,rm,mkdir,find,...}` | the commands Claude Code's shell tool runs | uutils coreutils + findutils + diffutils, pinned (D5) | MIT |
 | `/usr/lib/virtue-compat/bin/xdg-open` | ours | this crate | MPL-2.0 |
