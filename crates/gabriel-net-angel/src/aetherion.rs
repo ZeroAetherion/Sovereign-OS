@@ -95,7 +95,9 @@ impl FrameLink for AetherionLink {
             frames_in: s.received,
             frames_out: s.sent,
             kernel_blocked: s.blocked,
-            send_failed: s.busy + s.failed,
+            send_busy: s.busy,
+            send_rejected: s.failed,
+            recycle_failed: s.recycle_failed,
             send_retries: s.retried,
         }
     }

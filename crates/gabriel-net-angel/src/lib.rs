@@ -324,6 +324,39 @@ fn run_client(socket: &str, dns: SocketAddr, script: &Script) -> Result<String, 
 
 #[cfg(test)]
 mod tests {
+    /// A send the link refuses before the kernel sees it counts as Ring 3's
+    /// drop; the kernel's own answers (busy, rejected) stay apart.
+    #[test]
+    fn lost_sends_are_counted_where_they_were_lost() {
+        use crate::link::{Counters, FrameLink};
+        use crate::policy::Policy;
+        use crate::stack::Stack;
+
+        struct Refusing;
+        impl FrameLink for Refusing {
+            fn mac(&self) -> [u8; 6] {
+                [2, 0, 0, 0, 0, 1]
+            }
+            fn send(&mut self, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }
+            fn recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn counters(&self) -> Counters {
+                Counters { send_busy: 3, send_rejected: 1, recycle_failed: 2, ..Counters::default() }
+            }
+        }
+        let mut stack = Stack::new(Refusing, Policy::builtin());
+        for _ in 0..4 {
+            stack.poll();
+        }
+        let s = stack.status();
+        assert!(s.send_dropped >= 1, "the DHCP discover was dropped in Ring 3: {s:?}");
+        assert_eq!((s.send_busy, s.send_rejected, s.recycle_failed), (3, 1, 2));
+        assert_eq!(s.sends_lost(), s.send_dropped + 4);
+    }
+
     /// A lost DNS query is sent again (the same id and question, a second
     /// later) and its answer is cached.
     #[test]

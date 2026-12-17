@@ -45,7 +45,7 @@ use sovereign_choir::status::Record;
 use crate::probe::{self, Source};
 
 /// The documents' schema.
-pub const SCHEMA: &str = "sovereign-flight/1";
+pub const SCHEMA: &str = "sovereign-flight/2";
 /// Where the recorder writes (the RAM root: gone at power-off).
 pub const DIR: &str = "/var/log/sovereign/flight";
 /// The JSON document's file name.
@@ -176,8 +176,15 @@ pub struct NetAngel {
     pub frames_out: u64,
     /// Sends the kernel's blackhole refused.
     pub kernel_blocked: u64,
-    /// Other lost sends.
-    pub send_failed: u64,
+    /// Frames the net angel dropped in Ring 3, before the kernel saw them.
+    pub send_dropped: u64,
+    /// Sends the kernel kept bouncing as busy (`EAGAIN`) until the net
+    /// angel gave up on them.
+    pub send_busy: u64,
+    /// Sends the kernel rejected (`EINVAL`, `EMSGSIZE`).
+    pub send_rejected: u64,
+    /// Receive slots the kernel would not take back.
+    pub recycle_failed: u64,
     /// Names the DNS sinkhole refused.
     pub sinkholed: u32,
     /// The most TCP connections open at once.
@@ -191,6 +198,16 @@ pub struct NetAngel {
     pub waited: u32,
     /// Sends a full device queue bounced and the net angel submitted again.
     pub send_retries: u64,
+}
+
+/// Each kind of lost send now and before, with what it means: Ring 3's
+/// own drops apart from the kernel's two answers.
+fn lost(n: &NetAngel, w: &NetAngel) -> [(u64, u64, &'static str); 3] {
+    [
+        (n.send_dropped, w.send_dropped, "dropped in Ring 3 by the net angel (no free transmit slot)"),
+        (n.send_busy, w.send_busy, "the kernel kept answering busy (EAGAIN: device queue full)"),
+        (n.send_rejected, w.send_rejected, "the kernel rejected them (EINVAL/EMSGSIZE)"),
+    ]
 }
 
 impl From<&sovereign_net::Status> for NetAngel {
@@ -208,7 +225,10 @@ impl From<&sovereign_net::Status> for NetAngel {
             frames_in: s.frames_in,
             frames_out: s.frames_out,
             kernel_blocked: s.kernel_blocked,
-            send_failed: s.send_failed,
+            send_dropped: s.send_dropped,
+            send_busy: s.send_busy,
+            send_rejected: s.send_rejected,
+            recycle_failed: s.recycle_failed,
             sinkholed: s.blocked,
             tcp_peak: s.load.tcp_peak,
             sessions_peak: s.load.sessions_peak,
@@ -523,8 +543,10 @@ impl Recorder {
                 if n.frames_in > 0 && w.frames_in == 0 {
                     push(format!("first frames received ({} in, {} out)", n.frames_in, n.frames_out));
                 }
-                if n.send_failed > w.send_failed && w.send_failed == 0 {
-                    push(format!("sends lost: {}", n.send_failed));
+                for (now, was, what) in lost(n, w) {
+                    if now > was && was == 0 {
+                        push(format!("sends lost: {now} {what}"));
+                    }
                 }
                 if n.busy > w.busy && w.busy == 0 {
                     push(format!("net angel busy: {} requests refused for want of room", n.busy));
@@ -662,8 +684,13 @@ impl Recorder {
                 if let (Some(a), Some(t)) = (&n.address, self.lease_ms) {
                     f.push(format!("online: lease {a} at {}", secs(t)));
                 }
-                if n.send_failed > 0 {
-                    f.push(format!("{} sends lost (device queue full or malformed)", n.send_failed));
+                for (now, _, what) in lost(n, n) {
+                    if now > 0 {
+                        f.push(format!("{now} sends lost: {what}"));
+                    }
+                }
+                if n.recycle_failed > 0 {
+                    f.push(format!("{} receive slots the kernel would not take back", n.recycle_failed));
                 }
                 if n.busy > 0 {
                     f.push(format!(
@@ -803,7 +830,8 @@ impl Recorder {
                 Ok(n) => {
                     let _ = writeln!(
                         m,
-                        "- net angel: {}, address {}, gateway {}, {} frames in, {} out, {} kernel-blocked, {} lost, \
+                        "- net angel: {}, address {}, gateway {}, {} frames in, {} out, {} kernel-blocked; sends lost: \
+                         {} dropped in Ring 3, {} kernel busy (EAGAIN), {} kernel rejected (EINVAL/EMSGSIZE); \
                          {} sends retried; peak {} connections and {} clients, {} waited for room, {} refused busy",
                         n.state,
                         n.address.as_deref().unwrap_or("-"),
@@ -811,7 +839,9 @@ impl Recorder {
                         n.frames_in,
                         n.frames_out,
                         n.kernel_blocked,
-                        n.send_failed,
+                        n.send_dropped,
+                        n.send_busy,
+                        n.send_rejected,
                         n.send_retries,
                         n.tcp_peak,
                         n.sessions_peak,
@@ -928,7 +958,10 @@ mod tests {
             frames_in: rx,
             frames_out: 4,
             kernel_blocked: 0,
-            send_failed: 0,
+            send_dropped: 0,
+            send_busy: 0,
+            send_rejected: 0,
+            recycle_failed: 0,
             sinkholed: 0,
             tcp_peak: 0,
             sessions_peak: 0,
@@ -1188,6 +1221,37 @@ mod tests {
         r.observe(s);
         let f: Vec<String> = r.findings().into_iter().filter(|l| l.starts_with("angel ")).collect();
         assert_eq!(f, ["angel c is waiting after 3 start(s)", "angel d is ended after 1 start(s)"]);
+    }
+
+    /// The 9800X3D's record said "33 sends lost (device queue full or
+    /// malformed)": Ring 3's drops and the kernel's two answers now each
+    /// have their own line.
+    #[test]
+    fn lost_sends_say_where_they_were_lost() {
+        let mut r = Recorder::new();
+        r.observe(sample(1_000, &[], vec![nic(true)], net("up", 5, true)));
+        let mut n = net("up", 9, true);
+        (n.send_dropped, n.send_rejected) = (33, 2);
+        let ev: Vec<String> = r.observe(sample(2_000, &[], vec![nic(true)], n)).into_iter().map(|e| e.what).collect();
+        assert!(
+            ev.contains(&"sends lost: 33 dropped in Ring 3 by the net angel (no free transmit slot)".into()),
+            "{ev:?}"
+        );
+        assert!(ev.contains(&"sends lost: 2 the kernel rejected them (EINVAL/EMSGSIZE)".into()), "{ev:?}");
+        let f: Vec<String> = r.findings().into_iter().filter(|l| l.contains("sends lost")).collect();
+        assert_eq!(
+            f,
+            [
+                "33 sends lost: dropped in Ring 3 by the net angel (no free transmit slot)",
+                "2 sends lost: the kernel rejected them (EINVAL/EMSGSIZE)"
+            ]
+        );
+        let mut n = net("up", 9, true);
+        n.send_busy = 4;
+        r.observe(sample(3_000, &[], vec![nic(true)], n));
+        assert!(
+            r.findings().contains(&"4 sends lost: the kernel kept answering busy (EAGAIN: device queue full)".into())
+        );
     }
 
     #[test]

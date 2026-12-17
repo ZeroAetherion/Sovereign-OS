@@ -58,8 +58,13 @@ pub struct Counters {
     pub frames_out: u64,
     /// Sends the kernel's blackhole dropped or refused.
     pub kernel_blocked: u64,
-    /// Other lost sends.
-    pub send_failed: u64,
+    /// Sends the kernel kept bouncing as busy (`EAGAIN`: the device queue
+    /// stayed full) until the link gave up on them.
+    pub send_busy: u64,
+    /// Sends the kernel rejected (`EINVAL`, `EMSGSIZE`).
+    pub send_rejected: u64,
+    /// Receive slots the kernel would not take back.
+    pub recycle_failed: u64,
     /// Sends a full device queue bounced and the link submitted again.
     pub send_retries: u64,
 }

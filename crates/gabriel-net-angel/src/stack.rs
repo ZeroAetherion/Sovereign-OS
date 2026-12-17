@@ -599,7 +599,10 @@ impl<L: FrameLink> Stack<L> {
             frames_in: c.frames_in,
             frames_out: c.frames_out,
             kernel_blocked: c.kernel_blocked,
-            send_failed: c.send_failed + self.device.dropped,
+            send_dropped: self.device.dropped,
+            send_busy: c.send_busy,
+            send_rejected: c.send_rejected,
+            recycle_failed: c.recycle_failed,
             load: Load { tcp: self.tcp.len() as u32, send_retries: c.send_retries, ..self.load },
             ..Status::no_link()
         };

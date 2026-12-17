@@ -148,8 +148,17 @@ pub struct Status {
     pub frames_out: u64,
     /// Sends the kernel's blackhole dropped or refused (`EPERM`).
     pub kernel_blocked: u64,
-    /// Other lost sends (device queue full, malformed).
-    pub send_failed: u64,
+    /// Frames the net angel dropped in Ring 3, before the kernel saw them:
+    /// no free transmit slot or room in the submission ring, or a frame
+    /// the lane refused to submit.
+    pub send_dropped: u64,
+    /// Sends the kernel kept bouncing as busy (`EAGAIN`: the device queue
+    /// stayed full) until the net angel gave up on them.
+    pub send_busy: u64,
+    /// Sends the kernel rejected (`EINVAL`, `EMSGSIZE`).
+    pub send_rejected: u64,
+    /// Receive slots the kernel would not take back (no send lost).
+    pub recycle_failed: u64,
     /// How busy the net angel is, and what it refused for want of room.
     pub load: Load,
 }
@@ -195,6 +204,12 @@ impl Load {
 }
 
 impl Status {
+    /// Sends lost, wherever they were lost: in Ring 3 ([`Status::send_dropped`])
+    /// or by the kernel ([`Status::send_busy`], [`Status::send_rejected`]).
+    pub fn sends_lost(&self) -> u64 {
+        self.send_dropped + self.send_busy + self.send_rejected
+    }
+
     /// No link at all.
     pub fn no_link() -> Self {
         Self {
@@ -207,7 +222,10 @@ impl Status {
             frames_in: 0,
             frames_out: 0,
             kernel_blocked: 0,
-            send_failed: 0,
+            send_dropped: 0,
+            send_busy: 0,
+            send_rejected: 0,
+            recycle_failed: 0,
             load: Load::default(),
         }
     }
@@ -444,7 +462,15 @@ impl Reply {
                 p.extend_from_slice(&s.blocked.to_le_bytes());
                 let link: String = s.link.chars().take(120).collect();
                 put_str(&mut p, &link);
-                for c in [s.frames_in, s.frames_out, s.kernel_blocked, s.send_failed] {
+                for c in [
+                    s.frames_in,
+                    s.frames_out,
+                    s.kernel_blocked,
+                    s.send_dropped,
+                    s.send_busy,
+                    s.send_rejected,
+                    s.recycle_failed,
+                ] {
                     p.extend_from_slice(&c.to_le_bytes());
                 }
                 let l = &s.load;
@@ -516,7 +542,10 @@ impl Reply {
                     frames_in: r.u64()?,
                     frames_out: r.u64()?,
                     kernel_blocked: r.u64()?,
-                    send_failed: r.u64()?,
+                    send_dropped: r.u64()?,
+                    send_busy: r.u64()?,
+                    send_rejected: r.u64()?,
+                    recycle_failed: r.u64()?,
                     load: Load {
                         sessions: r.u32()?,
                         sessions_peak: r.u32()?,
@@ -594,7 +623,10 @@ mod tests {
             frames_in: 1,
             frames_out: u64::MAX,
             kernel_blocked: 3,
-            send_failed: 4,
+            send_dropped: 4,
+            send_busy: 5,
+            send_rejected: 6,
+            recycle_failed: 7,
             load: Load {
                 sessions: 1,
                 sessions_peak: 2,

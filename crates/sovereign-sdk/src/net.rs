@@ -331,8 +331,10 @@ pub struct LaneStats {
     /// Sends the full device queue bounced (`EAGAIN`) and the lane
     /// submitted again, as the ABI asks ("submit again later").
     pub retried: u64,
-    /// Other failed sends (`EINVAL`, `EMSGSIZE`).
+    /// Sends the kernel rejected (`EINVAL`, `EMSGSIZE`, any other error).
     pub failed: u64,
+    /// Receive slots the kernel would not take back (no send was lost).
+    pub recycle_failed: u64,
 }
 
 /// A raw Ethernet lane on one NIC.
@@ -489,7 +491,7 @@ impl RawLane {
             }
             if user_data & RECYCLE != 0 {
                 // A recycle failed (a bad slot: never ours to lose).
-                self.stats.failed += 1;
+                self.stats.recycle_failed += 1;
                 continue;
             }
             // A send finished: our user data is its slot, free again

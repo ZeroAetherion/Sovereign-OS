@@ -1063,9 +1063,11 @@ fn net_steps(s: &mut Smoke) -> Result {
     // Nothing the net angel sent was refused by the kernel (no IPv6, no malformed
     // frame) or lost.
     let from = s.log.len();
-    s.step("nettest status", &[text("nettest: frames in ")])?;
+    s.step("nettest status", &[text("nettest: frames in "), text("nettest: sends lost: ")])?;
     let out = s.log.since(from);
-    if !out.contains("kernel-blocked 0, failed 0,") {
+    let none_lost = "sends lost: 0 dropped in Ring 3 (no free transmit slot), 0 kernel busy (EAGAIN), \
+                     0 kernel rejected (EINVAL/EMSGSIZE)";
+    if !out.contains("kernel-blocked 0,") || !out.contains(none_lost) {
         return Err(format!("the net angel's sends were refused or lost: {}", out.trim()));
     }
     Ok(())

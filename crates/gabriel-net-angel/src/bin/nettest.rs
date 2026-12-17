@@ -160,8 +160,13 @@ fn print_status(st: &Status) {
         None => say(&format!("no lease ({:?})", st.state)),
     }
     say(&format!(
-        "frames in {} out {}, kernel-blocked {}, failed {}, names sinkholed {}",
-        st.frames_in, st.frames_out, st.kernel_blocked, st.send_failed, st.blocked
+        "frames in {} out {}, kernel-blocked {}, names sinkholed {}",
+        st.frames_in, st.frames_out, st.kernel_blocked, st.blocked
+    ));
+    say(&format!(
+        "sends lost: {} dropped in Ring 3 (no free transmit slot), {} kernel busy (EAGAIN), {} kernel rejected \
+         (EINVAL/EMSGSIZE); {} receive slots refused",
+        st.send_dropped, st.send_busy, st.send_rejected, st.recycle_failed
     ));
     let l = &st.load;
     say(&format!(
