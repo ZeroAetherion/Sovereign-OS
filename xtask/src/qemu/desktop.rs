@@ -1223,6 +1223,7 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     )?;
     tui_steps(s, ds)?;
     osc8_steps(s, ds, &url, &opened)?;
+    cli_mock_steps(s, ds)?;
     let from = s.log.len();
     ds.type_text(s, "exit 0\n")?;
     s.wait_for(
@@ -1338,6 +1339,98 @@ fn osc8_steps(s: &mut Smoke, ds: &mut Session, url: &str, opened: &web::Shot) ->
         "close the browser",
     )?;
     println!("xtask: smoke  OSC 8: a clicked link opened Sovereign Browser through xdg-open and the shell");
+    Ok(())
+}
+
+/// The stand-in CLI's sign-in (workstream H; `crates/compat-cli-mock`,
+/// TEST-ONLY), as `claude auth login` does it: fetched from `web-serve`
+/// into `/tmp`, run in the terminal with the smoke test's fixed port,
+/// `state` and verifier. It listens on the kernel's loopback and runs
+/// `xdg-open`; the shell starts Sovereign Browser on the consent page
+/// (compared with a host render); a click on Authorize sends the browser
+/// to `http://localhost:P/callback`, which the net angel relays to the
+/// kernel's loopback; the client checks the `state`, exchanges the code
+/// with `tls-serve` (an `AF_INET` socket through the net angel as the
+/// provider, TLS 1.3 against the TEST-ONLY CA in `SSL_CERT_FILE`), saves
+/// the credentials and ends its banner with a clipboard marker the
+/// compositor logs. The browser, on the page the client answered, closes;
+/// the console later checks the token in the credentials file.
+fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    use crate::oauth_serve::{Choice, SMOKE_PORT, SMOKE_STATE, SMOKE_VERIFIER};
+    let d = ds.d().size();
+    let screen = (d.0 as u32, d.1 as u32);
+    let login = compat_cli_mock::Login::new(SMOKE_PORT, SMOKE_STATE.into(), SMOKE_VERIFIER.into())?;
+    let consent_url = login.authorize_url(compat_cli_mock::AUTHORIZE);
+    let consent = web::render(screen, std::slice::from_ref(&consent_url))?;
+    let (px, py) = Choice::Authorize.point();
+    let clicked = web::render(screen, &[consent_url.clone(), format!("@click={px},{py}")])?;
+    let (cx, cy) = clicked.clicked("clicked the page at ").ok_or("the host run logged no click on Authorize")?;
+    let program = format!("/tmp/{}", crate::user::CLI_MOCK);
+    let ca_dir = "/tmp/cli-mock-ca";
+    println!("xtask: smoke  terminal: the stand-in CLI signs in through the browser and the kernel's loopback");
+    let from = s.log.len();
+    ds.type_text(
+        s,
+        &format!(
+            "nettest http {} {} {} --out {program} && {}/chmod 755 {program} && nettest test-ca {ca_dir} {} && \
+             SSL_CERT_FILE={ca_dir}/ca.pem {program} login --port {SMOKE_PORT} --state {SMOKE_STATE} --verifier {SMOKE_VERIFIER}\n",
+            web_serve::ADDR,
+            web_serve::PORT,
+            web_serve::CLI_MOCK_PATH,
+            crate::compat::BIN,
+            crate::tls_serve::ADDR,
+        ),
+    )?;
+    let authorize = format!("http://{}{}", web_serve::ADDR, crate::oauth_serve::AUTHORIZE_PATH);
+    let intent = sovereign_bridge::session::OPEN_URL;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-shell: {intent} for {} (pid ", crate::user::CLI_MOCK)),
+            text(&format!("; starting Sovereign Browser with {authorize}")),
+            text(&format!("sovereign-browser: shown {authorize} (")),
+        ],
+        Duration::from_secs(120),
+        "the stand-in CLI's xdg-open to a new browser on the consent page",
+    )?;
+    ds.m.browser_for_program(&consent)?;
+    let title = consent.window_title();
+    let w = ds.d().window_titled(&title).ok_or("the consent page's window is not in the model")?;
+    s.wait_for(
+        from,
+        &[line_of(&format!("opened '{}' at {},{}", web::TITLE, w.frame.x, w.frame.y))],
+        STEP,
+        "its window",
+    )?;
+    ds.move_to(s, w.title.x + w.title.w / 2, w.title.y + w.title.h / 2)?;
+    ds.expect_screen(s, "cli-mock-consent")?;
+    let from = s.log.len();
+    ds.move_to(s, w.content.x + cx, w.content.y + cy)?;
+    ds.click_here(s)?;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-browser: shown http://localhost:{SMOKE_PORT}/callback (")),
+            text("gabriel-net-angel: relayed sovereign-browser (pid "),
+            text(&format!(") to the kernel's loopback 127.0.0.1:{SMOKE_PORT}")),
+            line_of(&format!("clipboard: {} bytes from 'Terminal'", compat_cli_mock::MARKER.len())),
+        ],
+        Duration::from_secs(90),
+        "Authorize: the redirect relayed to the CLI on loopback, the code exchanged, the credentials saved",
+    )?;
+    // The page the client answered is the guest's alone (the host's
+    // stand-in has no CLI listening): the browser closes without a compare.
+    let from = s.log.len();
+    ds.click_on(s, w.close)?;
+    s.wait_for(
+        from,
+        &[text("sovereign-browser: window closed"), text(&format!("closed '{}", compat_cli_mock::SIGNED_IN))],
+        STEP,
+        "close the browser",
+    )?;
+    println!(
+        "xtask: smoke  stand-in CLI: xdg-open, consent page, redirect over the kernel's loopback, token over AF_INET + TLS 1.3"
+    );
     Ok(())
 }
 

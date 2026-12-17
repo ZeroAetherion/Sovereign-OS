@@ -11,9 +11,10 @@
 //! `target="_blank"` link and a `window.open` popup that reports back to
 //! its opener, each a large block at a fixed place ([`ClickTarget`]).
 //!
-//! And the Claude-Code-style terminal session ([`tui::PATH`]) and the
+//! And the Claude-Code-style terminal session ([`tui::PATH`]), the
 //! stand-in CLI's authorization page
-//! ([`oauth_serve::AUTHORIZE_PATH`]).
+//! ([`oauth_serve::AUTHORIZE_PATH`]) and the stand-in CLI itself
+//! ([`CLI_MOCK_PATH`], its guest build: TEST-ONLY, never on an image).
 //!
 //! Also the HTTP helpers `tls-serve` shares.
 
@@ -32,6 +33,9 @@ pub const HTTPS_PATH: &str = "/browser/test.html";
 
 /// The click test's page.
 pub const CLICK_PATH: &str = "/click.html";
+
+/// The stand-in CLI's guest build (`crate::user::cli_mock_path`).
+pub const CLI_MOCK_PATH: &str = "/compat-cli-mock";
 
 /// The click page's targets, in page pixels (CSS pixels: the browser
 /// renders at scale 1).
@@ -211,6 +215,12 @@ fn answer(path: &str) -> Response {
     }
     if path == tui::PATH {
         return ("200 OK", "application/octet-stream", tui::stream());
+    }
+    if path == CLI_MOCK_PATH {
+        return match std::fs::read(crate::user::cli_mock_path()) {
+            Ok(program) => ("200 OK", "application/octet-stream", program),
+            Err(_) => not_found(),
+        };
     }
     match (path, test_page()) {
         (TEST_PATH, Some(page)) => ("200 OK", "text/html; charset=utf-8", page),

@@ -58,8 +58,8 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 use crate::qmp::Qmp;
 use crate::screen::Screen;
 use crate::{
-    Artifacts, Opts, Result, ai_mock, compat, datavol, devprobe, esp, image, kernel, licence, out_dir, tls_serve,
-    web_serve,
+    Artifacts, Opts, Result, ai_mock, compat, datavol, devprobe, esp, image, kernel, licence, oauth_serve, out_dir,
+    tls_serve, web_serve,
 };
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
@@ -791,7 +791,8 @@ fn licence_steps(s: &mut Smoke) -> Result {
 
 /// The `virtue-compat` tree (`compat::tree`): musl's loader, brush and
 /// coreutils run on Aetherion; `virtue-compat doctor` finds the tree and
-/// names the kernel gaps; `/bin/claude` refuses to start unconfined
+/// names the kernel gaps; the stand-in CLI's credentials from the desktop
+/// sign-in hold the token the stand-in server gave; `/bin/claude` refuses to start unconfined
 /// (Landlock, PUI-39) and points to the explicit command; `xdg-open` on
 /// the console, where no session serves `app.session.open_url`, prints
 /// the address for the person.
@@ -840,6 +841,13 @@ fn compat_steps(s: &mut Smoke) -> Result {
             line("claude-126"),
         ],
     )?;
+    // The stand-in CLI's sign-in on the desktop (`desktop::cli_mock_steps`)
+    // left its credentials, mode 600, with the token the stand-in server
+    // gives for the smoke test's code.
+    let token = oauth_serve::access_token(&oauth_serve::code(&oauth_serve::smoke_authorize()));
+    let creds = format!("/root/{}", compat_cli_mock::CREDENTIALS);
+    s.step(&format!("{bin}/stat -c %a {creds}"), &[line("600")])?;
+    s.step(&format!("{bin}/cat {creds}"), &[text(&format!("\"accessToken\":\"{token}\""))])?;
     let url = format!("http://{}", web::plain_address());
     s.step(
         &format!("{} {url}; echo open-$?", sovereign_bridge::session::OPEN_URL_CALLER),

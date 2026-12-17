@@ -20,6 +20,7 @@ members = [
     "crates/sovereign-fs-ux",
     "crates/sovereign-bridge",
     "crates/virtue-compat",
+    "crates/compat-cli-mock",
     "xtask",
 ]
 # The pinned Aetherion kernel is its own workspace. Excluding it keeps the
@@ -57,6 +58,7 @@ sovereign-net = { path = "crates/sovereign-net" }
 sovereign-ai = { path = "crates/sovereign-ai" }
 sovereign-bridge = { path = "crates/sovereign-bridge" }
 virtue-compat = { path = "crates/virtue-compat" }
+compat-cli-mock = { path = "crates/compat-cli-mock" }
 dominion-init = { path = "crates/dominion-init" }
 
 # Third-party crates of user space. `cargo xtask check` walks the resolved

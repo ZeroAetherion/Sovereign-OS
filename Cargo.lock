@@ -163,6 +163,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "compat-cli-mock"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "serde_json",
+ "sha2",
+ "sovereign-net",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1379,6 +1389,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "cherub-fs",
+ "compat-cli-mock",
  "dominion-init",
  "ophanim-attest",
  "rustls",

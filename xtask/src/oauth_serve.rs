@@ -3,9 +3,9 @@
 //! The stand-in CLI's OAuth 2.0 server side (workstream H of
 //! `docs/phase5-m1-plan.md`): the sign-in a Linux AI CLI makes, served by
 //! the smoke test's own servers, so CI can walk the whole path without a
-//! vendor binary or the internet once the kernel has loopback (PUI-27).
+//! vendor binary or the internet, over Aetherion v4.2.0's loopback.
 //!
-//! The client (`compat-cli-mock`, to come with PUI-27) copies what `claude
+//! The client (`crates/compat-cli-mock`) copies what `claude
 //! auth login` was measured doing: it binds `127.0.0.1:0`, runs `xdg-open`
 //! with an authorize address on `web-serve`, takes the redirect to
 //! `http://localhost:P/callback?code=..&state=..`, checks the `state` and
@@ -43,6 +43,24 @@ pub const EXPIRES_IN: u32 = 3600;
 /// TEST-ONLY: the key of the codes' MAC (a stand-in, never a real secret).
 const KEY: &[u8] = b"TEST-ONLY sovereign-os stand-in OAuth server";
 
+/// The smoke test runs the stand-in CLI with a fixed port, `state` and
+/// verifier (RFC 7636's example), so the host renders the very consent
+/// page the guest's browser shows and knows the token it must end with.
+pub const SMOKE_PORT: u16 = 47823;
+/// The smoke test's `state`.
+pub const SMOKE_STATE: &str = "smoke-state";
+/// The smoke test's PKCE verifier (TEST-ONLY: RFC 7636, appendix B).
+pub const SMOKE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+/// The smoke test's sign-in as this server sees it.
+pub fn smoke_authorize() -> Authorize {
+    Authorize {
+        redirect_uri: format!("http://localhost:{SMOKE_PORT}/callback"),
+        state: SMOKE_STATE.into(),
+        challenge: base64url(&Sha256::digest(SMOKE_VERIFIER.as_bytes())),
+    }
+}
+
 /// What the consent page offers, as 360x64 blocks at fixed places (page
 /// pixels), as the click page does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +73,6 @@ pub enum Choice {
 
 impl Choice {
     /// The middle of the block on the page.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the guest step that clicks it waits on PUI-27"))]
     pub const fn point(self) -> (i32, i32) {
         let top = match self {
             Self::Authorize => 140,
@@ -315,7 +332,7 @@ mod tests {
     use super::*;
     use sovereign_bridge::encode;
 
-    const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const VERIFIER: &str = SMOKE_VERIFIER;
     const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
     fn authorize_path(redirect: &str, state: &str) -> String {
@@ -408,6 +425,41 @@ mod tests {
         wrong = exchange(&c, VERIFIER, r);
         wrong.client_id = "x".into();
         assert_eq!(check(&wrong), Err("invalid_client"));
+    }
+
+    /// The stand-in CLI (`crates/compat-cli-mock`) and this server agree:
+    /// its authorization request passes [`parse_authorize`], the redirect
+    /// back gives it this server's code, and its token request passes
+    /// [`check`]; and it points at the smoke test's servers.
+    #[test]
+    fn the_stand_in_client_agrees() {
+        use compat_cli_mock as cli;
+        assert_eq!((cli::CLIENT_ID, cli::SCOPE, cli::TOKEN_PATH), (CLIENT_ID, SCOPE, TOKEN_PATH));
+        assert_eq!(cli::AUTHORIZE, format!("http://{}{AUTHORIZE_PATH}", crate::web_serve::ADDR));
+        assert_eq!(cli::TOKEN_ADDR.to_string(), format!("{}:443", crate::tls_serve::ADDR));
+        assert_eq!(cli::TOKEN_HOST, sovereign_net::testing::HOST);
+        assert_eq!(cli::XDG_OPEN, sovereign_bridge::session::OPEN_URL_CALLER);
+        let login = cli::Login::new(SMOKE_PORT, SMOKE_STATE.into(), SMOKE_VERIFIER.into()).expect("valid");
+        let url = login.authorize_url(cli::AUTHORIZE);
+        let a = parse_authorize(url.strip_prefix("http://10.0.2.103").expect("web-serve")).expect("accepted");
+        assert_eq!(a, smoke_authorize());
+        assert_eq!(a.challenge, CHALLENGE);
+        let back = redirect(&a, Choice::Authorize);
+        let target = back.strip_prefix("http://localhost:47823").expect("loopback");
+        let got = cli::parse_callback(&format!("GET {target} HTTP/1.1"), "smoke-state").expect("this sign-in");
+        assert_eq!(got, cli::Callback::Code(code(&a)));
+        let denied = redirect(&a, Choice::Deny);
+        let target = denied.strip_prefix("http://localhost:47823").expect("loopback");
+        let got = cli::parse_callback(&format!("GET {target} HTTP/1.1"), "smoke-state").expect("this sign-in");
+        assert_eq!(got, cli::Callback::Denied("access_denied".into()));
+        let body = login.token_body(&code(&a));
+        let req = parse_token_request("application/x-www-form-urlencoded", body.as_bytes()).expect("form");
+        assert_eq!(check(&req), Ok(()));
+        let (status, _, answer) = token("application/x-www-form-urlencoded", body.as_bytes());
+        let raw = [format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\r\n").as_bytes(), &answer].concat();
+        let t = cli::parse_token_response(&raw).expect("tokens");
+        assert_eq!(t.access_token, access_token(&code(&a)));
+        assert_eq!((t.expires_in, t.scope.as_str()), (u64::from(EXPIRES_IN), SCOPE));
     }
 
     #[test]

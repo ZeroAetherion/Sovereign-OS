@@ -431,7 +431,7 @@ fn ci(opts: &Opts) -> Result {
             .args(["-p", "sovereign-shell", "-p", "sovereign-wire", "-p", "sovereign-sdk"])
             .args(["-p", "sovereign-client", "-p", "sovereign-terminal", "-p", "sovereign-monitor"])
             .args(["-p", "sovereign-net", "-p", "gabriel-net-angel", "-p", "sovereign-ai"])
-            .args(["-p", "sovereign-choir", "-p", "sovereign-fs-ux"])
+            .args(["-p", "sovereign-choir", "-p", "sovereign-fs-ux", "-p", "virtue-compat", "-p", "compat-cli-mock"])
             .args(["--", "-D", "warnings"]),
     )?;
     test()?;

@@ -71,6 +71,17 @@ pub struct Binaries {
     pub xdg_open: PathBuf,
     /// `/bin/compat-probe`, the kernel conformance probe.
     pub compat_probe: PathBuf,
+    /// The stand-in CLI ([`CLI_MOCK`]): TEST-ONLY, never on an image;
+    /// `web-serve` serves it to the smoke test.
+    pub cli_mock: PathBuf,
+}
+
+/// The stand-in CLI's package and program (`crates/compat-cli-mock`).
+pub const CLI_MOCK: &str = "compat-cli-mock";
+
+/// Where [`build`] leaves the stand-in CLI.
+pub fn cli_mock_path() -> PathBuf {
+    root().join("target").join(TARGET).join("release").join(CLI_MOCK)
 }
 
 /// Build `dominion-init`, `sovereign-sh`, `sovereign-compositor`,
@@ -79,14 +90,21 @@ pub struct Binaries {
 /// `uriel-index-angel`, `sovereign-files`, `fstest`, `angelctl`, `baremetal-probe`, `drmtest`,
 /// `virtue-compat`, `claude`, `xdg-open`, `compat-probe` and the dev-only `raphael-flight-angel`
 /// (release, static musl) and check each
-/// is a static, interpreter-free, W^X ELF64 executable.
+/// is a static, interpreter-free, W^X ELF64 executable. Also the TEST-ONLY
+/// stand-in CLI, which no image carries (`web-serve` serves it).
+///
+/// The plan asked for a dynamically linked stand-in, as the vendor's CLI
+/// is; Rust's standard library linked against a dynamic musl needs GCC's
+/// `libgcc_s.so.1` for unwinding, which no image carries, so it is static
+/// like every other program (the loader itself is checked by the smoke
+/// test's virtue-compat steps).
 pub fn build() -> Result<Binaries> {
     let mut c = cargo();
     c.current_dir(root()).args(["build", "--release", "--target", TARGET]);
     for p in PACKAGES {
         c.args(["--package", p]);
     }
-    status(c.arg("--bins"))?;
+    status(c.args(["--package", CLI_MOCK, "--bins"]))?;
     let dir = root().join("target").join(TARGET).join("release");
     let bins = Binaries {
         init: dir.join("dominion-init"),
@@ -110,6 +128,7 @@ pub fn build() -> Result<Binaries> {
         claude: dir.join("claude"),
         xdg_open: dir.join("xdg-open"),
         compat_probe: dir.join("compat-probe"),
+        cli_mock: cli_mock_path(),
     };
     for p in [
         &bins.init,
@@ -133,6 +152,7 @@ pub fn build() -> Result<Binaries> {
         &bins.claude,
         &bins.xdg_open,
         &bins.compat_probe,
+        &bins.cli_mock,
     ] {
         let data = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         elf::check_user(&data).map_err(|e| format!("{}: {e}", p.display()))?;

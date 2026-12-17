@@ -490,7 +490,13 @@ caps a provider at 128 rings).
 
   `cargo xtask web-serve` gains the authorize page and `tls-serve` gains the
   token endpoint (done 2026-12-16, `xtask/src/oauth_serve.rs`, host-tested
-  end to end over TLS 1.3; the client waits on PUI-27).
+  end to end over TLS 1.3). **The client, done 2026-12-17 (Sprint 2):**
+  `crates/compat-cli-mock`, host-tested end to end and against the server;
+  its smoke steps are written and wait for the next `cargo xtask ci`. It is
+  a static musl program, not a dynamic one: Rust's standard library on a
+  dynamic musl needs GCC's `libgcc_s.so.1` for unwinding, which no image
+  carries. The smoke test fixes its port, `state` and verifier so the host
+  renders the same consent page.
 
 ## Order of work
 
