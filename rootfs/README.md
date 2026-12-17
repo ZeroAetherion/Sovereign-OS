@@ -15,5 +15,6 @@ licence texts in `/usr/share/licenses/` (`xtask/src/licence.rs`, with
 foreign Linux programs `virtue-compat` runs (their musl reads them); the
 rest of the `virtue-compat` tree (musl, brush, the uutils, the CA bundle)
 comes from pinned downloads (`xtask/src/compat.rs`). `resolv.conf` names
-the loopback resolver the net angel will serve once Aetherion has `AF_INET`
-loopback (PUI-27).
+the net angel's DNS stub on the kernel's loopback (`127.0.0.53`, UDP and
+TCP, since Aetherion v4.2.0's `AF_INET`, PUI-27), where the sinkhole and the
+blocklist apply to every program's lookups.

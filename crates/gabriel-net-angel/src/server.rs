@@ -14,9 +14,16 @@
 //! one query and answers are cached (`Stack::resolve`); a lookup or a
 //! connection that finds every slot taken waits for one (within the same
 //! time limits) instead of being refused `Busy`.
+//!
+//! A `Connect` that names loopback itself (`localhost`, or a literal of
+//! `127.0.0.0/8`; never a DNS answer) is relayed to the kernel's loopback
+//! (Aetherion v4.2.0) for Sovereign Browser and the assistant, the
+//! programs that speak only `sovereign-net`; everything else connects to
+//! loopback itself. The same loop also runs the `AF_INET` provider
+//! ([`crate::inet`]) and the DNS stub ([`crate::stub`]).
 
 use std::io::{self, Read, Write};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::time::{Duration, Instant};
 
 use smoltcp::iface::SocketHandle;
@@ -25,8 +32,11 @@ use sovereign_net::proto::{ErrorKind, Reply, Request, Status};
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::unix::{Listener, Stream};
 
+use crate::inet::{Carrier, Seat};
 use crate::link::FrameLink;
+use crate::policy::Policy;
 use crate::stack::{Lookup, Refusal, Stack};
+use crate::stub::Stub;
 
 /// Most client connections at once.
 pub const MAX_SESSIONS: usize = 256;
@@ -44,6 +54,15 @@ const OUT_LIMIT: usize = 256 << 10;
 const LISTENER: u64 = 0;
 /// The NIC's lane (sessions count up from 1).
 const LINK: u64 = u64::MAX;
+/// The `/dev/aetherion-inet` seat (the stub's tokens are just below).
+const INET: u64 = u64::MAX - 3;
+/// Added to a session's token for its relayed loopback connection.
+const RELAY: u64 = 1 << 62;
+/// A relayed loopback connection's time limit to connect.
+const RELAY_CONNECT: Duration = Duration::from_secs(2);
+/// The programs whose `localhost` connections are relayed: they speak
+/// only `sovereign-net` (every other program connects to loopback itself).
+pub const RELAY_CALLERS: &[&str] = &["/bin/sovereign-browser", "/bin/sovereign-ai"];
 
 #[derive(Debug, Clone, Copy)]
 enum Then {
@@ -72,6 +91,13 @@ enum Phase {
         fin_sent: bool,
         shut: bool,
     },
+    /// A loopback connection relayed to the kernel's `AF_INET`.
+    Relay {
+        tcp: TcpStream,
+        fin_sent: bool,
+        shut: bool,
+        remote_eof: bool,
+    },
     Closing,
 }
 
@@ -83,6 +109,7 @@ impl std::fmt::Debug for Phase {
             Self::Waiting { .. } => "Waiting",
             Self::Connecting { .. } => "Connecting",
             Self::Streaming { .. } => "Streaming",
+            Self::Relay { .. } => "Relay",
             Self::Closing => "Closing",
         })
     }
@@ -125,6 +152,10 @@ pub struct Server<L: FrameLink> {
     sessions_peak: u32,
     /// Clients refused for want of room.
     busy_sessions: u32,
+    /// The `AF_INET` provider, once registered.
+    inet: Option<Carrier>,
+    /// The DNS stub, once bound.
+    stub: Option<Stub>,
 }
 
 impl<L: FrameLink> std::fmt::Debug for Server<L> {
@@ -154,7 +185,40 @@ impl<L: FrameLink> Server<L> {
             offline_reason: "none configured".into(),
             sessions_peak: 0,
             busy_sessions: 0,
+            inet: None,
+            stub: None,
         })
+    }
+
+    /// Carry programs' `AF_INET` sockets: `provider` is the registered seat
+    /// (`/dev/aetherion-inet`), watched in the loop. Needs a stack.
+    pub fn serve_inet(&mut self, provider: sovereign_sdk::inet::Provider) -> io::Result<()> {
+        self.poller.add(&provider, INET)?;
+        self.inet = Some(Carrier::new(Box::new(provider)));
+        Ok(())
+    }
+
+    /// Carry sockets for a simulated kernel side (tests, the selftest).
+    pub fn carry_for(&mut self, seat: Box<dyn Seat>) {
+        self.inet = Some(Carrier::new(seat));
+    }
+
+    /// The provider, if registered.
+    pub fn carrier(&self) -> Option<&Carrier> {
+        self.inet.as_ref()
+    }
+
+    /// Answer DNS questions at `at` (UDP and TCP); where it listens.
+    pub fn serve_dns(&mut self, at: SocketAddrV4) -> io::Result<SocketAddr> {
+        let stub = Stub::bind(at, &self.poller)?;
+        let local = stub.local();
+        self.stub = Some(stub);
+        Ok(local)
+    }
+
+    /// Questions the stub has answered.
+    pub fn dns_answered(&self) -> u64 {
+        self.stub.as_ref().map_or(0, |s| s.answered)
     }
 
     /// Why there is no stack (said in every `Offline` answer).
@@ -178,6 +242,9 @@ impl<L: FrameLink> Server<L> {
         if let Some(s) = self.stack.as_mut() {
             out.extend(s.take_log());
         }
+        if let Some(c) = self.inet.as_mut() {
+            out.extend(c.take_log());
+        }
         out
     }
 
@@ -194,7 +261,9 @@ impl<L: FrameLink> Server<L> {
 
     /// Wait for work (at most `max_wait`), then do it.
     pub fn run_once(&mut self, max_wait: Duration) -> io::Result<()> {
-        let busy = self.sessions.iter().any(|s| !matches!(s.phase, Phase::Request) || !s.outbuf.is_empty());
+        let busy = self.sessions.iter().any(|s| !matches!(s.phase, Phase::Request) || !s.outbuf.is_empty())
+            || self.inet.as_ref().is_some_and(Carrier::busy)
+            || self.stub.as_ref().is_some_and(Stub::busy);
         let mut wait = if busy { Duration::from_millis(5) } else { max_wait };
         if let Some(d) = self.stack.as_mut().and_then(|s| s.poll_delay()) {
             wait = wait.min(d);
@@ -207,10 +276,13 @@ impl<L: FrameLink> Server<L> {
             read_client(s);
         }
         self.pump();
+        self.carry();
         if let Some(stack) = self.stack.as_mut() {
             stack.poll();
         }
         self.pump();
+        self.carry();
+        self.answer_dns();
         if let Some(stack) = self.stack.as_mut() {
             stack.poll();
         }
@@ -219,6 +291,79 @@ impl<L: FrameLink> Server<L> {
         }
         self.reap();
         Ok(())
+    }
+
+    /// Move the provider's sockets on.
+    fn carry(&mut self) {
+        if let (Some(c), Some(stack)) = (self.inet.as_mut(), self.stack.as_mut())
+            && c.step(stack)
+        {
+            stack.poll();
+            c.step(stack);
+        }
+    }
+
+    /// Answer the stub's questions from the resolver.
+    fn answer_dns(&mut self) {
+        let Self { stub, stack, poller, offline_reason, .. } = self;
+        if let Some(stub) = stub.as_mut() {
+            stub.step(poller, |name| lookup(stack.as_mut(), offline_reason, name));
+        }
+    }
+
+    /// Whether `port` is denied whatever the address.
+    fn denies_port(&self, port: u16) -> Option<String> {
+        let builtin;
+        let policy = match &self.stack {
+            Some(s) => s.policy(),
+            None => {
+                builtin = Policy::builtin();
+                &builtin
+            }
+        };
+        if policy.denies_port(port) { policy.check_endpoint(Ipv4Addr::LOCALHOST, port).err() } else { None }
+    }
+
+    /// Relay session `s`'s connection to `ip:port` on the kernel's loopback.
+    fn relay(&mut self, s: &mut Session, ip: Ipv4Addr, port: u16) {
+        let pid = s.sock.peer_pid();
+        let exe = pid.and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok());
+        let exe = exe.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let trusted = pid == Some(std::process::id()) || RELAY_CALLERS.contains(&exe.as_str());
+        if !trusted {
+            let who = if exe.is_empty() { "this program".to_string() } else { exe };
+            return s.fail((
+                ErrorKind::Blocked,
+                format!("{who} reaches loopback itself: the net angel relays it only for Sovereign Browser and the assistant"),
+            ));
+        }
+        if let Some(why) = self.denies_port(port) {
+            return s.fail((ErrorKind::Blocked, why));
+        }
+        let tcp = match TcpStream::connect_timeout(&SocketAddr::from((ip, port)), RELAY_CONNECT) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                return s.fail((ErrorKind::Refused, sovereign_net::proto::refused(ip, port)));
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                return s.fail((ErrorKind::TimedOut, format!("{ip}:{port} did not answer")));
+            }
+            Err(e) => return s.fail((ErrorKind::Refused, format!("{ip}:{port}: {e}"))),
+        };
+        if tcp.set_nonblocking(true).is_err() || self.poller.add(&tcp, s.token | RELAY).is_err() {
+            return s.fail((ErrorKind::Refused, format!("{ip}:{port}: the relay could not be watched")));
+        }
+        let _ = tcp.set_nodelay(true);
+        let who = if pid == Some(std::process::id()) {
+            "the net angel".to_string()
+        } else {
+            std::path::Path::new(&exe).file_name().map_or(exe.clone(), |n| n.to_string_lossy().into_owned())
+        };
+        self.log.push(format!("relayed {who} (pid {}) to the kernel's loopback {ip}:{port}", pid.unwrap_or(0)));
+        s.reply(&Reply::Connected { addr: ip, port });
+        s.phase = Phase::Relay { tcp, fin_sent: false, shut: false, remote_eof: false };
+        s.active = Instant::now();
+        relay_stream(s);
     }
 
     fn accept(&mut self) -> io::Result<()> {
@@ -328,6 +473,7 @@ impl<L: FrameLink> Server<L> {
                 }
             }
             Phase::Streaming { .. } => self.stream(s),
+            Phase::Relay { .. } => relay_stream(s),
             Phase::Closing => {
                 if s.outbuf.is_empty() {
                     s.dead = true;
@@ -355,6 +501,18 @@ impl<L: FrameLink> Server<L> {
                 let st = self.status();
                 s.reply(&Reply::Status(st));
                 s.phase = Phase::Closing;
+            }
+            Request::Resolve { name } if self.stack.is_none() => match lookup::<L>(None, &self.offline_reason, &name) {
+                Some(Ok(addrs)) => {
+                    s.reply(&Reply::Resolved { addrs });
+                    s.phase = Phase::Closing;
+                }
+                _ => s.fail(offline(&self.offline_reason)),
+            },
+            Request::Connect { port: 0, .. } => s.fail((ErrorKind::BadRequest, "port 0".into())),
+            Request::Connect { ref host, port } if sovereign_net::proto::loopback_host(host).is_some() => {
+                let ip = sovereign_net::proto::loopback_host(host).unwrap_or(Ipv4Addr::LOCALHOST);
+                self.relay(s, ip, port);
             }
             Request::Resolve { name } => {
                 let Some(stack) = self.stack.as_mut() else { return s.fail(offline(&self.offline_reason)) };
@@ -450,11 +608,84 @@ impl<L: FrameLink> Server<L> {
                 {
                     stack.release(*h);
                 }
+                if let Phase::Relay { tcp, .. } = &s.phase {
+                    let _ = self.poller.remove(tcp);
+                }
                 let _ = s.token;
             } else {
                 i += 1;
             }
         }
+    }
+}
+
+/// A name's addresses from the resolver (`None`: still asking); without a
+/// stack only addresses, `localhost` and the offline reason.
+fn lookup<L: FrameLink>(
+    stack: Option<&mut Stack<L>>,
+    offline_reason: &str,
+    name: &str,
+) -> Option<Result<Vec<Ipv4Addr>, Refusal>> {
+    match stack {
+        Some(stack) => stack.lookup(name),
+        None => Some(match name.parse::<Ipv4Addr>() {
+            Ok(ip) => Ok(vec![ip]),
+            Err(_) if sovereign_net::proto::is_localhost(name) => Ok(vec![Ipv4Addr::LOCALHOST]),
+            Err(_) => Err(offline(offline_reason)),
+        }),
+    }
+}
+
+/// Copy a relayed loopback connection's bytes both ways; a close on either
+/// side closes the other.
+fn relay_stream(s: &mut Session) {
+    let Phase::Relay { ref mut tcp, ref mut fin_sent, ref mut shut, ref mut remote_eof } = s.phase else { return };
+    let mut moved = false;
+    while !s.inbuf.is_empty() {
+        match (&*tcp).write(&s.inbuf) {
+            Ok(0) => break,
+            Ok(n) => {
+                s.inbuf.drain(..n);
+                moved = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                s.dead = true;
+                return;
+            }
+        }
+    }
+    if s.client_eof && s.inbuf.is_empty() && !*fin_sent {
+        let _ = tcp.shutdown(std::net::Shutdown::Write);
+        *fin_sent = true;
+    }
+    let mut buf = [0u8; 8192];
+    while !*remote_eof && s.outbuf.len() < OUT_LIMIT {
+        let room = (OUT_LIMIT - s.outbuf.len()).min(buf.len());
+        match (&*tcp).read(&mut buf[..room]) {
+            Ok(0) => *remote_eof = true,
+            Ok(n) => {
+                s.outbuf.extend_from_slice(&buf[..n]);
+                moved = true;
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                s.dead = true;
+                return;
+            }
+        }
+    }
+    if *remote_eof && s.outbuf.is_empty() && !*shut {
+        let _ = s.sock.shutdown_write();
+        *shut = true;
+    }
+    if moved {
+        s.active = Instant::now();
+    }
+    if (*fin_sent && *shut) || s.active.elapsed() > IDLE_TIMEOUT {
+        s.dead = true;
     }
 }
 

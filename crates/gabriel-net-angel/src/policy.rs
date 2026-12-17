@@ -156,6 +156,12 @@ impl Policy {
         Ok(n)
     }
 
+    /// Whether `port` is denied whatever the address (a connection to it
+    /// is refused as if nobody listened).
+    pub fn denies_port(&self, port: u16) -> bool {
+        self.ports.contains(&port)
+    }
+
     /// `Err(reason)` if a connection to `ip`:`port` is denied.
     pub fn check_endpoint(&self, ip: Ipv4Addr, port: u16) -> Result<(), String> {
         if self.ports.contains(&port) {

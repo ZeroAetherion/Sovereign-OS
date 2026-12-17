@@ -423,6 +423,20 @@ pushed Sovereign commit, then pinned in `xtask/src/browser.rs`):**
 
 ### G. `gabriel-net-angel` as the `AF_INET` provider, and the DNS stub (waits on PUI-27's ABI)
 
+**Done 2026-12-17 (Sprint 2, on Aetherion v4.2.0; host-tested, the guest
+steps written and waiting for the next `cargo xtask ci`).** Init opens kind
+12 (EXECUTE) only around `gabriel-net`'s fork; the angel registers on
+`/dev/aetherion-inet` (`inet`: TCP and UDP on smoltcp, the ring written
+from `aetherion-inet.md` in `sovereign_sdk::inet`), serves the stub on
+`127.0.0.53:53` (`stub`, UDP and TCP, over the angel's resolver, so the
+sinkhole, the blocklist and the TCP retry apply) and relays `localhost` /
+`127/8` for the browser and the assistant (`/proc/PID/exe`). Refusals as
+planned: `EACCES` for a denied net and for port 53 anywhere, `ECONNREFUSED`
+for a denied port, `ENETUNREACH` before a lease, `ETIMEDOUT` after 15 s
+without a free slot. Not done: per-process status counts (they would change
+the `Status` reply the browser pins) and a 256-per-process cap (the kernel
+caps a provider at 128 rings).
+
 - Provider: the request ring of `aetherion-inet.md`, served by the angel's
   single epoll loop.
   - Each brokered socket maps to a smoltcp TCP or UDP socket, at most 256

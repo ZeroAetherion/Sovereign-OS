@@ -12,27 +12,39 @@
 //! * [`policy::Policy`]: the telemetry sinkhole and the deny list, checked
 //!   before anything leaves the machine;
 //! * [`server::Server`]: the private `AF_UNIX` socket programs use through
-//!   `sovereign-net` (resolve, connect, then a plain byte stream). TLS runs
-//!   in the programs: the net angel never sees keys or plaintext;
-//! * [`mock`]: a simulated LAN (DHCP, DNS, a TCP echo and a TLS 1.3 HTTPS
-//!   server with a test CA) for tests and [`selftest`].
+//!   `sovereign-net` (resolve, connect, then a plain byte stream; a
+//!   `localhost` connection relayed to the kernel's loopback for the
+//!   browser and the assistant). TLS runs in the programs: the net angel
+//!   never sees keys or plaintext;
+//! * [`inet::Carrier`]: Aetherion's `AF_INET` provider
+//!   (`/dev/aetherion-inet`): every program's socket beyond loopback,
+//!   carried by the stack under the same policy;
+//! * [`stub::Stub`]: the DNS stub programs ask on `127.0.0.53`;
+//! * [`mock`]: a simulated LAN (DHCP, DNS, a TCP and a UDP echo and a TLS
+//!   1.3 HTTPS server with a test CA) for tests and [`selftest`].
 
 #![forbid(unsafe_code)]
 
 pub mod aetherion;
+pub mod inet;
 pub mod link;
 pub mod mock;
 pub mod policy;
 pub mod resolver;
 pub mod server;
 pub mod stack;
+pub mod stub;
 
 use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, UdpSocket};
 use std::time::{Duration, Instant};
+
+use sovereign_sdk::inet::{Command, EventOp, SimKernel, errno};
 
 use sovereign_net::tls::TlsConfig;
 use sovereign_net::{ErrorKind, LinkState, Net};
 
+use crate::inet::Script;
 use crate::mock::{ECHO_PORT, HTTPS_BODY, HTTPS_PORT, SimLink, TEST_HOST};
 use crate::policy::Policy;
 use crate::server::Server;
@@ -47,14 +59,23 @@ fn check(ok: bool, what: &str) -> Result<(), String> {
 /// DHCP lease, DNS lookup (and an answer too large for UDP, asked again
 /// over TCP), sinkholed name, denied port, TCP echo, TLS 1.3
 /// with a verified test certificate (and a refused one), HTTP over it; the
-/// sinkholed name and the denied port never reached the wire. Returns a
-/// summary line.
+/// sinkholed name and the denied port never reached the wire. Then the
+/// rest of what programs see: `localhost` relayed to the kernel's loopback
+/// (an echo on `127.0.0.1`), the DNS stub on a loopback port (UDP and
+/// TCP, the sinkhole as `NXDOMAIN`), and the `AF_INET` provider against a
+/// simulated kernel side (a TCP echo through the rings, port 53 and a
+/// denied port refused, a UDP echo). Returns a summary line.
 pub fn selftest(socket: &str) -> Result<String, String> {
     let stack = Stack::new(SimLink::default(), Policy::builtin());
     let mut server = Server::bind(socket, Some(stack)).map_err(|e| format!("bind @{socket}: {e}"))?;
+    let dns = server
+        .serve_dns(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .map_err(|e| format!("the DNS stub on 127.0.0.1: {e}"))?;
+    let (seat, script) = Script::new();
+    server.carry_for(Box::new(seat));
     // The net angel here, the client on a thread (the net angel's poller stays on this one).
     let name = socket.to_string();
-    let client = std::thread::spawn(move || run_client(&name));
+    let client = std::thread::spawn(move || run_client(&name, dns, &script));
     let mut log = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(60);
     while !client.is_finished() {
@@ -84,10 +105,152 @@ pub fn selftest(socket: &str) -> Result<String, String> {
     )?;
     check(!wire.syns.iter().any(|(_, p)| *p == 4317), "a SYN to a denied port went out")?;
     check(log.iter().any(|l| l.starts_with("DHCP lease 10.0.2.15/24")), "no lease log line")?;
+    check(
+        !wire.query_wire.is_empty() && !wire.queries.iter().any(|q| q.contains("doubleclick")),
+        "the stub's blocked name left",
+    )?;
+    check(log.iter().any(|l| l.starts_with("relayed the net angel (pid ")), "no relay log line")?;
+    check(
+        log.iter().any(|l| l.contains("refused pid 4242's connection to 10.0.2.10:53")),
+        "no log line for the refused port-53 connection",
+    )?;
     Ok(summary)
 }
 
-fn run_client(socket: &str) -> Result<String, String> {
+/// A DNS query for `name` (type A, recursion desired).
+fn dns_query(id: u16, name: &str) -> Vec<u8> {
+    let mut m = vec![(id >> 8) as u8, id as u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for l in name.split('.') {
+        m.push(l.len() as u8);
+        m.extend_from_slice(l.as_bytes());
+    }
+    m.extend_from_slice(&[0, 0, 1, 0, 1]);
+    m
+}
+
+/// The stub answers over UDP and TCP; a sinkholed name is `NXDOMAIN`.
+fn ask_stub(dns: SocketAddr) -> Result<(), String> {
+    let u = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("UDP socket: {e}"))?;
+    u.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    let ask = |id: u16, name: &str| -> Result<Vec<u8>, String> {
+        u.send_to(&dns_query(id, name), dns).map_err(|e| format!("stub send: {e}"))?;
+        let mut buf = [0u8; 1500];
+        let n = u.recv(&mut buf).map_err(|e| format!("stub answer for {name}: {e}"))?;
+        Ok(buf[..n].to_vec())
+    };
+    let labels = resolver::labels(TEST_HOST).ok_or("labels")?;
+    let a = ask(1, TEST_HOST)?;
+    check(
+        resolver::parse_reply(&a, 1, &labels, false) == Some(resolver::Reply::Addresses(vec![mock::SERVER])),
+        "the stub's UDP answer for the test host",
+    )?;
+    let blocked = ask(2, "ads.doubleclick.net")?;
+    check(blocked[3] & 0x0f == 3, "a sinkholed name was not NXDOMAIN at the stub")?;
+    let mut t = std::net::TcpStream::connect(dns).map_err(|e| format!("stub over TCP: {e}"))?;
+    t.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    t.write_all(&resolver::tcp_frame(&dns_query(3, TEST_HOST))).map_err(|e| e.to_string())?;
+    let mut len = [0u8; 2];
+    t.read_exact(&mut len).map_err(|e| format!("stub TCP answer: {e}"))?;
+    let mut msg = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    t.read_exact(&mut msg).map_err(|e| format!("stub TCP answer: {e}"))?;
+    check(
+        resolver::parse_reply(&msg, 3, &labels, true) == Some(resolver::Reply::Addresses(vec![mock::SERVER])),
+        "the stub's TCP answer for the test host",
+    )
+}
+
+/// `localhost` through the net angel reaches an echo on the kernel's
+/// loopback.
+fn relay_localhost(net: &Net) -> Result<(), String> {
+    let l = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback listener: {e}"))?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let echo = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut s, _) = l.accept()?;
+        let mut b = Vec::new();
+        s.read_to_end(&mut b)?;
+        s.write_all(&b)
+    });
+    let mut s = net.connect("localhost", port).map_err(|e| format!("relay to 127.0.0.1:{port}: {e}"))?;
+    s.write_all(b"over the kernel's loopback").map_err(|e| e.to_string())?;
+    s.shutdown_write().map_err(|e| e.to_string())?;
+    let mut back = Vec::new();
+    s.read_to_end(&mut back).map_err(|e| format!("relay read: {e}"))?;
+    let _ = echo.join();
+    check(back == b"over the kernel's loopback", "the relayed echo came back different")?;
+    // Nothing listens on the port any more: refused with the far end's words.
+    let e = net.connect("127.0.0.1", port).err().ok_or("a closed loopback port connected")?;
+    check(
+        e.kind() == Some(ErrorKind::Refused)
+            && e.to_string().contains(&sovereign_net::proto::refused(Ipv4Addr::LOCALHOST, port)),
+        "a closed loopback port: not refused with its reason",
+    )
+}
+
+/// Drive the simulated kernel side until `done` holds for what came back.
+fn await_commands(script: &Script, what: &str, done: impl Fn(&[Command]) -> bool) -> Result<Vec<Command>, String> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(&seen) {
+        if Instant::now() > deadline {
+            return Err(format!("provider: {what}: no answer in 10 s ({seen:?})"));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        seen.extend(script.commands());
+    }
+    Ok(seen)
+}
+
+/// The provider against a simulated kernel: refusals, a TCP echo through
+/// the rings, a UDP echo.
+fn carry(script: &Script) -> Result<(), String> {
+    script.socket(1, 4242, true, mock::SERVER, 53);
+    script.socket(2, 4242, true, mock::SERVER, 4317);
+    let seen = await_commands(script, "refusals", |c| c.len() >= 2)?;
+    check(seen.contains(&Command::Refused { sock: 1, err: errno::EACCES }), "port 53 not refused EACCES")?;
+    check(seen.contains(&Command::Refused { sock: 2, err: errno::ECONNREFUSED }), "a denied port not ECONNREFUSED")?;
+
+    script.socket(3, 4242, true, mock::SERVER, ECHO_PORT);
+    await_commands(script, "connect", |c| c.iter().any(|c| matches!(c, Command::Connected { sock: 3, .. })))?;
+    let data: Vec<u8> = (0..20_000u32).map(|i| (i % 249) as u8).collect();
+    let sent = script.program(3, |k| k.send(&data)).ok_or("socket 3")?;
+    check(sent == data.len(), "the transmit ring took less than 20 kB")?;
+    script.event(3, EventOp::Tx, 0);
+    let mut back = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while back.len() < data.len() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+        back.extend(script.program(3, SimKernel::recv).ok_or("socket 3")?);
+        script.event(3, EventOp::RxRoom, 0);
+    }
+    check(back == data, "the provider's TCP echo came back different")?;
+    script.event(3, EventOp::Close, 0);
+    await_commands(script, "release", |c| c.contains(&Command::Release(3)))?;
+
+    script.socket(4, 4242, false, Ipv4Addr::UNSPECIFIED, 0);
+    let ping =
+        sovereign_sdk::inet::Datagram { addr: mock::SERVER, port: mock::UDP_ECHO_PORT, payload: b"ping".to_vec() };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut sent = false;
+    let got = loop {
+        if Instant::now() > deadline {
+            return Err("provider: no UDP echo in 10 s".into());
+        }
+        // The region is the provider's once it took the OPEN.
+        if !sent && script.program(4, |k| k.send_datagram(&ping)) == Some(true) {
+            script.event(4, EventOp::Tx, 0);
+            sent = true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        if let Some(d) = script.program(4, SimKernel::recv_datagram).flatten() {
+            break d;
+        }
+    };
+    check(got == ping, "the provider's UDP echo came back different")?;
+    script.event(4, EventOp::Close, 0);
+    await_commands(script, "UDP release", |c| c.contains(&Command::Release(4))).map(|_| ())
+}
+
+fn run_client(socket: &str, dns: SocketAddr, script: &Script) -> Result<String, String> {
     let net = Net::at(socket);
     let start = Instant::now();
     let status = loop {
@@ -119,13 +282,12 @@ fn run_client(socket: &str) -> Result<String, String> {
     check(e.kind() == Some(ErrorKind::Blocked), "sinkholed name: not Blocked")?;
     let e = net.connect(TEST_HOST, 4317).err().ok_or("a denied port connected")?;
     check(e.kind() == Some(ErrorKind::Blocked), "denied port: not Blocked")?;
-    // localhost is answered here (RFC 6761); loopback waits on PUI-27.
-    check(net.resolve("localhost").ok() == Some(vec![std::net::Ipv4Addr::LOCALHOST]), "localhost: not 127.0.0.1")?;
-    let e = net.connect("localhost", 43117).err().ok_or("a loopback connection was made")?;
-    check(
-        e.kind() == Some(ErrorKind::Refused) && e.to_string().contains(sovereign_net::proto::LOOPBACK_REFUSED),
-        "loopback: not refused with its reason",
-    )?;
+    // localhost is answered here (RFC 6761) and relayed to the kernel's
+    // loopback.
+    check(net.resolve("localhost").ok() == Some(vec![Ipv4Addr::LOCALHOST]), "localhost: not 127.0.0.1")?;
+    relay_localhost(&net)?;
+    ask_stub(dns)?;
+    carry(script)?;
 
     let mut echo = net.connect(TEST_HOST, ECHO_PORT).map_err(|e| format!("echo connect: {e}"))?;
     let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
@@ -154,7 +316,7 @@ fn run_client(socket: &str) -> Result<String, String> {
     let st = net.status().map_err(|e| e.to_string())?;
     check(st.blocked >= 1, "the sinkhole counted nothing")?;
     Ok(format!(
-        "lease {}/24 in {lease_ms} ms, DNS (EDNS0 1232, TCP fallback), sinkhole, deny list, localhost, TCP echo {} bytes, TLS 1.3 HTTPS verified",
+        "lease {}/24 in {lease_ms} ms, DNS (EDNS0 1232, TCP fallback), sinkhole, deny list, localhost relayed to loopback, DNS stub (UDP, TCP), AF_INET provider (TCP and UDP echo, refusals), TCP echo {} bytes, TLS 1.3 HTTPS verified",
         mock::CLIENT,
         payload.len()
     ))

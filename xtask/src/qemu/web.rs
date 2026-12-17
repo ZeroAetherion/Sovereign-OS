@@ -125,9 +125,10 @@ fn session(mut s: UnixStream) -> std::io::Result<()> {
     let Request::Connect { host, port } = req else {
         return s.write_all(&refuse("the host stand-in only connects".into()));
     };
-    // As gabriel-net-angel answers a loopback connection (PUI-27).
-    if sovereign_net::proto::is_localhost(&host) || host.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback()) {
-        return s.write_all(&refuse(sovereign_net::proto::LOOPBACK_REFUSED.into()));
+    // As gabriel-net-angel answers the browser's loopback connection on the
+    // guest: relayed to the kernel's loopback, where nothing listens.
+    if let Some(ip) = sovereign_net::proto::loopback_host(&host) {
+        return s.write_all(&refuse(sovereign_net::proto::refused(ip, port)));
     }
     let Some((addr, service)) = route(&host, port) else {
         return s.write_all(&refuse(format!("{host}:{port} is not a test service")));

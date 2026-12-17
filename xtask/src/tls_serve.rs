@@ -126,7 +126,7 @@ mod tests {
     /// The stand-in sign-in end to end on the host: the consent page from
     /// `web-serve`, then the code exchanged with `tls-serve` over a real
     /// socket in TLS 1.3 against the TEST-ONLY CA, as the guest's client
-    /// will once it has loopback (PUI-27).
+    /// does through the kernel's loopback.
     #[test]
     fn token_endpoint_over_tls() {
         use sovereign_net::testing::{CA_DER, HOST};

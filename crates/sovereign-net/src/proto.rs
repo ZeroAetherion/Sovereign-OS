@@ -354,12 +354,22 @@ pub fn is_localhost(name: &str) -> bool {
     lower == "localhost" || lower.ends_with(".localhost")
 }
 
-/// Why a connection to `127.0.0.0/8` is refused (`ErrorKind::Refused`):
-/// Aetherion has no `AF_INET` loopback yet (PUI-27,
-/// ZeroAetherion/Aetherion#29), so nothing on this machine listens there.
-/// The host stand-ins of the smoke test answer with the same words.
-// TODO(PUI-27): relay loopback connections to the kernel's AF_INET.
-pub const LOOPBACK_REFUSED: &str = "nothing listens on this machine's loopback yet (Aetherion PUI-27)";
+/// The loopback address `host` names, if it names one: `localhost` (and
+/// names under `.localhost`, RFC 6761) or a literal of `127.0.0.0/8`. A
+/// DNS answer never leads into loopback: only these do.
+pub fn loopback_host(host: &str) -> Option<Ipv4Addr> {
+    if is_localhost(host) {
+        return Some(Ipv4Addr::LOCALHOST);
+    }
+    host.parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_loopback)
+}
+
+/// Why a connection was refused (`ErrorKind::Refused`) when the far end
+/// answered it with a reset: the words the net angel and the smoke test's
+/// host stand-ins both use.
+pub fn refused(addr: Ipv4Addr, port: u16) -> String {
+    format!("{addr}:{port} refused the connection")
+}
 
 impl Request {
     /// The frame.
@@ -547,6 +557,17 @@ mod tests {
         for no in ["localhost.evil.example", "notlocalhost", "local", ""] {
             assert!(!is_localhost(no), "{no}");
         }
+    }
+
+    #[test]
+    fn loopback_hosts() {
+        assert_eq!(loopback_host("localhost"), Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(loopback_host("app.localhost."), Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(loopback_host("127.0.0.53"), Some(Ipv4Addr::new(127, 0, 0, 53)));
+        for no in ["10.0.2.100", "128.0.0.1", "localhost.evil.example", "::1", "example.com", ""] {
+            assert_eq!(loopback_host(no), None, "{no}");
+        }
+        assert_eq!(refused(Ipv4Addr::LOCALHOST, 8080), "127.0.0.1:8080 refused the connection");
     }
 
     #[test]

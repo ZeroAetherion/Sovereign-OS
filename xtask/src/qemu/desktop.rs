@@ -1698,8 +1698,8 @@ const SIGNIN_REDIRECT: &str = "127.0.0.1:8085/?state=smoke&code=x";
 /// 4. A loopback sign-in redirect typed into an ordinary tab (not one
 ///    Sovereign AI opened for its own sign-in) is not captured: it loads as
 ///    a top-level navigation, as `claude`'s redirect will, and fails with
-///    the net angel's reason (nothing listens on loopback before PUI-27),
-///    its query never logged.
+///    the kernel's answer: the net angel relays it to the kernel's
+///    loopback, where nothing listens on that port; its query never logged.
 ///
 /// Returns the window title.
 fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: &str) -> Result<String> {
@@ -1845,7 +1845,7 @@ fn browser_m4_steps(s: &mut Smoke, ds: &mut Session, screen: (u32, u32), typed: 
     ds.m.browser_show(&loopback)?;
     ds.expect_screen(s, "browser-loopback")?;
     println!(
-        "xtask: smoke  browser: the assistant read the page and opened a tab (approved), two panes, a loopback redirect loaded top level and refused by the net angel (PUI-27): all matched host renders"
+        "xtask: smoke  browser: the assistant read the page and opened a tab (approved), two panes, a loopback redirect loaded top level, relayed to the kernel's loopback and refused there: all matched host renders"
     );
     Ok(if loopback.title.is_empty() { web::TITLE.to_string() } else { loopback.title.clone() })
 }

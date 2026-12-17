@@ -15,7 +15,7 @@
 //!   a real server does; over TCP (served by the server host, which also
 //!   holds `10.0.2.3`) it goes out whole;
 //! * the server host [`SERVER`] (its own smoltcp stack) runs a TCP echo
-//!   service on [`ECHO_PORT`] and a TLS 1.3 HTTPS server on [`HTTPS_PORT`]
+//!   service on [`ECHO_PORT`], a UDP echo on [`UDP_ECHO_PORT`] and a TLS 1.3 HTTPS server on [`HTTPS_PORT`]
 //!   with the test certificate (`sovereign_net::testing`), answering any
 //!   request with [`HTTPS_BODY`];
 //! * nothing lies beyond the router: packets for outside addresses are
@@ -28,7 +28,7 @@ use std::net::Ipv4Addr;
 use rustls::ServerConnection;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, ChecksumCapabilities, Device, DeviceCapabilities, Medium};
-use smoltcp::socket::tcp;
+use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, DhcpMessageType, DhcpPacket, DhcpRepr, EthernetAddress, EthernetFrame,
@@ -50,6 +50,8 @@ pub const CLIENT: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 pub const TEST_HOST: &str = sovereign_net::testing::HOST;
 /// TCP echo service.
 pub const ECHO_PORT: u16 = 7;
+/// UDP echo service.
+pub const UDP_ECHO_PORT: u16 = 7;
 /// TLS 1.3 HTTPS service.
 pub const HTTPS_PORT: u16 = 443;
 /// What the HTTPS service answers.
@@ -136,6 +138,7 @@ struct ServerHost {
     iface: Interface,
     sockets: SocketSet<'static>,
     echo: Vec<SocketHandle>,
+    udp_echo: SocketHandle,
     https: Vec<(SocketHandle, Option<Https>)>,
     /// DNS over TCP on `DNS_SERVER:53`: each socket's bytes so far.
     dns: Vec<(SocketHandle, Vec<u8>)>,
@@ -162,12 +165,19 @@ impl ServerHost {
         });
         let mut sockets = SocketSet::new(Vec::new());
         let echo = (0..pool).map(|_| sockets.add(tcp_socket())).collect();
+        let mut u = udp::Socket::new(
+            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8 * 1500]),
+            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 8], vec![0; 8 * 1500]),
+        );
+        #[allow(clippy::expect_used)]
+        u.bind(UDP_ECHO_PORT).expect("a fresh socket binds");
+        let udp_echo = sockets.add(u);
         let https = (0..pool).map(|_| (sockets.add(tcp_socket()), None)).collect();
         let dns = (0..POOL).map(|_| (sockets.add(tcp_socket()), Vec::new())).collect();
         let mut names = vec![(TEST_HOST.to_string(), SERVER)];
         names.extend((1..=MANY_COUNT).map(|i| (MANY_HOST.to_string(), Ipv4Addr::new(10, 0, 3, i))));
         let epoch = std::time::Instant::now();
-        let mut host = Self { dev, iface, sockets, echo, https, dns, names, tcp_queries: 0, epoch };
+        let mut host = Self { dev, iface, sockets, echo, udp_echo, https, dns, names, tcp_queries: 0, epoch };
         host.serve();
         host
     }
@@ -185,6 +195,13 @@ impl ServerHost {
 
     fn serve(&mut self) -> bool {
         let mut busy = false;
+        let u = self.sockets.get_mut::<udp::Socket>(self.udp_echo);
+        while u.can_send() {
+            let Ok((data, meta)) = u.recv() else { break };
+            let (data, to) = (data.to_vec(), meta.endpoint);
+            let _ = u.send_slice(&data, to);
+            busy = true;
+        }
         for i in 0..self.echo.len() {
             busy |= self.serve_echo(self.echo[i]);
             let (h, mut session) = (self.https[i].0, self.https[i].1.take());

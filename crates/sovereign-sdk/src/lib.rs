@@ -28,6 +28,8 @@
 //!   of its own session, and ending that whole session.
 //! * [`net`]: `/dev/aetherion-net`: NICs, the kernel's blackhole rules and
 //!   raw-frame lanes.
+//! * [`inet`]: `/dev/aetherion-inet`: the network provider's seat (events,
+//!   commands and each carried socket's shared rings).
 //! * [`caps`]: the kernel capabilities this process holds
 //!   (`PR_AETHERION_CAPS`): list, drop, scope its children.
 //! * [`data`]: `/dev/aetherion-data`: the encrypted `/data` volume's
@@ -63,6 +65,7 @@ pub mod console;
 pub mod data;
 pub mod drm;
 pub mod evdev;
+pub mod inet;
 pub mod net;
 pub mod poll;
 pub mod power;

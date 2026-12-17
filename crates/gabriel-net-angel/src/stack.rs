@@ -57,6 +57,17 @@ const RETRY_AFTER: Duration = Duration::from_secs(1);
 /// The most bytes read from a DNS server over TCP (one message and its
 /// length).
 const DNS_TCP_MAX: usize = 2 + 65535;
+/// Most UDP sockets carried for programs at once (`/dev/aetherion-inet`).
+pub const MAX_UDP: usize = 64;
+/// The largest UDP payload sent: one unfragmented IPv4 packet on a
+/// 1500-byte MTU (Aetherion's mesh drops fragments).
+pub const MAX_UDP_PAYLOAD: usize = 1500 - 20 - 8;
+/// Datagrams a carried UDP socket buffers each way.
+const UDP_PACKETS: usize = 16;
+/// The detail of a name that exists but has no IPv4 address.
+pub const NO_ADDRESS: &str = "no IPv4 address";
+/// The detail of a name that does not exist.
+pub const NO_SUCH_NAME: &str = "no such name";
 /// A refusal or failure: why, and detail for people.
 pub type Refusal = (ErrorKind, String);
 
@@ -122,6 +133,8 @@ pub struct Stack<L: FrameLink> {
     sockets: SocketSet<'static>,
     dhcp: SocketHandle,
     tcp: Vec<SocketHandle>,
+    /// UDP sockets carried for programs.
+    udp: Vec<SocketHandle>,
     lease: Option<Lease>,
     policy: Policy,
     blocked: u32,
@@ -172,6 +185,7 @@ impl<L: FrameLink> Stack<L> {
             sockets,
             dhcp,
             tcp: Vec::new(),
+            udp: Vec::new(),
             lease: None,
             policy,
             blocked: 0,
@@ -691,10 +705,8 @@ impl<L: FrameLink> Stack<L> {
         if port == 0 {
             return Err((ErrorKind::BadRequest, "port 0".into()));
         }
-        // TODO(PUI-27): a loopback connection goes to the kernel's AF_INET.
-        if ip.is_loopback() {
-            return Err((ErrorKind::Refused, sovereign_net::proto::LOOPBACK_REFUSED.into()));
-        }
+        // Loopback is the kernel's (the server relays `localhost` there);
+        // the deny list refuses 127.0.0.0/8 here, so no DNS answer leads in.
         if let Err(why) = self.policy.check_endpoint(ip, port) {
             self.log.push(format!("refused {ip}:{port}: {why}"));
             return Err((ErrorKind::Blocked, why));
@@ -749,6 +761,57 @@ impl<L: FrameLink> Stack<L> {
         self.sockets.get_mut::<tcp::Socket>(h)
     }
 
+    /// The leased address, if any.
+    pub fn address(&self) -> Option<Ipv4Addr> {
+        self.lease.as_ref().map(|l| l.address.address())
+    }
+
+    /// The rules the stack enforces.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// A TCP connection's local port (0 before it has one).
+    pub fn tcp_local_port(&mut self, h: SocketHandle) -> u16 {
+        self.tcp(h).local_endpoint().map_or(0, |e| e.port)
+    }
+
+    /// A UDP socket for a program's datagrams, bound to a fresh local
+    /// port. At most [`MAX_UDP`] at once.
+    pub fn open_udp(&mut self) -> Result<SocketHandle, Refusal> {
+        self.up()?;
+        if self.udp.len() >= MAX_UDP {
+            return Err((ErrorKind::Busy, "too many UDP sockets".into()));
+        }
+        let rx = udp::PacketBuffer::new(
+            vec![udp::PacketMetadata::EMPTY; UDP_PACKETS],
+            vec![0; UDP_PACKETS * MAX_UDP_PAYLOAD],
+        );
+        let tx = udp::PacketBuffer::new(
+            vec![udp::PacketMetadata::EMPTY; UDP_PACKETS],
+            vec![0; UDP_PACKETS * MAX_UDP_PAYLOAD],
+        );
+        let mut sock = udp::Socket::new(rx, tx);
+        let port = self.take_port();
+        sock.bind(port).map_err(|e| (ErrorKind::BadRequest, format!("UDP socket: {e}")))?;
+        let h = self.sockets.add(sock);
+        self.udp.push(h);
+        Ok(h)
+    }
+
+    /// A program's UDP socket.
+    pub fn udp(&mut self, h: SocketHandle) -> &mut udp::Socket<'static> {
+        self.sockets.get_mut::<udp::Socket>(h)
+    }
+
+    /// Forget a program's UDP socket.
+    pub fn release_udp(&mut self, h: SocketHandle) {
+        if let Some(i) = self.udp.iter().position(|x| *x == h) {
+            self.udp.swap_remove(i);
+            self.sockets.remove(h);
+        }
+    }
+
     /// Forget a TCP connection (reset it if it is still open).
     pub fn release(&mut self, h: SocketHandle) {
         if let Some(i) = self.tcp.iter().position(|x| *x == h) {
@@ -769,8 +832,8 @@ impl<L: FrameLink> Stack<L> {
 fn answer(reply: Reply) -> Result<Vec<Ipv4Addr>, Refusal> {
     match reply {
         Reply::Addresses(a) => Ok(a),
-        Reply::NoSuchName => Err((ErrorKind::NotFound, "no such name".into())),
-        Reply::NoAddress => Err((ErrorKind::NotFound, "no IPv4 address".into())),
+        Reply::NoSuchName => Err((ErrorKind::NotFound, NO_SUCH_NAME.into())),
+        Reply::NoAddress => Err((ErrorKind::NotFound, NO_ADDRESS.into())),
         Reply::Truncated => Err((ErrorKind::NotFound, "a truncated DNS answer".into())),
         Reply::Failed(rcode) => Err((ErrorKind::NotFound, format!("the DNS server failed (RCODE {rcode})"))),
     }

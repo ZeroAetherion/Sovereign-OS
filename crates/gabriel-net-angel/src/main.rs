@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: MPL-2.0
 //! `/bin/gabriel-net-angel`: Gabriel's network Angel (`/etc/angels/gabriel-net.angel`):
-//! serve the network on `@sovereign/net-1`.
+//! serve the network on `@sovereign/net-1`, carry programs' `AF_INET`
+//! sockets as Aetherion's provider (`/dev/aetherion-inet`, when init opened
+//! the capability for it) and answer their DNS questions on
+//! `127.0.0.53:53`.
 //!
 //! `--selftest` runs the whole path (DHCP, DNS, sinkhole, TCP, TLS 1.3) on
 //! a simulated LAN inside the process, through a real socket.
@@ -17,6 +20,7 @@ use gabriel_net_angel::link::{FrameLink, NoLink};
 use gabriel_net_angel::policy::{self, Policy};
 use gabriel_net_angel::server::Server;
 use gabriel_net_angel::stack::Stack;
+use gabriel_net_angel::stub;
 use sovereign_sdk::net::{NetDevice, NicInfo};
 
 const NAME: &str = "gabriel-net-angel";
@@ -72,6 +76,7 @@ fn serve() -> io::Result<()> {
             say!("no network link ({why}); serving offline");
             let mut server = Server::<NoLink>::bind(socket, None)?;
             server.set_offline_reason(&why);
+            serve_dns(&mut server);
             return run(&mut server, |_| None);
         }
     };
@@ -82,6 +87,7 @@ fn serve() -> io::Result<()> {
             say!("no network link ({why}); serving offline");
             let mut server = Server::<NoLink>::bind(socket, None)?;
             server.set_offline_reason(&why);
+            serve_dns(&mut server);
             return run(&mut server, |_| None);
         }
     };
@@ -96,7 +102,28 @@ fn serve() -> io::Result<()> {
     let stack = Stack::new(link, policy());
     let mut server = Server::bind(socket, Some(stack))?;
     server.watch_lane()?;
+    match sovereign_sdk::inet::Provider::open() {
+        Ok(p) => {
+            server.serve_inet(p)?;
+            say!(
+                "AF_INET provider registered ({}): programs' sockets beyond loopback pass the deny list",
+                sovereign_sdk::inet::DEVICE
+            )
+        }
+        Err(e) => {
+            say!("AF_INET provider not registered ({}: {e}); programs reach loopback only", sovereign_sdk::inet::DEVICE)
+        }
+    }
+    serve_dns(&mut server);
     run(&mut server, |s| s.stack().and_then(|st| st.link().take_failure()))
+}
+
+/// The DNS stub programs ask (`/etc/resolv.conf`).
+fn serve_dns<L: FrameLink>(server: &mut Server<L>) {
+    match server.serve_dns(stub::ADDRESS) {
+        Ok(at) => say!("DNS stub on {at} (UDP and TCP): the sinkhole and the blocklist apply to programs' lookups"),
+        Err(e) => say!("DNS stub not serving on {} ({e}); programs' lookups fail", stub::ADDRESS),
+    }
 }
 
 /// The built-in rules, the ad/tracker blocklist and the owner's own list.

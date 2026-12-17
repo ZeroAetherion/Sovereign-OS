@@ -3,7 +3,8 @@
 //! Waiting on several event sources at once (`epoll`).
 //!
 //! Sources are SDK types ([`crate::drm::Card`], [`crate::evdev::Device`],
-//! [`crate::unix::Listener`], [`crate::unix::Stream`]) registered with a
+//! [`crate::unix::Listener`], [`crate::unix::Stream`], ...) or the standard
+//! library's `AF_INET` sockets, registered with a
 //! caller-chosen token; [`Poller::wait`] returns the tokens that are ready
 //! (readable, or writable for sources watched with
 //! [`Poller::watch_writable`]). The trait that yields a source's file
@@ -26,6 +27,27 @@ pub(crate) mod sealed {
 
 /// Something a [`Poller`] can watch for readability.
 pub trait Pollable: sealed::Source {}
+
+// The standard library's sockets already own their descriptors in the
+// open; watching them hands nothing out.
+impl sealed::Source for std::net::UdpSocket {
+    fn source_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.as_fd()
+    }
+}
+impl Pollable for std::net::UdpSocket {}
+impl sealed::Source for std::net::TcpListener {
+    fn source_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.as_fd()
+    }
+}
+impl Pollable for std::net::TcpListener {}
+impl sealed::Source for std::net::TcpStream {
+    fn source_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.as_fd()
+    }
+}
+impl Pollable for std::net::TcpStream {}
 
 /// An epoll instance.
 pub struct Poller {

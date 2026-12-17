@@ -18,6 +18,8 @@
 //! * [`map`]: `mmap(MAP_SHARED)` of DRM dumb buffers and surface memfds;
 //! * [`net`]: `/dev/aetherion-net` ioctls and a raw lane's shared rings and
 //!   slots (written by the kernel: copied in and out, never borrowed);
+//! * [`inet`]: a `/dev/aetherion-inet` socket region (atomic indices,
+//!   ring bytes copied in and out);
 //! * [`aetherion`]: `prctl(PR_AETHERION_CAPS)` (a raw x86-64 `syscall`:
 //!   rustix has no generic `prctl`) and the `'P'` directory-snapshot
 //!   ioctls;
@@ -39,6 +41,7 @@
 pub(crate) mod aetherion;
 pub(crate) mod drm;
 pub(crate) mod evdev;
+pub(crate) mod inet;
 pub(crate) mod map;
 pub(crate) mod net;
 pub(crate) mod probe;

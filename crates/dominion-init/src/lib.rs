@@ -32,9 +32,11 @@
 //! `Logs` scope to nothing and opens it, READ | WRITE, just for the fork of
 //! an Angel in [`LOGS_WRITERS`] ([`logs_scope`]). Aetherion v4.2's kernel
 //! log (`/dev/kmsg`, kind 13) is gated the same way: only an Angel in
-//! [`KERNEL_LOG_READERS`] reads it ([`kernel_log_scope`]). And no child may
-//! register as the `/dev/aetherion-inet` network provider (kind 12): every
-//! one of them would otherwise inherit the right ([`GATED`]).
+//! [`KERNEL_LOG_READERS`] reads it ([`kernel_log_scope`]). And only an
+//! Angel in [`INET_PROVIDERS`] (Gabriel's net angel) may register as the
+//! `/dev/aetherion-inet` network provider (kind 12,
+//! [`inet_provider_scope`]): every child would otherwise inherit the right
+//! ([`GATED`]).
 //!
 //! An encrypted `/data` on the boot stick (`SOVDATA`, kind 14) can be
 //! unlocked only by a process the kernel starts: init asks for its
@@ -65,10 +67,17 @@ pub const LOGS_WRITERS: [&str; 1] = ["raphael-flight"];
 /// `dmesg_restrict` keeps the log from ordinary programs.
 pub const KERNEL_LOG_READERS: [&str; 1] = ["raphael-flight"];
 
+/// The Angels that may register as Aetherion's `AF_INET` provider
+/// (`/dev/aetherion-inet`, Aetherion v4.2, capability kind 12, EXECUTE):
+/// Gabriel's net angel, which carries every program's socket beyond
+/// loopback under its deny list. The kernel takes one provider at a time;
+/// any other program holding the right could take the seat first.
+pub const INET_PROVIDERS: [&str; 1] = ["gabriel-net"];
+
 /// The capability kinds init closes in its child scope at start and opens
 /// only around the fork of a program allowed them ([`child_scope`]): the
-/// boot stick's record files, the `/dev/aetherion-inet` provider role (no
-/// program of Sovereign OS serves it yet) and the kernel log.
+/// boot stick's record files, the `/dev/aetherion-inet` provider role and
+/// the kernel log.
 pub const GATED: [sovereign_sdk::caps::Kind; 3] =
     [sovereign_sdk::caps::Kind::Logs, sovereign_sdk::caps::Kind::InetProvider, sovereign_sdk::caps::Kind::KernelLog];
 
@@ -79,6 +88,16 @@ pub fn child_scope(kind: sovereign_sdk::caps::Kind, angel: Option<&str>) -> u8 {
     match kind {
         Kind::Logs => logs_scope(angel),
         Kind::KernelLog => kernel_log_scope(angel),
+        Kind::InetProvider => inet_provider_scope(angel),
+        _ => 0,
+    }
+}
+
+/// The `InetProvider` rights a child of init may hold: EXECUTE (register)
+/// for an Angel named in [`INET_PROVIDERS`], nothing for any other program.
+pub fn inet_provider_scope(angel: Option<&str>) -> u8 {
+    match angel {
+        Some(name) if INET_PROVIDERS.contains(&name) => sovereign_sdk::caps::EXECUTE,
         _ => 0,
     }
 }
@@ -389,12 +408,16 @@ mod tests {
 
     #[test]
     fn gated_kinds_open_only_for_their_angels() {
-        use sovereign_sdk::caps::{Kind, READ, WRITE};
+        use sovereign_sdk::caps::{EXECUTE, Kind, READ, WRITE};
         assert_eq!(GATED.map(Kind::code), [11, 12, 13]);
         assert_eq!(child_scope(Kind::KernelLog, Some("raphael-flight")), READ);
         assert_eq!(child_scope(Kind::Logs, Some("raphael-flight")), READ | WRITE);
-        for who in [Some("raphael-flight"), Some("gabriel-net"), Some("uriel-index"), None] {
+        assert_eq!(child_scope(Kind::InetProvider, Some("gabriel-net")), EXECUTE);
+        for who in [Some("raphael-flight"), Some("gabriel-net-angel"), Some("uriel-index"), Some(""), None] {
             assert_eq!(child_scope(Kind::InetProvider, who), 0, "{who:?}");
+        }
+        for kind in [Kind::Logs, Kind::KernelLog] {
+            assert_eq!(child_scope(kind, Some("gabriel-net")), 0, "{kind:?}");
         }
         for other in [Some("gabriel-net"), Some("uriel-index"), Some("raphael-flight-angel"), Some(""), None] {
             assert_eq!(child_scope(Kind::KernelLog, other), 0, "{other:?}");

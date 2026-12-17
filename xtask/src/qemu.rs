@@ -555,6 +555,8 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str, pcr8: &str) -> Result {
         "gabriel-net-angel: using NIC ",
         "gabriel-net-angel: DHCP lease 10.0.2.15/24",
         "gabriel-net-angel: link configured: address 10.0.2.15",
+        "gabriel-net-angel: AF_INET provider registered (/dev/aetherion-inet)",
+        "gabriel-net-angel: DNS stub on 127.0.0.53:53 (UDP and TCP)",
         "sovereign-ai: kernel capabilities: kept ",
     ] {
         if !text.contains(want) {
@@ -701,7 +703,11 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // are the kernel's.
     s.step(
         "gabriel-net-angel --selftest",
-        &[text("gabriel-net-angel: selftest ok: lease 10.0.2.15/24"), text("DNS (EDNS0 1232, TCP fallback)")],
+        &[
+            text("gabriel-net-angel: selftest ok: lease 10.0.2.15/24"),
+            text("DNS (EDNS0 1232, TCP fallback)"),
+            text("localhost relayed to loopback, DNS stub (UDP, TCP), AF_INET provider (TCP and UDP echo, refusals)"),
+        ],
     )?;
     net_steps(s)?;
     browser_steps(s)?;
@@ -952,6 +958,43 @@ fn headless(s: &mut Smoke, screen: (u32, u32), address: &str, options: &str) -> 
     Ok(())
 }
 
+/// What a program that knows nothing of `sovereign-net` sees (Aetherion
+/// v4.2.0's `AF_INET`): the C library's resolver asks the net angel's stub
+/// on `127.0.0.53` (a `.localhost` name it answers itself, a blocklisted
+/// name `NXDOMAIN`), a plain `std::net::TcpStream` to the echo goes through
+/// the kernel to the net angel as its provider (the local end is the
+/// lease), a denied port is `ECONNREFUSED` and port 53 anywhere but the
+/// stub `EACCES`; and the net angel relays `localhost` only for the
+/// browser and the assistant.
+fn inet_steps(s: &mut Smoke) -> Result {
+    s.step("nettest inet-resolve smoke.localhost", &[line("nettest: inet-resolved smoke.localhost: 127.0.0.1")])?;
+    s.step(
+        "nettest inet-resolve ads.taboola.com",
+        &[text("nettest: inet-resolve ads.taboola.com: failed to lookup address information")],
+    )?;
+    s.step(
+        &format!("nettest inet {ECHO_ADDR} 7 100000"),
+        &[text(&format!("nettest: inet echo 100000 bytes intact to {ECHO_ADDR}:7 from 10.0.2.15:"))],
+    )?;
+    let from = s.log.len();
+    s.step(
+        &format!("nettest inet {ECHO_ADDR} 4317 1"),
+        &[text(&format!("nettest: inet {ECHO_ADDR}:4317: Connection refused (os error 111)"))],
+    )?;
+    s.wait_for(
+        from,
+        &[text("gabriel-net-angel: refused pid "), text(&format!("'s connection to {ECHO_ADDR}:4317: "))],
+        Duration::from_secs(20),
+        "the provider's refusal of a denied port",
+    )?;
+    s.step("nettest inet 10.0.2.3 53 1", &[text("nettest: inet 10.0.2.3:53: Permission denied (os error 13)")])?;
+    s.step(
+        "nettest connect localhost 1",
+        &[text("nettest: connect localhost:1: Blocked (/bin/nettest reaches loopback itself")],
+    )?;
+    Ok(())
+}
+
 /// Live networking: `gabriel-net-angel` (Gabriel's network Angel) on a raw lane of
 /// `/dev/aetherion-net` over the virtio NIC and QEMU's user-mode network.
 fn net_steps(s: &mut Smoke) -> Result {
@@ -989,6 +1032,7 @@ fn net_steps(s: &mut Smoke) -> Result {
             "kernel policy: {total} rules, {builtin} built-in; expected 5+ built-in and the net angel's 5"
         ));
     }
+    inet_steps(s)?;
     // Nothing the net angel sent was refused by the kernel (no IPv6, no malformed
     // frame) or lost.
     let from = s.log.len();
@@ -1195,8 +1239,8 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
 
 /// init's line closing the kernel log (kind 13) and the inet provider role
 /// (kind 12) for its children (Aetherion v4.2.0).
-const KERNEL_LOG_SCOPED: &str = "dominion-init: kernel log: /dev/kmsg readable only by raphael-flight; no program may \
-                                 register as the /dev/aetherion-inet provider";
+const KERNEL_LOG_SCOPED: &str = "dominion-init: kernel log: /dev/kmsg readable only by raphael-flight; only gabriel-net \
+                                 may register as the /dev/aetherion-inet provider";
 
 /// init's line before it asks for the `/data` passphrase.
 const DATA_LOCKED: &str = "dominion-init: /data: SOVDATA holds an encrypted volume; type its passphrase to unlock it";

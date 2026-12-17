@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use dominion_init::data::{self as data_volume, Answer};
 use dominion_init::{
-    Angel, CHILD_ENV, Decision, GATED, KERNEL_LOG_READERS, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session,
-    Supervisor, Why, child_scope, first_session,
+    Angel, CHILD_ENV, Decision, GATED, INET_PROVIDERS, KERNEL_LOG_READERS, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER,
+    PROGRAMS, Session, Supervisor, Why, child_scope, first_session,
 };
 use sovereign_choir::{Archangel, ArchangelSpec, Choir, MANIFEST_DIR, STATUS_PATH, status};
 use sovereign_sdk::caps::{self, Kind};
@@ -231,8 +231,8 @@ fn scope_records() {
     }
 }
 
-/// Give no child the kernel log (`/dev/kmsg`; [`child_scope`] opens it for
-/// the readers' forks) and no child the `/dev/aetherion-inet` provider role.
+/// Give no child the kernel log (`/dev/kmsg`) or the `/dev/aetherion-inet`
+/// provider role; [`child_scope`] opens each for its own Angels' forks.
 fn scope_kernel() {
     let mut failed = Vec::new();
     for kind in [Kind::KernelLog, Kind::InetProvider] {
@@ -242,8 +242,9 @@ fn scope_kernel() {
     }
     if failed.is_empty() {
         log!(
-            "kernel log: /dev/kmsg readable only by {}; no program may register as the /dev/aetherion-inet provider",
-            KERNEL_LOG_READERS.join(", ")
+            "kernel log: /dev/kmsg readable only by {}; only {} may register as the /dev/aetherion-inet provider",
+            KERNEL_LOG_READERS.join(", "),
+            INET_PROVIDERS.join(", ")
         );
     } else {
         log!("warning: cannot scope the kernel log and the inet provider for children: {}", failed.join(", "));

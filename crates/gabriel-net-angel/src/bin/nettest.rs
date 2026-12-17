@@ -11,6 +11,10 @@
 //! nettest http HOST PORT PATH [--out F]  plain HTTP GET (body size and checksum; the body to F)
 //! nettest https HOST PORT NAME PATH      HTTP GET over TLS 1.3, certificate checked for NAME
 //!                                        against the TEST-ONLY CA (sovereign-net testing)
+//! nettest inet-resolve NAME              the addresses of NAME as any program gets them
+//!                                        (the C library: /etc/hosts, then the DNS stub on 127.0.0.53)
+//! nettest inet HOST PORT BYTES           `echo` through the kernel's AF_INET (std::net): beyond
+//!                                        loopback the net angel carries it as Aetherion's provider
 //! nettest policy                         the kernel's blackhole rules (/dev/aetherion-net)
 //! nettest test-ca DIR ADDR               write the TEST-ONLY CA (DIR/ca.pem) and a hosts file
 //!                                        (DIR/hosts) naming its server at ADDR, for other programs
@@ -29,7 +33,7 @@ use sovereign_net::tls::TlsConfig;
 use sovereign_net::{LinkState, Net, Status};
 use sovereign_sdk::net::NetDevice;
 
-const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | http HOST PORT PATH [--out FILE] | https HOST PORT NAME PATH | policy | test-ca DIR ADDR";
+const USAGE: &str = "usage: nettest status [--wait S] | resolve NAME | connect HOST PORT | echo HOST PORT BYTES | http HOST PORT PATH [--out FILE] | https HOST PORT NAME PATH | inet-resolve NAME | inet HOST PORT BYTES | policy | test-ca DIR ADDR";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,6 +64,11 @@ fn main() -> ExitCode {
         ["https", host, port, name, path] => match port.parse() {
             Ok(port) => https(host, port, name, path),
             Err(_) => return usage(),
+        },
+        ["inet-resolve", name] => inet_resolve(name),
+        ["inet", host, port, bytes] => match (port.parse(), bytes.parse()) {
+            (Ok(port), Ok(bytes)) => inet(host, port, bytes),
+            _ => return usage(),
         },
         ["policy"] => policy(),
         ["test-ca", dir, addr] => match addr.parse::<std::net::Ipv4Addr>() {
@@ -184,6 +193,66 @@ fn connect(host: &str, port: u16) -> Result<(), Failure> {
         }
         Err(e) => Err(refused(&format!("connect {host}:{port}"), &e)),
     }
+}
+
+/// The addresses of `host:port` from the C library's resolver (as a
+/// foreign program gets them); the error printed as a refusal.
+fn libc_resolve(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, Failure> {
+    use std::net::ToSocketAddrs;
+    match (host, port).to_socket_addrs() {
+        Ok(addrs) => Ok(addrs.filter(std::net::SocketAddr::is_ipv4).collect()),
+        Err(e) => {
+            say(&format!("inet-resolve {host}: {e}"));
+            Err(Failure::Refused)
+        }
+    }
+}
+
+fn inet_resolve(name: &str) -> Result<(), Failure> {
+    let addrs = libc_resolve(name, 0)?;
+    let list: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
+    say(&format!("inet-resolved {name}: {}", list.join(" ")));
+    Ok(())
+}
+
+/// `echo` over a plain `std::net::TcpStream`: the kernel's `AF_INET`, and
+/// beyond loopback the net angel as its provider.
+fn inet(host: &str, port: u16, bytes: usize) -> Result<(), Failure> {
+    const CHUNK: usize = 16 * 1024;
+    let addr = *libc_resolve(host, port)?.first().ok_or("no IPv4 address")?;
+    let mut s = match std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(20)) {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("inet {addr}: {e}"));
+            return Err(Failure::Refused);
+        }
+    };
+    let local = s.local_addr().map_err(|e| format!("local address: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(20))).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let mut back = vec![0u8; CHUNK];
+    let mut done = 0;
+    while done < bytes {
+        let n = CHUNK.min(bytes - done);
+        let out: Vec<u8> = (done..done + n).map(pattern).collect();
+        s.write_all(&out).map_err(|e| format!("inet write: {e}"))?;
+        s.read_exact(&mut back[..n]).map_err(|e| format!("inet read: {e}"))?;
+        if back[..n] != out[..] {
+            return Err(format!("inet: bytes {done}..{} came back different", done + n).into());
+        }
+        done += n;
+    }
+    s.shutdown(std::net::Shutdown::Write).map_err(|e| format!("inet shutdown: {e}"))?;
+    let mut rest = Vec::new();
+    s.read_to_end(&mut rest).map_err(|e| format!("inet read to end: {e}"))?;
+    if !rest.is_empty() {
+        return Err(format!("inet: {} bytes too many came back", rest.len()).into());
+    }
+    say(&format!(
+        "inet echo {bytes} bytes intact to {addr} from {local} in {} ms (AF_INET)",
+        start.elapsed().as_millis()
+    ));
+    Ok(())
 }
 
 /// Byte `i` of the test pattern.
