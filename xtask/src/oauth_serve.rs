@@ -43,14 +43,11 @@ pub const EXPIRES_IN: u32 = 3600;
 /// TEST-ONLY: the key of the codes' MAC (a stand-in, never a real secret).
 const KEY: &[u8] = b"TEST-ONLY sovereign-os stand-in OAuth server";
 
-/// The smoke test runs the stand-in CLI with a fixed port, `state` and
-/// verifier (RFC 7636's example), so the host renders the very consent
-/// page the guest's browser shows and knows the token it must end with.
-pub const SMOKE_PORT: u16 = 47823;
-/// The smoke test's `state`.
-pub const SMOKE_STATE: &str = "smoke-state";
-/// The smoke test's PKCE verifier (TEST-ONLY: RFC 7636, appendix B).
-pub const SMOKE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+/// The smoke test runs the stand-in CLI with `login --smoke`: a fixed
+/// port, `state` and verifier (RFC 7636's example), so the host renders the
+/// very consent page the guest's browser shows and knows the token it must
+/// end with.
+pub use compat_cli_mock::{SMOKE_PORT, SMOKE_STATE, SMOKE_VERIFIER};
 
 /// The smoke test's sign-in as this server sees it.
 pub fn smoke_authorize() -> Authorize {

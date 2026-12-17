@@ -44,6 +44,15 @@ use super::{Expect, SH_READY, Smoke, text, web};
 use crate::screen::write_ppm;
 use crate::{Result, ai_mock, out_dir, web_serve};
 
+/// A browser the shell started has ended (its process gone, not only its
+/// window): the next keys are typed only then. The first run of the
+/// stand-in CLI's step lost keys typed while such a browser was still
+/// exiting (the drop was in QEMU's keyboard injection; it did not
+/// reproduce in isolation).
+fn shell_browser_ended() -> Expect {
+    text("sovereign-shell: /bin/sovereign-browser (pid ")
+}
+
 /// The compositor's ready line.
 pub const READY: &str = "sovereign-compositor: ready ";
 const STEP: Duration = Duration::from_secs(20);
@@ -1217,7 +1226,7 @@ fn xdg_open_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.click_on(s, w.close)?;
     s.wait_for(
         from,
-        &[text("sovereign-browser: window closed"), line_of(&format!("closed '{title}'"))],
+        &[text("sovereign-browser: window closed"), shell_browser_ended(), line_of(&format!("closed '{title}'"))],
         STEP,
         "close the browser",
     )?;
@@ -1334,7 +1343,7 @@ fn osc8_steps(s: &mut Smoke, ds: &mut Session, url: &str, opened: &web::Shot) ->
     ds.click_on(s, w.close)?;
     s.wait_for(
         from,
-        &[text("sovereign-browser: window closed"), line_of(&format!("closed '{title}'"))],
+        &[text("sovereign-browser: window closed"), shell_browser_ended(), line_of(&format!("closed '{title}'"))],
         STEP,
         "close the browser",
     )?;
@@ -1352,8 +1361,9 @@ fn osc8_steps(s: &mut Smoke, ds: &mut Session, url: &str, opened: &web::Shot) ->
 /// kernel's loopback; the client checks the `state`, exchanges the code
 /// with `tls-serve` (an `AF_INET` socket through the net angel as the
 /// provider, TLS 1.3 against the TEST-ONLY CA in `SSL_CERT_FILE`), saves
-/// the credentials and ends its banner with a clipboard marker the
-/// compositor logs. The browser, on the page the client answered, closes;
+/// the credentials and draws its banner (no clipboard marker: the browser
+/// has the keyboard then, and wire v4 sets the clipboard only for the
+/// focused window). The browser, on the page the client answered, closes;
 /// the console later checks the token in the credentials file.
 fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     use crate::oauth_serve::{Choice, SMOKE_PORT, SMOKE_STATE, SMOKE_VERIFIER};
@@ -1369,11 +1379,12 @@ fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     let ca_dir = "/tmp/cli-mock-ca";
     println!("xtask: smoke  terminal: the stand-in CLI signs in through the browser and the kernel's loopback");
     let from = s.log.len();
+    // Two short lines (the first all lower case): `--smoke` is the fixed
+    // port, state and verifier.
     ds.type_text(
         s,
         &format!(
-            "nettest http {} {} {} --out {program} && {}/chmod 755 {program} && nettest test-ca {ca_dir} {} && \
-             SSL_CERT_FILE={ca_dir}/ca.pem {program} login --port {SMOKE_PORT} --state {SMOKE_STATE} --verifier {SMOKE_VERIFIER}\n",
+            "nettest http {} {} {} --out {program} && {}/chmod 755 {program} && nettest test-ca {ca_dir} {}\n",
             web_serve::ADDR,
             web_serve::PORT,
             web_serve::CLI_MOCK_PATH,
@@ -1381,14 +1392,15 @@ fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
             crate::tls_serve::ADDR,
         ),
     )?;
+    ds.type_text(s, &format!("SSL_CERT_FILE={ca_dir}/ca.pem {program} login --smoke\n"))?;
     let authorize = format!("http://{}{}", web_serve::ADDR, crate::oauth_serve::AUTHORIZE_PATH);
     let intent = sovereign_bridge::session::OPEN_URL;
     s.wait_for(
         from,
         &[
             text(&format!("sovereign-shell: {intent} for {} (pid ", crate::user::CLI_MOCK)),
-            text(&format!("; starting Sovereign Browser with {authorize}")),
-            text(&format!("sovereign-browser: shown {authorize} (")),
+            text(&format!("; starting Sovereign Browser with {authorize}?...")),
+            text(&format!("sovereign-browser: shown {authorize}?... (")),
         ],
         Duration::from_secs(120),
         "the stand-in CLI's xdg-open to a new browser on the consent page",
@@ -1410,13 +1422,12 @@ fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     s.wait_for(
         from,
         &[
-            text(&format!("sovereign-browser: shown http://localhost:{SMOKE_PORT}/callback (")),
+            text(&format!("sovereign-browser: shown http://localhost:{SMOKE_PORT}/callback?... (")),
             text("gabriel-net-angel: relayed sovereign-browser (pid "),
             text(&format!(") to the kernel's loopback 127.0.0.1:{SMOKE_PORT}")),
-            line_of(&format!("clipboard: {} bytes from 'Terminal'", compat_cli_mock::MARKER.len())),
         ],
         Duration::from_secs(90),
-        "Authorize: the redirect relayed to the CLI on loopback, the code exchanged, the credentials saved",
+        "Authorize: the redirect relayed to the CLI on loopback, which answered the browser",
     )?;
     // The page the client answered is the guest's alone (the host's
     // stand-in has no CLI listening): the browser closes without a compare.
@@ -1424,7 +1435,11 @@ fn cli_mock_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.click_on(s, w.close)?;
     s.wait_for(
         from,
-        &[text("sovereign-browser: window closed"), text(&format!("closed '{}", compat_cli_mock::SIGNED_IN))],
+        &[
+            text("sovereign-browser: window closed"),
+            shell_browser_ended(),
+            text(&format!("closed '{}", compat_cli_mock::SIGNED_IN)),
+        ],
         STEP,
         "close the browser",
     )?;

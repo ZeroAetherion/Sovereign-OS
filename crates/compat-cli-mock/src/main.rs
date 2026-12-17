@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: MPL-2.0
-//! `compat-cli-mock login [--port P] [--state S] [--verifier V]`: the
-//! stand-in CLI's sign-in (TEST-ONLY; see the library). Without options it
-//! takes an ephemeral port and a random state and verifier, as `claude auth
-//! login` does; the smoke test fixes them, so the host can render the same
-//! consent page the guest's browser shows.
+//! `compat-cli-mock login [--smoke | --port P --state S --verifier V]`:
+//! the stand-in CLI's sign-in (TEST-ONLY; see the library). Without options
+//! it takes an ephemeral port and a random state and verifier, as `claude
+//! auth login` does; `--smoke` fixes all three (the library's `SMOKE_*`),
+//! so the host can render the same consent page the guest's browser shows
+//! and the smoke test types a short line.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +21,7 @@ use compat_cli_mock::{
 };
 use sovereign_net::tls::TlsConfig;
 
-const USAGE: &str = "usage: compat-cli-mock login [--port P] [--state S] [--verifier V]";
+const USAGE: &str = "usage: compat-cli-mock login [--smoke | --port P --state S --verifier V]";
 
 #[derive(Debug, Default)]
 struct Options {
@@ -34,6 +35,14 @@ fn options(args: &[String]) -> Result<Options, String> {
         return Err(USAGE.into());
     };
     let mut o = Options::default();
+    if let [flag] = rest
+        && flag == "--smoke"
+    {
+        o.port = compat_cli_mock::SMOKE_PORT;
+        o.state = Some(compat_cli_mock::SMOKE_STATE.into());
+        o.verifier = Some(compat_cli_mock::SMOKE_VERIFIER.into());
+        return Ok(o);
+    }
     while let [flag, value, more @ ..] = rest {
         match flag.as_str() {
             "--port" => o.port = value.parse().map_err(|_| format!("not a port: {value}"))?,

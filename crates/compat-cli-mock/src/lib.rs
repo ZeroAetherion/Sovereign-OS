@@ -20,8 +20,9 @@
 //!    through the net angel as the kernel's provider, TLS 1.3 in this
 //!    process against the CA in `SSL_CERT_FILE`);
 //! 6. write a credentials file under `HOME` ([`save`], mode 600) and draw a
-//!    small 256-colour banner ([`banner`]) that ends with an OSC 52 marker
-//!    the compositor logs.
+//!    small 256-colour banner ([`banner`]). (No clipboard marker: the
+//!    browser has the keyboard then, and the compositor sets the clipboard
+//!    only for the window that has it.)
 //!
 //! Tokens are never printed; [`Tokens`]'s `Debug` redacts them.
 
@@ -58,9 +59,14 @@ pub const CREDENTIALS: &str = ".config/compat-cli-mock/credentials.json";
 pub const SIGNED_IN: &str = "compat-cli-mock: signed in";
 /// The title of the page when the person denied the sign-in.
 pub const DENIED: &str = "compat-cli-mock: sign-in denied";
-/// The banner's last write: this text to the clipboard (OSC 52), which the
-/// compositor logs by size, so the smoke test knows the sign-in finished.
-pub const MARKER: &str = "compat-cli-mock signed in";
+/// `login --smoke`: the smoke test's fixed port, so the host renders the
+/// very consent page the guest's browser shows.
+pub const SMOKE_PORT: u16 = 47823;
+/// `login --smoke`: the fixed `state`.
+pub const SMOKE_STATE: &str = "smoke-state";
+/// `login --smoke`: the fixed PKCE verifier (TEST-ONLY: RFC 7636's example).
+pub const SMOKE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
 /// How long the browser has to come back.
 pub const WAIT: Duration = Duration::from_secs(180);
 /// The most a callback request's head may take.
@@ -534,8 +540,7 @@ pub fn save(home: &Path, t: &Tokens, now_unix: u64) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The banner drawn once signed in: 256-colour text, then [`MARKER`] to the
-/// clipboard (OSC 52). Never a token.
+/// The banner drawn once signed in: 256-colour text. Never a token.
 pub fn banner(t: &Tokens, saved: &Path) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -555,7 +560,6 @@ pub fn banner(t: &Tokens, saved: &Path) -> String {
         let _ = write!(out, "\x1b[48;5;{c}m  ");
     }
     out.push_str("\x1b[0m\n");
-    let _ = write!(out, "\x1b]52;c;{}\x07", base64_std(MARKER.as_bytes()));
     out
 }
 
@@ -646,7 +650,7 @@ mod tests {
         assert_eq!(v["compatCliMockOauth"]["expiresAt"], 4_600_000);
         assert_eq!(v["compatCliMockOauth"]["scopes"], serde_json::json!(["user:inference"]));
         let b = banner(&t, Path::new("/root/.config/compat-cli-mock/credentials.json"));
-        assert!(b.ends_with(&format!("\x1b]52;c;{}\x07", base64_std(MARKER.as_bytes()))));
+        assert!(b.contains("\x1b[48;5;226m") && b.ends_with("\x1b[0m\n"));
         assert!(!b.contains("sct-1") && !b.contains("scr-1"));
     }
 
