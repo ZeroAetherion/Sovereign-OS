@@ -873,7 +873,8 @@ fn terminal_shell_pid(log: &str) -> Option<u32> {
 /// `SIGHUP`, PUI-6), grandchildren included. A snapped terminal fills its
 /// half (`sovereign-wire` v3 `Configure`) and its pty takes the new size.
 /// Super+Up maximizes it and Super+Down restores it, the pty following
-/// each time. Returns the files `stty size` wrote in the snapped and the
+/// each time; shrunk by its corner to its smallest and maximized again, it
+/// shows every row it had (none lost to the scrollback). Returns the files `stty size` wrote in the snapped and the
 /// maximized terminal, each with the line it must hold (`ROWS COLS`).
 fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<Vec<(&'static str, String)>> {
     let w = ds.d().window_titled("Welcome").ok_or("Welcome is not open")?;
@@ -1053,12 +1054,72 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<Vec<(&'static str, Stri
         "Super+Down",
     )?;
     ds.expect_screen(s, "terminal-restored")?;
-    println!("xtask: smoke  terminal: restored to {rcols}x{rrows} cells; /bin/sh -c 'sleep 600'");
+    let restored =
+        text_rows(&s.log.since(from), (rcols, rrows)).ok_or("no row counts in the terminal's resize line")?;
+
+    // Four more commands, then a drag on the bottom-right corner down to
+    // the terminal's smallest size: the rows above the cursor go into the
+    // scrollback. Maximized again, every row shows again and none stays in
+    // the scrollback (on the 9800X3D such a drag left only the prompt).
+    println!("xtask: smoke  terminal: restored to {rcols}x{rrows} cells, {} rows of text; echo kept-1..4", restored.0);
+    for i in 1..=4 {
+        ds.type_text(s, &format!("echo kept-{i}\n"))?;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let rows_of_text = restored.0 + 8;
+    let from = s.log.len();
+    let corner = (r.frame.right() - 1, r.frame.bottom() - 1);
+    ds.move_to(s, corner.0, corner.1)?;
+    ds.button(s, true)?;
+    ds.move_to(s, r.frame.x + 8, r.frame.y + 8)?;
+    ds.button(s, false)?;
+    let n = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    let (ncols, nrows) = ds.m.terminal_grid().ok_or("no terminal grid in the model")?;
+    s.wait_for(
+        from,
+        &[
+            line_of(&format!("sized 'Terminal' by its frame to {}x{}", n.frame.w, n.frame.h)),
+            text(&format!("sovereign-terminal: resized to {ncols}x{nrows} cells")),
+        ],
+        STEP,
+        "a drag on the terminal's corner",
+    )?;
+    let small = text_rows(&s.log.since(from), (ncols, nrows)).ok_or("no row counts in the terminal's resize line")?;
+    if small.1 == 0 {
+        return Err(format!("shrunk to {ncols}x{nrows} cells, the terminal kept nothing in its scrollback"));
+    }
+    ds.expect_screen(s, "terminal-shrunk")?;
+    let from = s.log.len();
+    ds.chord(s, &["meta_l", "up"], &[keys::LEFTMETA, keys::UP])?;
+    let t = ds.d().window_titled("Terminal").ok_or("Terminal is gone")?;
+    if !t.maximized || t.frame != area {
+        return Err(format!("Super+Up did not maximize the shrunk terminal in the model: {:?}", t.frame));
+    }
+    s.wait_for(
+        from,
+        &[line_of("maximized 'Terminal'"), text(&format!("sovereign-terminal: resized to {mcols}x{mrows} cells"))],
+        STEP,
+        "Super+Up on the shrunk terminal",
+    )?;
+    let big = text_rows(&s.log.since(from), (mcols, mrows)).ok_or("no row counts in the terminal's resize line")?;
+    if big != (rows_of_text, 0) {
+        return Err(format!(
+            "maximized after the shrink, the terminal shows {} rows of text and keeps {} in its scrollback; \
+             {rows_of_text} rows were written and all fit: the resize lost rows",
+            big.0, big.1
+        ));
+    }
+    ds.expect_screen(s, "terminal-maximized-again")?;
+    println!(
+        "xtask: smoke  terminal: shrunk to {ncols}x{nrows} cells ({} rows in the scrollback), maximized: all {rows_of_text} rows back",
+        small.1
+    );
+
+    println!("xtask: smoke  terminal: /bin/sh -c 'sleep 600'");
     ds.type_text(s, "/bin/sh -c 'sleep 600'\n")?;
     // It starts two processes: give the guest time to run them before the
     // window closes.
     std::thread::sleep(Duration::from_millis(4000));
-    let t = r;
 
     // Its close button: the terminal ends the program's whole session.
     let from = s.log.len();
@@ -1074,6 +1135,17 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<Vec<(&'static str, Stri
     println!("xtask: smoke  terminal closed: session {pid} ended ({signals} signals, no SIGHUP needed)");
     ds.expect_screen(s, "terminal-closed")?;
     Ok(sizes)
+}
+
+/// The rows of text a terminal showed and kept in its scrollback when it
+/// last took the grid `cols` x `rows`, from its log line (`resized to CxR
+/// cells (S rows of text shown, K in the scrollback)`).
+fn text_rows(log: &str, (cols, rows): (usize, usize)) -> Option<(usize, usize)> {
+    let head = format!("sovereign-terminal: resized to {cols}x{rows} cells (");
+    let rest = log.rsplit_once(head.as_str())?.1;
+    let (shown, rest) = rest.split_once(" rows of text shown, ")?;
+    let (kept, _) = rest.split_once(" in the scrollback)")?;
+    Some((shown.parse().ok()?, kept.parse().ok()?))
 }
 
 /// Sovereign Browser from the Apps menu: its start page, then the test

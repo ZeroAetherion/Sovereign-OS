@@ -42,6 +42,14 @@
 //! (never the alternate one) are kept, at most [`SCROLLBACK`];
 //! [`Screen::scroll_view`] shows older lines, and any output snaps the
 //! view back to the bottom.
+//!
+//! **Resizing** ([`Screen::resize`]) reflows the primary screen as kitty
+//! and VTE do: each row remembers whether autowrap continued it on the
+//! next one, so the scrollback and the screen are cut back into logical
+//! lines and wrapped again at the new width. The cursor stays on the same
+//! character; rows that no longer fit above it go into the scrollback, and
+//! a taller screen takes them back. Nothing is cleared, so a drag that
+//! shrinks a window and grows it again shows the text it had.
 
 use std::collections::VecDeque;
 
@@ -111,6 +119,15 @@ pub struct Cell {
     /// The `OSC 8` hyperlink it belongs to (0: none; else the screen's
     /// link number, [`Screen::link`]).
     pub link: u16,
+}
+
+/// A primary-screen row that scrolled off the top.
+#[derive(Clone, Debug)]
+struct Kept {
+    /// Its cells, as wide as the screen was then.
+    cells: Vec<Cell>,
+    /// Autowrap continued it on the next line.
+    wrapped: bool,
 }
 
 impl Cell {
@@ -214,6 +231,10 @@ pub struct Screen {
     /// The other screen's cells while the alternate screen shows (or the
     /// alternate one's, unused, while the primary shows).
     other: Vec<Cell>,
+    /// Per row of `cells`: autowrap continued it on the next row.
+    wrapped: Vec<bool>,
+    /// The same for `other`.
+    other_wrapped: Vec<bool>,
     alt: bool,
     x: usize,
     y: usize,
@@ -228,7 +249,7 @@ pub struct Screen {
     shape: CursorShape,
     modes: Modes,
     /// Primary-screen lines that scrolled off the top, oldest first.
-    history: VecDeque<Vec<Cell>>,
+    history: VecDeque<Kept>,
     /// How many lines up the view is scrolled (0: the live screen).
     view: usize,
     /// Rows changed since [`Screen::take_dirty`].
@@ -264,6 +285,8 @@ impl Screen {
             rows,
             cells: vec![Cell::BLANK; cols * rows],
             other: vec![Cell::BLANK; cols * rows],
+            wrapped: vec![false; rows],
+            other_wrapped: vec![false; rows],
             alt: false,
             x: 0,
             y: 0,
@@ -359,7 +382,7 @@ impl Screen {
         if self.view > 0 {
             let i = self.history.len() - self.view + y;
             if let Some(line) = self.history.get(i) {
-                return line.get(x).copied().unwrap_or(Cell::BLANK);
+                return line.cells.get(x).copied().unwrap_or(Cell::BLANK);
             }
             return self.cells[(i - self.history.len()) * self.cols + x];
         }
@@ -377,7 +400,7 @@ impl Screen {
     pub fn line_cell(&self, line: usize, x: usize) -> Cell {
         let kept = if self.alt { 0 } else { self.history.len() };
         if line < kept {
-            return self.history.get(line).and_then(|l| l.get(x)).copied().unwrap_or(Cell::BLANK);
+            return self.history.get(line).and_then(|l| l.cells.get(x)).copied().unwrap_or(Cell::BLANK);
         }
         let y = line - kept;
         if x >= self.cols || y >= self.rows {
@@ -411,40 +434,42 @@ impl Screen {
     }
 
     /// Change the size to `cols` x `rows` (each at least 1), as a resized
-    /// window does: the text keeps its place from the top-left, rows that
-    /// no longer fit go off the top (into the scrollback, on the primary
-    /// screen) when the cursor would fall below the screen (so the cursor's
-    /// line stays in view), the scroll region becomes the whole screen and
-    /// everything is redrawn.
+    /// window does. The primary screen and its scrollback are reflowed
+    /// (see the module's notes): the cursor stays on its character, rows
+    /// that no longer fit above it go into the scrollback and a taller
+    /// screen takes them back. The alternate screen keeps its text from
+    /// the top-left (its program redraws it). The scroll region becomes
+    /// the whole screen and everything is redrawn.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let (cols, rows) = (cols.max(1), rows.max(1));
         if (cols, rows) == (self.cols, self.rows) {
             return;
         }
-        let drop = (self.y + 1).saturating_sub(rows);
-        if !self.alt {
-            for y in 0..drop {
-                self.keep_line(y);
-            }
-        }
         let (old_cols, old_rows) = (self.cols, self.rows);
-        let fit = |old: &[Cell], drop: usize| {
-            let mut cells = vec![Cell::BLANK; cols * rows];
-            for y in 0..rows.min(old_rows - drop) {
-                let n = cols.min(old_cols);
-                let src = (y + drop) * old_cols;
-                cells[y * cols..y * cols + n].copy_from_slice(&old[src..src + n]);
-            }
-            cells
-        };
-        self.cells = fit(&self.cells, drop);
-        self.other = fit(&self.other, 0);
+        let history = std::mem::take(&mut self.history);
+        if self.alt {
+            // The primary screen's cursor is the one saved on the way in.
+            let at = Cursor { x: self.saved.0, y: self.saved.1, pending: false };
+            let (cells, wrapped, history, at) =
+                reflow(history, &self.other, &self.other_wrapped, old_cols, at, cols, rows);
+            (self.other, self.other_wrapped, self.history) = (cells, wrapped, history);
+            (self.saved.0, self.saved.1) = (at.x, at.y);
+            self.cells = crop(&self.cells, old_cols, old_rows, cols, rows);
+            self.wrapped = vec![false; rows];
+            self.x = self.x.min(cols - 1);
+            self.y = self.y.min(rows - 1);
+            self.wrap_pending = false;
+        } else {
+            let at = Cursor { x: self.x, y: self.y, pending: self.wrap_pending };
+            let (cells, wrapped, history, at) = reflow(history, &self.cells, &self.wrapped, old_cols, at, cols, rows);
+            (self.cells, self.wrapped, self.history) = (cells, wrapped, history);
+            (self.x, self.y, self.wrap_pending) = (at.x, at.y, at.pending);
+            self.other = vec![Cell::BLANK; cols * rows];
+            self.other_wrapped = vec![false; rows];
+            self.saved.0 = self.saved.0.min(cols - 1);
+            self.saved.1 = self.saved.1.min(rows - 1);
+        }
         (self.cols, self.rows) = (cols, rows);
-        self.y -= drop;
-        self.x = self.x.min(cols - 1);
-        self.wrap_pending = false;
-        self.saved.0 = self.saved.0.min(cols - 1);
-        self.saved.1 = self.saved.1.saturating_sub(drop).min(rows - 1);
         (self.top, self.bottom) = (0, rows - 1);
         self.view = 0;
         self.dirty = vec![true; rows];
@@ -584,7 +609,11 @@ impl Screen {
                 self.wrap_pending = false;
                 self.x = ((self.x / 8 + 1) * 8).min(self.cols - 1);
             }
-            b'\n' | 0x0b | 0x0c => self.linefeed(),
+            b'\n' | 0x0b | 0x0c => {
+                // The line ends here (only autowrap continues one).
+                self.wrapped[self.y] = false;
+                self.linefeed();
+            }
             b'\r' => {
                 self.wrap_pending = false;
                 self.x = 0;
@@ -609,6 +638,7 @@ impl Screen {
         if self.wrap_pending || (w == 2 && self.x + 1 == self.cols && self.modes.autowrap) {
             if self.modes.autowrap {
                 self.x = 0;
+                self.wrapped[self.y] = true;
                 self.linefeed();
             }
             self.wrap_pending = false;
@@ -675,7 +705,8 @@ impl Screen {
         if self.history.len() == SCROLLBACK {
             self.history.pop_front();
         }
-        self.history.push_back(self.cells[y * self.cols..(y + 1) * self.cols].to_vec());
+        let cells = self.cells[y * self.cols..(y + 1) * self.cols].to_vec();
+        self.history.push_back(Kept { cells, wrapped: self.wrapped[y] });
     }
 
     fn scroll_down(&mut self, n: usize) {
@@ -695,18 +726,26 @@ impl Screen {
             for &y in &rows[..rows.len() - n] {
                 let src = (y + n) * cols;
                 self.cells.copy_within(src..src + cols, y * cols);
+                self.wrapped[y] = self.wrapped[y + n];
             }
             for &y in &rows[rows.len() - n..] {
                 self.cells[y * cols..(y + 1) * cols].fill(blank);
+                self.wrapped[y] = false;
             }
         } else {
             for &y in rows[n..].iter().rev() {
                 let src = (y - n) * cols;
                 self.cells.copy_within(src..src + cols, y * cols);
+                self.wrapped[y] = self.wrapped[y - n];
             }
             for &y in &rows[..n] {
                 self.cells[y * cols..(y + 1) * cols].fill(blank);
+                self.wrapped[y] = false;
             }
+        }
+        // The row above the region no longer continues into it.
+        if from > 0 {
+            self.wrapped[from - 1] = false;
         }
         self.touch_range(from, to);
     }
@@ -815,6 +854,9 @@ impl Screen {
         if from < end {
             self.cells[from..end].fill(blank);
             self.touch_range(from / self.cols, (end - 1) / self.cols);
+            for y in from.div_ceil(self.cols)..end / self.cols {
+                self.wrapped[y] = false;
+            }
         }
     }
 
@@ -914,10 +956,12 @@ impl Screen {
             self.saved = (self.x, self.y, self.style);
         }
         std::mem::swap(&mut self.cells, &mut self.other);
+        std::mem::swap(&mut self.wrapped, &mut self.other_wrapped);
         self.alt = on;
         if on {
             let blank = self.blank();
             self.cells.fill(blank);
+            self.wrapped.fill(false);
         } else if cursor {
             self.restore_cursor();
         }
@@ -1152,6 +1196,188 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// A cursor for [`reflow`]: `pending` = the last column was written and
+/// the next printable wraps first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cursor {
+    x: usize,
+    y: usize,
+    pending: bool,
+}
+
+/// `old` (`old_cols` x `old_rows`) cut to `cols` x `rows` from the
+/// top-left; a wide character cut in half becomes a blank.
+fn crop(old: &[Cell], old_cols: usize, old_rows: usize, cols: usize, rows: usize) -> Vec<Cell> {
+    let mut cells = vec![Cell::BLANK; cols * rows];
+    let n = cols.min(old_cols);
+    for y in 0..rows.min(old_rows) {
+        cells[y * cols..y * cols + n].copy_from_slice(&old[y * old_cols..y * old_cols + n]);
+        if n < old_cols && old[y * old_cols + n].ch == Cell::TAIL {
+            cells[y * cols + n - 1] = Cell::BLANK;
+        }
+    }
+    cells
+}
+
+/// A row of a reflowed screen: its cells and whether autowrap continued
+/// it on the next one.
+type Row = (Vec<Cell>, bool);
+
+/// One logical line wrapped at `cols`: its rows (each `cols` wide, with
+/// whether it continues on the next), and where cell `offs[i]` lands (row,
+/// column; `None` past the end). A wide character that does not fit at a
+/// row's end starts the next row; one that cannot fit at all (one column)
+/// becomes a blank.
+fn wrap(line: &[Cell], cols: usize, offs: &[usize]) -> (Vec<Row>, Vec<Option<(usize, usize)>>) {
+    let mut out = Vec::new();
+    let mut at = vec![None; offs.len()];
+    let mut row: Vec<Cell> = Vec::with_capacity(cols);
+    let mut i = 0;
+    while i < line.len() {
+        let wide = line[i].ch != Cell::TAIL && line.get(i + 1).is_some_and(|c| c.ch == Cell::TAIL);
+        let (cells, w): (&[Cell], usize) = if wide && cols >= 2 {
+            (&line[i..i + 2], 2)
+        } else if wide || line[i].ch == Cell::TAIL {
+            (&[Cell::BLANK], 1)
+        } else {
+            (&line[i..=i], 1)
+        };
+        if row.len() + cells.len() > cols {
+            row.resize(cols, Cell::BLANK);
+            out.push((std::mem::replace(&mut row, Vec::with_capacity(cols)), true));
+        }
+        for (k, &o) in offs.iter().enumerate() {
+            if (i..i + w).contains(&o) {
+                at[k] = Some(((row.len() + (o - i)).min(row.len() + cells.len() - 1), out.len()));
+            }
+        }
+        row.extend_from_slice(cells);
+        i += if wide { 2 } else { 1 };
+    }
+    let end = row.len();
+    row.resize(cols, Cell::BLANK);
+    out.push((row, false));
+    for (k, &o) in offs.iter().enumerate() {
+        if o == line.len() && at[k].is_none() {
+            at[k] = Some((end, out.len() - 1));
+        }
+    }
+    (out, at)
+}
+
+/// What [`reflow`] gives back: the screen's cells and wrap flags, the
+/// scrollback, the cursor.
+type Reflowed = (Vec<Cell>, Vec<bool>, VecDeque<Kept>, Cursor);
+
+/// Reflow a primary screen (`cells`, `wrapped`, `old_cols` wide) and its
+/// `history` to `cols` x `rows`: cut both into logical lines (rows that
+/// autowrap continued are joined; trailing blanks dropped), wrap each at
+/// the new width, and choose the rows shown so the cursor stays on its
+/// character: a taller screen takes rows back from the scrollback, a
+/// shorter one drops blank rows below the cursor before it sends rows
+/// above it into the scrollback.
+fn reflow(
+    history: VecDeque<Kept>,
+    cells: &[Cell],
+    wrapped: &[bool],
+    old_cols: usize,
+    at: Cursor,
+    cols: usize,
+    rows: usize,
+) -> Reflowed {
+    let old_rows = wrapped.len();
+    let row = |y: usize| &cells[y * old_cols..(y + 1) * old_cols];
+    // The last row holding anything, the cursor's at least.
+    let last =
+        (0..old_rows).rev().find(|&y| y <= at.y || wrapped[y] || row(y).iter().any(|c| *c != Cell::BLANK)).unwrap_or(0);
+    // Logical lines, with the offsets of the cursor and of the screen's
+    // first cell when they fall in them.
+    let mut lines: Vec<(Vec<Cell>, Option<usize>, Option<usize>)> = Vec::new();
+    let mut cur: Vec<Cell> = Vec::new();
+    let (mut cursor, mut top) = (None, None);
+    let kept = history.iter().map(|k| (&k.cells[..], k.wrapped, false, None));
+    let shown = (0..=last).map(|y| {
+        let here = (y == at.y).then_some(at.x + usize::from(at.pending));
+        (row(y), wrapped[y] && y < last, y == 0, here)
+    });
+    for (cells, continues, first, here) in kept.chain(shown) {
+        if first {
+            top = Some(cur.len());
+        }
+        if let Some(x) = here {
+            cursor = Some(cur.len() + x);
+        }
+        cur.extend_from_slice(cells);
+        if !continues {
+            let mut line = std::mem::take(&mut cur);
+            while line.last() == Some(&Cell::BLANK) {
+                line.pop();
+            }
+            if let Some(c) = cursor
+                && line.len() < c
+            {
+                line.resize(c, Cell::BLANK);
+            }
+            lines.push((line, cursor.take(), top.take()));
+        }
+    }
+    drop(history);
+    let mut phys: Vec<Row> = Vec::new();
+    let (mut cy, mut cx, mut pending, mut start0) = (0, 0, false, 0);
+    for (line, cursor, top) in lines {
+        let offs = [cursor.unwrap_or(usize::MAX), top.unwrap_or(usize::MAX)];
+        let (mut wrapped, at_) = wrap(&line, cols, &offs);
+        let base = phys.len();
+        if cursor.is_some() {
+            let (x, r) = at_[0].unwrap_or((0, wrapped.len() - 1));
+            (cx, cy, pending) = (x, base + r, false);
+            if x == cols {
+                // Just past a full row: as deferred wrap leaves it.
+                (cx, pending) = (cols - 1, true);
+                if !at.pending {
+                    // The cursor stood on a blank: start the next row.
+                    wrapped[r].1 = true;
+                    wrapped.push((vec![Cell::BLANK; cols], false));
+                    (cx, cy, pending) = (0, base + r + 1, false);
+                }
+            }
+        }
+        if top.is_some() {
+            start0 = base + at_[1].map_or(wrapped.len() - 1, |(_, r)| r);
+        }
+        phys.extend(wrapped);
+    }
+    // The screen's first row: as many rows taken back from the scrollback
+    // (or given to it) as the screen grew (or shrank, beyond the blank
+    // rows below the cursor), the cursor always in view.
+    let start = if rows >= old_rows {
+        start0.saturating_sub(rows - old_rows)
+    } else {
+        start0.max((cy + 1).saturating_sub(rows))
+    };
+    let start = start.clamp((cy + 1).saturating_sub(rows), cy);
+    let mut rest = phys.split_off(start);
+    let mut history: VecDeque<Kept> = phys.into_iter().map(|(cells, wrapped)| Kept { cells, wrapped }).collect();
+    while history.len() > SCROLLBACK {
+        history.pop_front();
+    }
+    rest.truncate(rows);
+    if rest.len() == rows
+        && let Some(r) = rest.last_mut()
+    {
+        r.1 = false;
+    }
+    let mut cells = Vec::with_capacity(cols * rows);
+    let mut flags = Vec::with_capacity(rows);
+    for (row, w) in rest {
+        cells.extend(row);
+        flags.push(w);
+    }
+    cells.resize(cols * rows, Cell::BLANK);
+    flags.resize(rows, false);
+    (cells, flags, history, Cursor { x: cx, y: cy - start, pending })
 }
 
 #[cfg(test)]
@@ -1396,25 +1622,101 @@ mod tests {
     }
 
     #[test]
-    fn resizing_keeps_the_text_and_the_cursor_line() {
+    fn resizing_reflows_and_keeps_the_text_and_the_cursor_line() {
         let mut s = screen(10, 4, "one\r\ntwo\r\nthree");
         s.take_dirty();
-        // Wider and taller: same text from the top-left, all redrawn.
+        // Wider and taller, no scrollback: same text from the top-left, all
+        // redrawn.
         s.resize(20, 6);
         assert_eq!(s.size(), (20, 6));
         assert_eq!((s.row_text(0), s.row_text(2)), ("one".into(), "three".into()));
         assert_eq!(s.cursor(), (5, 2));
         assert!(s.take_dirty().iter().all(|d| *d));
-        // Shorter than the cursor row: lines leave from the top, into the
-        // scrollback.
+        // Narrower and shorter than the cursor row: "three" wraps, and the
+        // rows above the cursor's go into the scrollback.
         s.resize(3, 2);
-        assert_eq!((s.row_text(0), s.row_text(1)), ("two".into(), "thr".into()));
+        assert_eq!((s.row_text(0), s.row_text(1)), ("thr".into(), "ee".into()));
         assert_eq!(s.cursor(), (2, 1));
-        assert_eq!(s.history_len(), 1);
+        assert_eq!(s.history_len(), 2);
+        // Back: the scrollback comes back, "three" is one row again.
+        s.resize(20, 6);
+        assert_eq!((s.row_text(0), s.row_text(1), s.row_text(2)), ("one".into(), "two".into(), "three".into()));
+        assert_eq!((s.cursor(), s.history_len()), ((5, 2), 0));
         // Output scrolls in the whole new screen.
+        s.resize(3, 2);
         s.feed(b"\r\nfo");
-        assert_eq!((s.row_text(0), s.row_text(1)), ("thr".into(), "fo".into()));
+        assert_eq!((s.row_text(0), s.row_text(1)), ("ee".into(), "fo".into()));
         s.resize(0, 0);
         assert_eq!(s.size(), (1, 1));
+    }
+
+    /// What the 9800X3D showed: a drag that shrank the terminal to its
+    /// smallest and grew it again left only the prompt on the screen.
+    #[test]
+    fn a_shrink_and_grow_round_trip_keeps_every_line() {
+        let mut out = String::new();
+        for i in 0..40 {
+            out.push_str(&format!("line {i}: {}\r\n", "x".repeat(i)));
+        }
+        out.push_str("sovereign:/# ");
+        let mut s = screen(120, 36, &out);
+        let rows = |s: &Screen| (0..s.size().1).map(|y| s.row_text(y)).collect::<Vec<_>>();
+        let (before, kept, cursor) = (rows(&s), s.history_len(), s.cursor());
+        assert_eq!(before[34], "line 39: ".to_string() + &"x".repeat(39));
+        for (cols, rows_) in [(120, 3), (120, 1), (40, 36), (13, 5), (200, 50)] {
+            s.resize(cols, rows_);
+            assert_eq!(s.cursor().1, s.size().1.min(s.cursor().1 + 1) - 1, "the cursor in view");
+            let (x, y) = s.cursor();
+            let prompt: String = (0..x).map(|i| s.cell(i, y).ch).collect();
+            assert!("sovereign:/# ".ends_with(prompt.trim_start()), "{cols}x{rows_}: {prompt:?}");
+        }
+        s.resize(120, 36);
+        assert_eq!(rows(&s), before, "every row as it was");
+        assert_eq!((s.history_len(), s.cursor()), (kept, cursor));
+        // Typing goes on where it was.
+        s.feed(b"ls");
+        assert_eq!(s.row_text(35), "sovereign:/# ls");
+    }
+
+    #[test]
+    fn reflow_rewraps_long_and_wide_lines() {
+        // 25 characters on 10 columns: three rows, the first two continued.
+        let mut s = screen(10, 6, "abcdefghijklmnopqrstuvwxy\r\n\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}");
+        assert_eq!((s.row_text(0), s.row_text(2)), ("abcdefghij".into(), "uvwxy".into()));
+        s.resize(30, 6);
+        assert_eq!(
+            (s.row_text(0), s.row_text(1)),
+            ("abcdefghijklmnopqrstuvwxy".into(), "\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}".into())
+        );
+        assert_eq!(s.cursor(), (10, 1));
+        // A wide character that would straddle the edge starts the next row.
+        s.resize(5, 10);
+        assert_eq!(s.row_text(5), "\u{4e16}\u{754c}");
+        assert_eq!(s.row_text(7), "\u{4e16}");
+        assert_eq!(s.cursor(), (2, 7));
+        // A line ended by the program (CR LF) stays its own line even when
+        // it filled the row: here "abcde" then "fghij" on 5 columns.
+        let mut s = screen(5, 3, "abcde\r\nfghij");
+        s.resize(12, 3);
+        assert_eq!((s.row_text(0), s.row_text(1)), ("abcde".into(), "fghij".into()));
+        // Deferred wrap survives: the next character goes on the next row.
+        let mut s = screen(5, 3, "abcde");
+        s.resize(5, 4);
+        s.feed(b"f");
+        assert_eq!((s.row_text(0), s.row_text(1)), ("abcde".into(), "f".into()));
+        // Lines a program erased or rewrote are not joined to the next one.
+        let mut s = screen(4, 3, "abcdefgh\x1b[2J\x1b[Hxy\r\nzw");
+        s.resize(8, 3);
+        assert_eq!((s.row_text(0), s.row_text(1)), ("xy".into(), "zw".into()));
+    }
+
+    #[test]
+    fn resizing_under_the_alternate_screen_reflows_the_primary_one() {
+        let mut s = screen(10, 3, "abcdefghijkl\r\n$ \x1b[?1049h\x1b[Hfull");
+        s.resize(20, 3);
+        assert_eq!(s.row_text(0), "full", "the alternate screen keeps its text");
+        s.feed(b"\x1b[?1049l");
+        assert_eq!((s.row_text(0), s.row_text(1)), ("abcdefghijkl".into(), "$".into()));
+        assert_eq!(s.cursor(), (2, 1));
     }
 }

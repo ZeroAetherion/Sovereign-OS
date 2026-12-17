@@ -705,7 +705,11 @@ impl Terminal {
         self.painted_cursor = None;
         self.out.push(Request::Attach { id: WINDOW, width, height, stride: width });
         self.resized = self.size();
-        self.log.push(format!("resized to {cols}x{rows} cells"));
+        // How much text shows and how much went up into the scrollback: the
+        // smoke test checks that a shrink and a grow give every row back.
+        let shown = (0..rows).filter(|&y| !self.screen.row_text(y).is_empty()).count();
+        let kept = self.screen.history_len();
+        self.log.push(format!("resized to {cols}x{rows} cells ({shown} rows of text shown, {kept} in the scrollback)"));
     }
 
     /// Paint the rows that changed (and where the cursor was and is).
@@ -1105,7 +1109,7 @@ mod tests {
         assert_eq!(t.screen().size(), (78, 47));
         assert_eq!(t.take_resize(), Some((78, 47, 624, 752)));
         assert_eq!(t.take_resize(), None, "once");
-        assert_eq!(t.take_log(), ["resized to 78x47 cells"]);
+        assert_eq!(t.take_log(), ["resized to 78x47 cells (1 rows of text shown, 0 in the scrollback)"]);
         assert_eq!(t.take_requests(), [Request::Attach { id: WINDOW, width: 636, height: 760, stride: 636 }]);
         t.handle(Event::Done { id: WINDOW, serial: 1 }).expect("done");
         let r = t.take_requests();
@@ -1118,5 +1122,51 @@ mod tests {
         t.handle(Event::Closed { id: WINDOW }).expect("closed");
         t.handle(Event::Configure { id: WINDOW, serial: 3, width: 100, height: 100 }).expect("late");
         assert!(t.take_requests().is_empty() && t.take_resize().is_none());
+    }
+
+    /// A drag that shrinks the window to its smallest and grows it back
+    /// (what the 9800X3D showed wiping everything but the prompt): every
+    /// line comes back, and the rows are painted again.
+    #[test]
+    fn a_resize_round_trip_keeps_and_repaints_the_text() {
+        let mut t = connected();
+        t.take_requests();
+        let mut out = String::new();
+        for i in 0..30 {
+            out.push_str(&format!("output line {i}\r\n"));
+        }
+        out.push_str("sovereign:/# ");
+        t.feed(out.as_bytes());
+        t.take_requests();
+        t.handle(Event::Done { id: WINDOW, serial: 1 }).expect("done");
+        let before: Vec<String> = (0..36).map(|y| t.screen().row_text(y)).collect();
+        let (w, h) = {
+            let img = t.image(WINDOW).expect("image");
+            (img.width(), img.height())
+        };
+        for (serial, (width, height)) in [(1, (168, 88)), (2, (w, h))] {
+            t.handle(Event::Configure { id: WINDOW, serial, width, height }).expect("configure");
+            t.take_requests();
+            t.handle(Event::Done { id: WINDOW, serial: serial + 1 }).expect("done");
+            t.take_requests();
+        }
+        let after: Vec<String> = (0..36).map(|y| t.screen().row_text(y)).collect();
+        assert_eq!(after, before);
+        let log = t.take_log();
+        assert_eq!(
+            log[1..],
+            [
+                "resized to 20x5 cells (5 rows of text shown, 26 in the scrollback)",
+                "resized to 120x36 cells (31 rows of text shown, 0 in the scrollback)"
+            ]
+        );
+        assert_eq!(t.screen().row_text(0), "output line 0");
+        // The first row is painted: some pixel of it is not the background.
+        let img = t.image(WINDOW).expect("image");
+        let m = t.m.expect("metrics");
+        let ink = (0..m.fh as u32)
+            .flat_map(|y| (0..(m.fw * 13) as u32).map(move |x| (x, y)))
+            .any(|(x, y)| img.pixel(m.pad as u32 + x, m.pad as u32 + y) != Some(BG));
+        assert!(ink, "row 0 painted");
     }
 }
