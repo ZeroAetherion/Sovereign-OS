@@ -10,8 +10,10 @@
 //! the copy as the root: writable, volatile, and the module bytes are never
 //! written. Nothing on the stick is written at run time, except with
 //! `--logs` (or `--dev-probe`): then Aetherion v4.1 overwrites the record
-//! files of its `SOVLOGS` partition in place, and nothing else
-//! ([`crate::devprobe`]). QEMU attaches a release image `readonly=on`.
+//! files of its `SOVLOGS` partition in place ([`crate::devprobe`]), and
+//! with `--data`: then Aetherion v4.2 writes inside its `SOVDATA` partition,
+//! the encrypted `/data` volume ([`crate::datavol`]); nothing else. QEMU
+//! attaches a release image `readonly=on`.
 //!
 //! Disk safety (guardrail 4): this module only ever creates a regular file.
 //! It refuses device nodes, `/dev`, `/proc`, `/sys`, and any path on a
@@ -118,8 +120,17 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
 /// Assemble the image for `kernel` + `rootfs` and write it to `out`
 /// (read-only file). Returns the output path.
 /// With `logs` (`--logs`, `--dev-probe`), the disk also gets the
-/// `SOVLOGS` partition after the ESP ([`crate::devprobe::log_spec`]).
-pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool, logs: Option<&esp::LogSpec>) -> Result<PathBuf> {
+/// `SOVLOGS` partition after the ESP ([`crate::devprobe::log_spec`]); with
+/// `data` (`--data`), the `SOVDATA` partition after those, holding that
+/// volume byte for byte.
+pub fn write(
+    kernel: &Path,
+    rootfs: &Path,
+    out: &Path,
+    force: bool,
+    logs: Option<&esp::LogSpec>,
+    data: Option<&[u8]>,
+) -> Result<PathBuf> {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     let target_dir = fs::canonicalize(root().join("target")).unwrap_or_else(|_| root().join("target"));
@@ -137,7 +148,7 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool, logs: Option
         ("boot/aetherion-kernel", read(kernel)?),
         (ROOTFS_MODULE, read(rootfs)?),
     ];
-    let bytes = esp::build_image(&files, MIN_MIB, logs)?;
+    let bytes = esp::build_image_with(&files, MIN_MIB, logs, data)?;
     // Write a temporary file next to it, then rename: never a partial image.
     let tmp = out.with_extension("img.partial");
     let _ = fs::remove_file(&tmp);
@@ -148,7 +159,7 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool, logs: Option
     }
     fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
-        "xtask: image  {} ({} MiB, GPT + FAT32 ESP{}, UEFI only, root volume /{ROOTFS_MODULE}, read-only file)\n\
+        "xtask: image  {} ({} MiB, GPT + FAT32 ESP{}{}, UEFI only, root volume /{ROOTFS_MODULE}, read-only file)\n\
          \x20             BLAKE3 {}",
         out.display(),
         bytes.len() >> 20,
@@ -158,22 +169,35 @@ pub fn write(kernel: &Path, rootfs: &Path, out: &Path, force: bool, logs: Option
             l.files.len(),
             l.files.first().map_or(0, |f| f.1 / 1024)
         )),
+        data.map_or_else(String::new, |d| format!(" + SOVDATA ({} MiB AetherionFS, encrypted)", d.len() >> 20)),
         blake3_hex(&bytes)
     );
     Ok(out)
 }
 
 /// How to put the image on a stick (done by the user, never by xtask);
-/// `logs`: the image has a `SOVLOGS` partition.
-pub fn print_flash_instructions(out: &Path, logs: bool) {
+/// `logs`: the image has a `SOVLOGS` partition, `data` a `SOVDATA` one.
+pub fn print_flash_instructions(out: &Path, logs: bool, data: bool) {
     let shown = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
-    let written = if logs {
-        "the NVMe drives are never written, and on the stick only the record files RECORD00.LOG..RECORD07.LOG of\n\
-         its SOVLOGS partition are (in place; mount SOVLOGS on Windows, copy them, then\n\
-         `cargo xtask flight-logs DIR` unpacks them; the image file itself works too)."
-    } else {
-        "the stick and any NVMe drive without AetherionFS (e.g. Windows) are never written."
+    let mut written = match (logs, data) {
+        (false, false) => {
+            "the stick and any NVMe drive without AetherionFS (e.g. Windows) are never written.".to_string()
+        }
+        _ => "the NVMe drives are never written, and on the stick only".to_string(),
     };
+    if logs {
+        written += " the record files RECORD00.LOG..RECORD07.LOG of\n\
+                    its SOVLOGS partition are (in place; mount SOVLOGS on Windows, copy them, then\n\
+                    `cargo xtask flight-logs DIR` unpacks them; the image file itself works too)";
+    }
+    if data {
+        written += if logs { "\nand" } else { "" };
+        written += " the SOVDATA partition: /data, encrypted at rest; PID 1 asks for its passphrase\n\
+                    on the console at every boot (Enter alone leaves it locked)";
+    }
+    if logs || data {
+        written.push('.');
+    }
     println!(
         "\nTo boot it on real hardware (Secure Boot off, IOMMU/AMD-Vi on, a USB keyboard):\n\
          \x20 Windows: Rufus -> select the stick -> \"DD Image\" mode -> open\n\

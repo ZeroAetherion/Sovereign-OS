@@ -10,6 +10,7 @@ mod browser;
 mod choir;
 mod compat;
 mod compat_dev;
+mod datavol;
 mod deps;
 mod devprobe;
 mod elf;
@@ -107,6 +108,12 @@ options:
                  after the ESP with RECORD00.LOG..RECORD07.LOG (256 KiB each, zeroed),
                  Aetherion's layout: the kernel overwrites them in place and writes
                  nothing else on the stick; qemu then boots a writable copy
+  --data --passphrase-file FILE [--data-argon2 M_KIB,T]
+                 (usb-image, qemu without --smoke) a 32 MiB SOVDATA partition after
+                 those: an AetherionFS volume encrypted under FILE's passphrase
+                 (Argon2id, default 64 MiB and 3 passes), which PID 1 asks for on
+                 the console and unlocks as /data (Aetherion v4.2.0). A FILE inside
+                 the repository must be git-ignored. Never reproducible (random key)
   --compat-dev DIR (qemu without --smoke) a local DEV image for Phase 5 measurements:
                  DIR/ld-musl-x86_64.so.1 as /lib/ld-musl-x86_64.so.1 and
                  /lib/libc.musl-x86_64.so.1, every other file DIR/NAME as
@@ -131,12 +138,30 @@ pub struct Opts {
     pub dev_probe: bool,
     pub logs: bool,
     pub compat_dev: Option<PathBuf>,
+    pub data: bool,
+    pub passphrase_file: Option<PathBuf>,
+    pub data_argon2: Option<(u32, u32)>,
 }
 
 impl Opts {
     /// Whether the stick gets a `SOVLOGS` partition.
     pub fn with_logs(&self) -> bool {
         self.logs || self.dev_probe
+    }
+
+    /// The `SOVDATA` volume `--data` asks for (encrypted, made now).
+    pub fn data_volume(&self) -> Result<Option<Vec<u8>>> {
+        if !self.data {
+            return Ok(None);
+        }
+        let file = self.passphrase_file.as_deref().ok_or("--data needs --passphrase-file FILE (/data is encrypted)")?;
+        let mut params = cherub_fs::crypt::DEFAULT_PARAMS;
+        if let Some((m, t)) = self.data_argon2 {
+            params.m_kib = m;
+            params.t = t;
+        }
+        let lock = datavol::Lock::from_file(file, params)?;
+        datavol::make(&lock).map(Some)
     }
 }
 
@@ -160,6 +185,16 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--dev-probe" => o.dev_probe = true,
             "--logs" => o.logs = true,
             "--compat-dev" => o.compat_dev = Some(PathBuf::from(value(a)?)),
+            "--data" => o.data = true,
+            "--passphrase-file" => o.passphrase_file = Some(PathBuf::from(value(a)?)),
+            "--data-argon2" => {
+                let v = value(a)?;
+                let (m, t) = v
+                    .split_once(',')
+                    .and_then(|(m, t)| Some((m.parse().ok()?, t.parse().ok()?)))
+                    .ok_or(format!("--data-argon2 {v:?}: M_KIB,T (e.g. 8192,2)"))?;
+                o.data_argon2 = Some((m, t));
+            }
             other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
         }
     }
@@ -207,6 +242,14 @@ fn main() -> ExitCode {
         }
         if opts.logs && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke)) {
             return Err("--logs is accepted by usb-image and qemu (without --smoke) only".into());
+        }
+        if (opts.data || opts.passphrase_file.is_some() || opts.data_argon2.is_some())
+            && !(cmd == "usb-image" || (cmd == "qemu" && !opts.smoke))
+        {
+            return Err("--data is accepted by usb-image and qemu (without --smoke) only".into());
+        }
+        if !opts.data && (opts.passphrase_file.is_some() || opts.data_argon2.is_some()) {
+            return Err("--passphrase-file and --data-argon2 go with --data".into());
         }
         Ok(opts)
     });
@@ -282,7 +325,8 @@ pub fn status(cmd: &mut Command) -> Result {
 pub struct Artifacts {
     pub kernel: PathBuf,
     pub usb: PathBuf,
-    /// The stick has a `SOVLOGS` partition (QEMU boots a writable copy).
+    /// The stick has a partition the kernel writes, `SOVLOGS` or `SOVDATA`
+    /// (QEMU boots a writable copy).
     pub logs: bool,
 }
 
@@ -300,6 +344,8 @@ fn build(opts: &Opts) -> Result<Artifacts> {
         // `qemu --compat-dev DIR`: the user's musl loader and programs.
         extra.extend(compat_dev::root_files(dir)?);
         compat_dev::IMAGE_NAME
+    } else if opts.data {
+        "sovereign-usb-data.img"
     } else if opts.logs {
         "sovereign-usb-logs.img"
     } else {
@@ -307,21 +353,31 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     };
     rootfs::make(&rootfs, &bins, &extra)?;
     let logs = opts.with_logs().then(devprobe::log_spec);
-    let usb = image::write(&kernel, &rootfs, &out_dir().join(name), false, logs.as_ref())?;
+    let data = opts.data_volume()?;
+    let usb = image::write(&kernel, &rootfs, &out_dir().join(name), false, logs.as_ref(), data.as_deref())?;
     // A build never leaves anything behind in the pinned submodule.
     guard::check_submodule()?;
-    Ok(Artifacts { kernel, usb, logs: logs.is_some() })
+    Ok(Artifacts { kernel, usb, logs: logs.is_some() || data.is_some() })
 }
 
 /// ci's `[logs]` stage image: the release user space plus the dev-probe
-/// files, with `SOVLOGS` (`target/sovereign/smoke-logs.img`).
+/// files, with `SOVLOGS` and an encrypted `SOVDATA` under the TEST-ONLY
+/// passphrase (`target/sovereign/smoke-logs.img`).
 fn logs_stage_image(kernel: &Path) -> Result<Artifacts> {
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs-logs.img");
     let mut extra = browser::rootfs_files(&browser::fetch()?)?;
     extra.extend(devprobe::root_files(&bins.flight, kernel)?);
     rootfs::make(&rootfs, &bins, &extra)?;
-    let usb = image::write(kernel, &rootfs, &out_dir().join("smoke-logs.img"), false, Some(&devprobe::log_spec()))?;
+    let data = datavol::make(&datavol::Lock::new(datavol::SMOKE_PASSPHRASE.to_vec(), datavol::SMOKE_PARAMS)?)?;
+    let usb = image::write(
+        kernel,
+        &rootfs,
+        &out_dir().join("smoke-logs.img"),
+        false,
+        Some(&devprobe::log_spec()),
+        Some(&data),
+    )?;
     let _ = std::fs::remove_file(&rootfs);
     Ok(Artifacts { kernel: kernel.to_path_buf(), usb, logs: true })
 }
@@ -338,17 +394,24 @@ fn usb_image(opts: &Opts) -> Result {
     let has_keys = !extra.is_empty();
     let dev = if opts.dev_probe { devprobe::root_files(&bins.flight, &kernel)? } else { Vec::new() };
     let logs = opts.with_logs().then(devprobe::log_spec);
+    let data = opts.data_volume()?;
     rootfs::make(&rootfs, &bins, &[browser, extra, dev].concat())?;
-    let name = if opts.dev_probe { devprobe::DEV_IMAGE_NAME } else { image::DEFAULT_NAME };
+    let name = if opts.dev_probe {
+        devprobe::DEV_IMAGE_NAME
+    } else if opts.data {
+        "sovereign-usb-data.img"
+    } else {
+        image::DEFAULT_NAME
+    };
     let out = opts.out.clone().unwrap_or_else(|| out_dir().join(name));
-    let written = image::write(&kernel, &rootfs, &out, opts.force, logs.as_ref());
+    let written = image::write(&kernel, &rootfs, &out, opts.force, logs.as_ref(), data.as_deref());
     if has_keys {
         // The intermediate root volume holds the keys too: do not leave it.
         let _ = std::fs::remove_file(&rootfs);
     }
     let out = written?;
     guard::check_submodule()?;
-    image::print_flash_instructions(&out, logs.is_some());
+    image::print_flash_instructions(&out, logs.is_some(), data.is_some());
     Ok(())
 }
 

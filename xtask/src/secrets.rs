@@ -32,17 +32,18 @@ fn git(args: &[&str]) -> Result<std::process::Output> {
     Command::new("git").current_dir(root()).args(args).output().map_err(|e| format!("cannot run git: {e}"))
 }
 
-/// Read and check a secrets file; the bytes to install.
-pub fn load(path: &Path) -> Result<Vec<u8>> {
+/// A secret file given as `flag`: a regular file of at most 16 KiB which,
+/// inside the repository, is git-ignored and untracked. Its canonical path.
+pub fn check_kept_out_of_git(path: &Path, flag: &str) -> Result<PathBuf> {
     let shown = path.display();
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("--secrets {shown}: {e}"))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{flag} {shown}: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("--secrets {shown}: not a regular file"));
+        return Err(format!("{flag} {shown}: not a regular file"));
     }
     if meta.len() > MAX_SIZE {
-        return Err(format!("--secrets {shown}: larger than {MAX_SIZE} bytes"));
+        return Err(format!("{flag} {shown}: larger than {MAX_SIZE} bytes"));
     }
-    let abs = fs::canonicalize(path).map_err(|e| format!("--secrets {shown}: {e}"))?;
+    let abs = fs::canonicalize(path).map_err(|e| format!("{flag} {shown}: {e}"))?;
     let repo = fs::canonicalize(root()).unwrap_or_else(|_| root());
     if let Ok(rel) = abs.strip_prefix(&repo) {
         let rel = rel.to_string_lossy();
@@ -50,12 +51,19 @@ pub fn load(path: &Path) -> Result<Vec<u8>> {
         let ignored = git(&["check-ignore", "-q", "--", &rel])?.status.success();
         if tracked || !ignored {
             return Err(format!(
-                "--secrets {shown}: inside the repository but {}; keep keys outside it, or in a git-ignored \
+                "{flag} {shown}: inside the repository but {}; keep it outside, or in a git-ignored \
                  file such as secrets/keys or local.secrets",
                 if tracked { "tracked by git" } else { "not git-ignored" }
             ));
         }
     }
+    Ok(abs)
+}
+
+/// Read and check a secrets file; the bytes to install.
+pub fn load(path: &Path) -> Result<Vec<u8>> {
+    let shown = path.display();
+    let abs = check_kept_out_of_git(path, "--secrets")?;
     let bytes = fs::read(&abs).map_err(|e| format!("--secrets {shown}: {e}"))?;
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("--secrets {shown}: not UTF-8 text"))?;
     let config = Config::parse(text).map_err(|e| format!("--secrets {shown}: {e}"))?;

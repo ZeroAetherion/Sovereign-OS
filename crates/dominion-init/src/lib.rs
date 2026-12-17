@@ -35,8 +35,14 @@
 //! [`KERNEL_LOG_READERS`] reads it ([`kernel_log_scope`]). And no child may
 //! register as the `/dev/aetherion-inet` network provider (kind 12): every
 //! one of them would otherwise inherit the right ([`GATED`]).
+//!
+//! An encrypted `/data` on the boot stick (`SOVDATA`, kind 14) can be
+//! unlocked only by a process the kernel starts: init asks for its
+//! passphrase on the console before the first session ([`data`]).
 
 #![forbid(unsafe_code)]
+
+pub mod data;
 
 use std::time::{Duration, Instant};
 

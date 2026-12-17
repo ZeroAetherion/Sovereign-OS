@@ -58,7 +58,8 @@ use sovereign_drmtest::{BARS, CURSOR, Pointer, bar_color};
 use crate::qmp::Qmp;
 use crate::screen::Screen;
 use crate::{
-    Artifacts, Opts, Result, ai_mock, compat, devprobe, esp, image, kernel, licence, out_dir, tls_serve, web_serve,
+    Artifacts, Opts, Result, ai_mock, compat, datavol, devprobe, esp, image, kernel, licence, out_dir, tls_serve,
+    web_serve,
 };
 
 /// The guest address QEMU forwards to an echo server (`cat`) on port 7.
@@ -1197,6 +1198,13 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
 const KERNEL_LOG_SCOPED: &str = "dominion-init: kernel log: /dev/kmsg readable only by raphael-flight; no program may \
                                  register as the /dev/aetherion-inet provider";
 
+/// init's line before it asks for the `/data` passphrase.
+const DATA_LOCKED: &str = "dominion-init: /data: SOVDATA holds an encrypted volume; type its passphrase to unlock it";
+/// The file each `[logs]` boot writes on `/data` (boot 2 reads boot 1's).
+const DATA_SMOKE_FILE: &str = "/data/sovereign-smoke";
+/// init's prompt for it.
+const PROMPT_DATA: &str = dominion_init::data::PROMPT;
+
 /// The init line of a stick that serves the record files.
 const RECORDS_SERVED: &str =
     "dominion-init: boot-stick records: /dev/aetherion-logs serves 8 record files; only raphael-flight may write them";
@@ -1205,8 +1213,11 @@ fn has_mac(b: &[u8]) -> bool {
     String::from_utf8_lossy(b).to_ascii_lowercase().contains(MAC)
 }
 
-/// ci's `[logs]` stage: boot `art` (a dev image with `SOVLOGS`) twice from
-/// one writable copy, under AMD-Vi with a foreign NVMe drive.
+/// ci's `[logs]` stage: boot `art` (a dev image with `SOVLOGS` and an
+/// encrypted `SOVDATA`) twice from one writable copy, under AMD-Vi with a
+/// foreign NVMe drive. Each boot, PID 1 unlocks `/data` with the TEST-ONLY
+/// passphrase typed on the console (boot 1 after a wrong one), and the
+/// console shell writes the boot's number there; boot 2 reads boot 1's.
 pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
     let tag = "logs";
     let started = Instant::now();
@@ -1238,9 +1249,16 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
     if esp::log_records(&after)? != records {
         problems.push("the SOVLOGS layout (names, sizes, chains) changed".into());
     }
-    // Only the two record files may differ from the image as built.
+    // Only the two record files and the data volume may differ from the
+    // image as built.
     let allowed: Vec<&esp::LogRecord> =
         records.iter().filter(|r| r.name == "RECORD00.LOG" || r.name == "RECORD01.LOG").collect();
+    let (data_off, data_len) = esp::partition_range(&base, esp::DATA_PART_NAME, esp::DATA_TYPE)?;
+    if esp::partition_range(&after, esp::DATA_PART_NAME, esp::DATA_TYPE)? != (data_off, data_len) {
+        problems.push("the SOVDATA partition moved or changed size".into());
+    }
+    let in_data = |off: u64| off >= data_off && off + 512 <= data_off + data_len;
+    let mut data_changed = 0usize;
     let mut changed = 0usize;
     if after.len() != base.len() {
         problems.push("the stick changed size".into());
@@ -1249,8 +1267,10 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
             if a != b {
                 changed += 1;
                 let off = (i * 512) as u64;
-                if !allowed.iter().any(|r| r.covers(off, 512)) {
-                    problems.push(format!("the stick changed outside RECORD00/01.LOG, at byte {off}"));
+                if in_data(off) {
+                    data_changed += 1;
+                } else if !allowed.iter().any(|r| r.covers(off, 512)) {
+                    problems.push(format!("the stick changed outside RECORD00/01.LOG and SOVDATA, at byte {off}"));
                     break;
                 }
             }
@@ -1348,10 +1368,31 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
         }
         Err(e) => problems.push(e),
     }
+    // The data volume, read on the host: boot 2's file, unlocked with the
+    // passphrase alone, and nothing of it in clear on the stick.
+    let volume = after.get(data_off as usize..(data_off + data_len) as usize).unwrap_or_default();
+    let name = DATA_SMOKE_FILE.trim_start_matches("/data");
+    match datavol::read_file(volume, name, datavol::SMOKE_PASSPHRASE) {
+        Ok(b) if b == b"boot 2\n" => {}
+        Ok(b) => problems.push(format!("SOVDATA {name} reads {:?}, not \"boot 2\"", String::from_utf8_lossy(&b))),
+        Err(e) => problems.push(format!("SOVDATA {name}: {e}")),
+    }
+    if datavol::read_file(volume, datavol::README_PATH, b"not the passphrase").is_ok() {
+        problems.push("SOVDATA unlocks with a wrong passphrase".into());
+    }
+    if volume.windows(7).any(|w| w == b"boot 2\n") || volume.windows(16).any(|w| w == &datavol::README.as_bytes()[..16])
+    {
+        problems.push("SOVDATA holds plaintext".into());
+    }
+    if data_changed == 0 {
+        problems.push("nothing was written inside SOVDATA".into());
+    }
     if problems.is_empty() {
         println!(
-            "xtask: smoke  [{tag}] PASS in {}s: two boots recorded on SOVLOGS ({changed} blocks changed, all inside \
-             RECORD00/01.LOG; GPT, ESP and FAT metadata identical), foreign NVMe drive unchanged",
+            "xtask: smoke  [{tag}] PASS in {}s: two boots recorded on SOVLOGS and /data unlocked by PID 1 \
+             ({changed} blocks changed, all inside RECORD00/01.LOG or SOVDATA ({data_changed}); GPT, ESP and FAT \
+             metadata identical; boot 2's file read on the host with the passphrase, no plaintext), foreign NVMe \
+             drive unchanged",
             started.elapsed().as_secs()
         );
         Ok(())
@@ -1389,6 +1430,33 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64, pcr8: &str) -> Resul
     println!("xtask: smoke  [{tag}] booting the SOVLOGS stick...");
     let record = format!("RECORD{:02}.LOG", boot - 1);
     let steps = (|| -> Result {
+        // PID 1 asks for the /data passphrase before the first session.
+        s.wait_for(
+            0,
+            &[text(BANNER), text(DATA_LOCKED), text(PROMPT_DATA)],
+            Duration::from_secs(180),
+            "the /data prompt",
+        )?;
+        let pass = String::from_utf8_lossy(datavol::SMOKE_PASSPHRASE).into_owned();
+        let unlocked = if boot == 1 {
+            // A wrong passphrase first: refused, the kernel's back-off waited out, asked again.
+            let from = s.log.len();
+            println!("xtask: smoke  [{tag}] a wrong /data passphrase");
+            s.qmp()?.type_text("not the passphrase\n")?;
+            s.wait_for(
+                from,
+                &[text("dominion-init: /data: wrong passphrase (1 of 5); the next try waits "), text(PROMPT_DATA)],
+                Duration::from_secs(60),
+                "the wrong passphrase refused",
+            )?;
+            "dominion-init: /data: unlocked after 1 wrong passphrase(s) (SOVDATA mounted for every program)"
+        } else {
+            "dominion-init: /data: unlocked (SOVDATA mounted for every program)"
+        };
+        let from = s.log.len();
+        println!("xtask: smoke  [{tag}] the /data passphrase");
+        s.qmp()?.type_text(&format!("{pass}\n"))?;
+        s.wait_for(from, &[text(unlocked)], Duration::from_secs(60), "/data unlocked")?;
         s.wait_for(
             0,
             &[
@@ -1422,6 +1490,20 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64, pcr8: &str) -> Resul
         )?;
         // Nor the kernel log (kind 13, the flight recorder's alone).
         s.step("cat /dev/kmsg", &[line("cat: /dev/kmsg: Permission denied")])?;
+        // /data is mounted for every program, but only PID 1 may unlock it:
+        // a forked child's kind-14 capability never carries EXECUTE.
+        s.step("cat /dev/aetherion-data", &[line("cat: /dev/aetherion-data: Permission denied")])?;
+        s.step(
+            &format!("cat {}", datavol::README_PATH.replacen('/', "/data/", 1)),
+            &[line(datavol::README.trim_end())],
+        )?;
+        if boot == 2 {
+            s.step(&format!("cat {DATA_SMOKE_FILE}"), &[line("boot 1")])?;
+        }
+        s.step(
+            &format!("echo boot {boot} > {DATA_SMOKE_FILE} && cat {DATA_SMOKE_FILE}"),
+            &[line(&format!("boot {boot}"))],
+        )?;
         let from = s.log.len();
         println!("xtask: smoke  $ poweroff");
         s.qmp()?.type_text("poweroff\n")?;

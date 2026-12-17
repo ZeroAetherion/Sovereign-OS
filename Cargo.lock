@@ -1379,6 +1379,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "cherub-fs",
+ "dominion-init",
  "ophanim-attest",
  "rustls",
  "serde_json",

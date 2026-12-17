@@ -30,10 +30,13 @@
 //!   raw-frame lanes.
 //! * [`caps`]: the kernel capabilities this process holds
 //!   (`PR_AETHERION_CAPS`): list, drop, scope its children.
+//! * [`data`]: `/dev/aetherion-data`: the encrypted `/data` volume's
+//!   status and unlocking it (PID 1 only).
 //! * [`snapshot`]: AetherionFS directory snapshots and rollback.
 //! * [`bus`]: `/dev/aetherion-bus`: call typed intents by name, serve
 //!   `app.*` intents of one's own.
-//! * [`tty`]: raw terminal input for a program that edits lines itself.
+//! * [`tty`]: raw terminal input for a program that edits lines itself,
+//!   and a no-echo line for a secret typed on the console.
 //! * [`probe`]: kernel conformance probes (the Linux calls foreign programs
 //!   make), for `compat-probe`.
 //!
@@ -57,6 +60,7 @@
 pub mod bus;
 pub mod caps;
 pub mod console;
+pub mod data;
 pub mod drm;
 pub mod evdev;
 pub mod net;

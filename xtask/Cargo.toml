@@ -40,6 +40,8 @@ sovereign-ai.workspace = true
 sovereign-bridge.workspace = true
 # The smoke test gates `compat-probe` with its table of kernel items.
 virtue-compat.workspace = true
+# The `[logs]` stage answers PID 1's `/data` passphrase prompt.
+dominion-init.workspace = true
 # `tls-serve`: the smoke test's TLS 1.3 server, with the TEST-ONLY
 # certificate from sovereign-net.
 sovereign-net.workspace = true

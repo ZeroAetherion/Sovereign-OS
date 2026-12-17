@@ -10,9 +10,12 @@
 //!    under their Archangels (`gabriel-net`, `uriel-index`) and keep them
 //!    running; publish what is supervised in `/run/angels/status`
 //!    (`angelctl status`).
-//! 3. Run one session on the console: the desktop (`sovereign-compositor`)
+//! 3. If the boot stick carries an encrypted `/data` (`SOVDATA`), ask for
+//!    its passphrase on the console and unlock it (`dominion_init::data`;
+//!    only a process the kernel starts may).
+//! 4. Run one session on the console: the desktop (`sovereign-compositor`)
 //!    when `/dev/dri/card0` exists, else the console shell.
-//! 4. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
+//! 5. Reap it and act on its exit code (`sovereign_sdk::session`): 200/201
 //!    sync and power off / restart, 202/203 switch session, anything else
 //!    restarts it with back-off. A desktop that keeps failing gives way to
 //!    the console.
@@ -22,20 +25,23 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::{self, BufRead as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dominion_init::data::{self as data_volume, Answer};
 use dominion_init::{
     Angel, CHILD_ENV, Decision, GATED, KERNEL_LOG_READERS, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session,
     Supervisor, Why, child_scope, first_session,
 };
 use sovereign_choir::{Archangel, ArchangelSpec, Choir, MANIFEST_DIR, STATUS_PATH, status};
 use sovereign_sdk::caps::{self, Kind};
+use sovereign_sdk::data::{DataDevice, Status, Unlock};
 use sovereign_sdk::power::{self, PowerAction};
-use sovereign_sdk::{drm, process, sysinfo};
+use sovereign_sdk::{drm, process, sysinfo, tty};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -62,6 +68,7 @@ fn main() -> ExitCode {
     let mut hinted = false;
     let mut angels = load_angels();
     start_due(&mut angels);
+    unlock_data();
 
     loop {
         let session = sup.session();
@@ -101,6 +108,70 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// `/dev/aetherion-data`, for [`data_volume::unlock_data`].
+struct Dev(DataDevice);
+
+impl data_volume::DataDev for Dev {
+    fn status(&mut self) -> io::Result<Status> {
+        self.0.status()
+    }
+    fn unlock(&mut self, passphrase: &[u8]) -> io::Result<Unlock> {
+        self.0.unlock(passphrase)
+    }
+}
+
+/// The console init runs on (fds 0-2).
+struct Console;
+
+impl data_volume::Console for Console {
+    fn say(&mut self, line: &str) {
+        log!("{line}");
+    }
+
+    fn ask(&mut self, prompt: &str, timeout: Duration) -> Answer {
+        print!("{prompt}");
+        let _ = io::stdout().flush();
+        // Lines are still edited by the kernel; nothing typed is echoed.
+        let quiet = tty::NoEcho::enter();
+        let answer = match tty::wait_readable(timeout) {
+            Ok(true) => {
+                let mut line = Vec::new();
+                match io::stdin().lock().read_until(b'\n', &mut line) {
+                    Ok(0) => Answer::Eof,
+                    Ok(_) => {
+                        while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                            line.pop();
+                        }
+                        if line.is_empty() { Answer::Skip } else { Answer::Line(line) }
+                    }
+                    Err(_) => Answer::Eof,
+                }
+            }
+            Ok(false) => Answer::Timeout,
+            Err(_) => Answer::Eof,
+        };
+        drop(quiet);
+        // The newline typed was not echoed.
+        println!();
+        answer
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        thread::sleep(d);
+    }
+}
+
+/// Unlock the boot stick's encrypted `/data`, if it has one (kind 14:
+/// only a process the kernel starts may open `/dev/aetherion-data`).
+fn unlock_data() {
+    let outcome = match DataDevice::open() {
+        Ok(Some(dev)) => data_volume::unlock_data(&mut Dev(dev), &mut Console),
+        Ok(None) => data_volume::Outcome::None,
+        Err(e) => data_volume::Outcome::Failed(format!("{}: {e}", sovereign_sdk::data::PATH)),
+    };
+    log!("{}", data_volume::describe(&outcome));
 }
 
 fn delay_note(d: Duration) -> String {
