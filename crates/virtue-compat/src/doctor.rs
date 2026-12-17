@@ -22,6 +22,9 @@ pub trait Machine {
     /// The kernel's Landlock ABI version (PUI-35; `no_new_privs`, which
     /// `run` sets before it, works since v4.2.1, PUI-39).
     fn landlock(&self) -> io::Result<u32>;
+    /// Open `/dev/ntsync` read-only and close it: this process holds the
+    /// NT-sync capability, which `run` keeps for the program (Wine).
+    fn ntsync(&self) -> io::Result<()>;
 }
 
 /// One check's outcome.
@@ -82,6 +85,18 @@ pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
         kernel("AF_INET loopback", m.inet_loopback(), "PUI-27, ZeroAetherion/Aetherion#29"),
         kernel("symbolic links", m.symlink(), "PUI-34, ZeroAetherion/Aetherion#30"),
         kernel("file times", m.set_times(), "PUI-29, ZeroAetherion/Aetherion#33"),
+        match m.ntsync() {
+            Ok(()) => check("NT sync", true, "/dev/ntsync opens: run keeps it for the program (Wine's waits)", ""),
+            Err(e) => check(
+                "NT sync",
+                false,
+                "",
+                format!(
+                    "/dev/ntsync: {e} (start virtue-compat from sovereign-sh, the line that carries it; \
+                     Wine then waits through wineserver)"
+                ),
+            ),
+        },
         match m.landlock() {
             Ok(abi) if abi > 0 => {
                 check("Landlock", true, format!("ABI {abi}: run confines {name} to its home, the tree and /tmp"), "")
@@ -144,6 +159,10 @@ impl Machine for Real {
     fn landlock(&self) -> io::Result<u32> {
         sovereign_sdk::landlock::abi()
     }
+
+    fn ntsync(&self) -> io::Result<()> {
+        std::fs::File::open("/dev/ntsync").map(drop)
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +174,7 @@ mod tests {
         files: BTreeSet<&'static str>,
         inet: bool,
         landlock: bool,
+        ntsync: bool,
     }
 
     impl Machine for Fake {
@@ -173,11 +193,14 @@ mod tests {
         fn landlock(&self) -> io::Result<u32> {
             if self.landlock { Ok(3) } else { Err(io::Error::from_raw_os_error(95)) }
         }
+        fn ntsync(&self) -> io::Result<()> {
+            if self.ntsync { Ok(()) } else { Err(io::Error::from_raw_os_error(13)) }
+        }
     }
 
     #[test]
     fn todays_guest_and_a_ready_one() {
-        let guest = Fake { files: BTreeSet::new(), inet: false, landlock: false };
+        let guest = Fake { files: BTreeSet::new(), inet: false, landlock: false, ntsync: false };
         let c = checks(&guest, &Layout::ram(), "claude");
         let r = report(&c);
         assert!(r.contains("missing  musl loader"), "{r}");
@@ -187,12 +210,14 @@ mod tests {
         assert!(r.contains("ok       file times"), "{r}");
         assert!(r.contains("no data volume yet, #27c"), "{r}");
         assert!(r.contains("(PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"), "{r}");
+        assert!(r.contains("missing  NT sync           /dev/ntsync: Permission denied"), "{r}");
         let ready = Fake {
             files: [MUSL_LOADER, MUSL_LIBC, BASH, CA_BUNDLE, DATA, "/var/lib/virtue-compat/home/.local/bin/claude"]
                 .into_iter()
                 .collect(),
             inet: true,
             landlock: true,
+            ntsync: true,
         };
         let c = checks(&ready, &Layout::ram(), "claude");
         let missing: Vec<_> = c.iter().filter(|c| !c.ok).map(|c| c.what).collect();
@@ -203,5 +228,6 @@ mod tests {
             r.contains("ok       Landlock          ABI 3: run confines claude to its home, the tree and /tmp"),
             "{r}"
         );
+        assert!(r.contains("ok       NT sync           /dev/ntsync opens: run keeps it"), "{r}");
     }
 }

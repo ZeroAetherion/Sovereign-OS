@@ -54,6 +54,7 @@ fn main() -> ExitCode {
     check_root();
     scope_records();
     scope_kernel();
+    scope_ntsync();
 
     let display = Path::new(drm::CARD0).exists();
     let compositor = is_file(Session::Desktop.program().path);
@@ -248,6 +249,18 @@ fn scope_kernel() {
         );
     } else {
         log!("warning: cannot scope the kernel log and the inet provider for children: {}", failed.join(", "));
+    }
+}
+
+/// Give no child NT synchronization (`/dev/ntsync`) but the session, which
+/// carries it down to `virtue-compat` for Wine ([`sovereign_sdk::caps::ntsync`]).
+fn scope_ntsync() {
+    match caps::ntsync::close() {
+        Ok(()) => log!(
+            "NT sync: /dev/ntsync only along the session's line to virtue-compat ({}); no Angel holds it",
+            caps::ntsync::LINE.map(|p| p.trim_start_matches("/bin/")).join(", ")
+        ),
+        Err(e) => log!("warning: cannot scope NT sync (/dev/ntsync) for children: {e}"),
     }
 }
 

@@ -654,6 +654,10 @@ fn smoke_steps(s: &mut Smoke) -> Result {
     // What the terminal's shell wrote on the desktop.
     s.step("cat /tmp/term.txt", &[line("terminal-ok")])?;
     s.step("cat /tmp/clip.txt", &[line("pasted-clip-me-ok")])?;
+    // NT sync in the desktop terminal: refused natively, open under `run`.
+    for (path, found) in desktop::NTSYNC_FILES {
+        s.step(&format!("cat {path}"), &[line(found)])?;
+    }
     // What `stty size` said in the terminal snapped to half the screen and
     // then maximized: the pty took each resized grid (TIOCSWINSZ).
     for (path, size) in &tty_sizes {
@@ -795,7 +799,9 @@ fn licence_steps(s: &mut Smoke) -> Result {
 /// sign-in hold the token the stand-in server gave; `virtue-compat run`
 /// confines a program with Landlock (Aetherion v4.2.1, PUI-39): the tree's
 /// shell writes its home and `/tmp` and reads the tree, and is refused the
-/// demo home, `/etc/angels`, `/var` and `/bin`; `/bin/claude` goes through
+/// demo home, `/etc/angels`, `/var` and `/bin`; `/dev/ntsync` opens only
+/// under `run` (the console shell closed it for native programs);
+/// `/bin/claude` goes through
 /// `run` (nothing installed, so it says how to install); `xdg-open` on
 /// the console, where no session serves `app.session.open_url`, prints
 /// the address for the person.
@@ -834,7 +840,18 @@ fn compat_steps(s: &mut Smoke) -> Result {
             text("ok       CA certificates"),
             text("missing  program"),
             text("ok       Landlock          ABI 3: run confines claude"),
+            text("ok       NT sync           /dev/ntsync opens: run keeps it"),
         ],
+    )?;
+    // NT sync (Wine 11's in-kernel waits) reaches foreign programs only
+    // through `virtue-compat run`: the console shell closed it for what it
+    // starts natively, so the tree's shell run directly is refused the
+    // device, and the same shell under `run` opens it.
+    let probe = "if : < /dev/ntsync; then echo ntsync-open; else echo ntsync-refused; fi";
+    s.step(&format!("{bin}/bash -c '{probe}'"), &[line("ntsync-refused")])?;
+    s.step(
+        &format!("virtue-compat run bash -c '{probe}'; echo run-$?"),
+        &[text("keeps Volume rw-, Net rw-, Ntsync rw-"), line("ntsync-open"), line("run-0")],
     )?;
     s.step(
         "claude; echo claude-$?",
@@ -873,7 +890,7 @@ fn compat_steps(s: &mut Smoke) -> Result {
         &[text("xdg-open: the session did not open it ("), line(&url), line("open-3")],
     )?;
     println!(
-        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; Landlock confines run (home, tree and /tmp only); claude and xdg-open answer as they should"
+        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; Landlock confines run (home, tree and /tmp only); /dev/ntsync only through run; claude and xdg-open answer as they should"
     );
     Ok(())
 }

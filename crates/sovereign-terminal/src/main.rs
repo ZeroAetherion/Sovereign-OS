@@ -26,6 +26,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use sovereign_client::Connection;
+use sovereign_sdk::caps;
 use sovereign_sdk::poll::Poller;
 use sovereign_sdk::pty::{self, Pty, WinSize};
 use sovereign_terminal::{NAME, Terminal};
@@ -99,7 +100,16 @@ fn run() -> Result<(), String> {
         log!("{line}");
     }
     let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("SOVEREIGN_TERMINAL", "1")];
-    let (pty, mut child) = pty::spawn(SHELL, &[], &env, size).map_err(|e| format!("{SHELL} on a pty: {e}"))?;
+    // NT sync (`/dev/ntsync`) goes on to the shell alone, on its way to
+    // `virtue-compat` (Wine); a link's `xdg-open` holds none.
+    if let Err(e) = caps::ntsync::close() {
+        log!("warning: cannot scope NT sync for children: {e}");
+    }
+    let (spawned, scoped) = caps::ntsync::spawn(SHELL, || pty::spawn(SHELL, &[], &env, size));
+    if let Err(e) = scoped {
+        log!("warning: NT sync scope around {SHELL}: {e}");
+    }
+    let (pty, mut child) = spawned.map_err(|e| format!("{SHELL} on a pty: {e}"))?;
     log!("started {SHELL} (pid {}) on {}, {}x{}", child.id(), pty.path(), size.cols, size.rows);
     flush(&mut conn, &mut term)?;
 

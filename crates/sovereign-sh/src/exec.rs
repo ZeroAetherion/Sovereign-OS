@@ -9,8 +9,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use sovereign_sdk::console;
 use sovereign_sdk::process::{Exit, signal_name};
+use sovereign_sdk::{caps, console};
 
 use crate::builtins::{self, Io, Ret};
 use crate::parse::{self, Env, Pipeline, RedirKind, expand, expand_parts};
@@ -235,7 +235,13 @@ impl Shell {
             // live group can take the terminal).
             cmd.process_group(0);
         }
-        let mut child = match cmd.spawn() {
+        // Only `virtue-compat` (directly or through `/bin/claude`) is on NT
+        // sync's line; every other command starts without it.
+        let (spawned, scoped) = caps::ntsync::spawn(path.to_str().unwrap_or(""), || cmd.spawn());
+        if let Err(e) = scoped {
+            eprintln!("sh: warning: NT sync scope around {}: {e}", args[0]);
+        }
+        let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("sh: {}: {}", args[0], builtins::describe(&e));

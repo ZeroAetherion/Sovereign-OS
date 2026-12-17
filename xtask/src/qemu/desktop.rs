@@ -860,6 +860,25 @@ fn clipboard_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     ds.type_text(s, " > /tmp/clip.txt\n")
 }
 
+/// NT sync down the desktop's line (compositor, shell, terminal, the
+/// terminal's shell): the tree's shell started natively is refused
+/// `/dev/ntsync`, the same shell under `virtue-compat run` opens it; each
+/// writes what it found to a file the console checks
+/// ([`NTSYNC_FILES`]).
+fn ntsync_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    println!("xtask: smoke  NT sync in a desktop terminal: refused natively, open under virtue-compat run");
+    let probe = |file: &str| {
+        format!("-c 'if : < /dev/ntsync; then echo ntsync-open > {file}; else echo ntsync-refused > {file}; fi'")
+    };
+    let [native, compat] = NTSYNC_FILES;
+    ds.type_text(s, &format!("{}/bash {}\n", crate::compat::BIN, probe(native.0)))?;
+    ds.type_text(s, &format!("virtue-compat run bash {}\n", probe(compat.0)))
+}
+
+/// The files [`ntsync_steps`] writes, with what each must hold.
+pub const NTSYNC_FILES: [(&str, &str); 2] =
+    [("/tmp/ntsync-native.txt", "ntsync-refused"), ("/tmp/ntsync-compat.txt", "ntsync-open")];
+
 /// The pid in `sovereign-terminal: started /bin/sovereign-sh (pid N)`.
 fn terminal_shell_pid(log: &str) -> Option<u32> {
     let rest = log.rsplit_once("sovereign-terminal: started /bin/sovereign-sh (pid ")?.1;
@@ -913,6 +932,7 @@ fn apps_steps(s: &mut Smoke, ds: &mut Session) -> Result<Vec<(&'static str, Stri
     ds.chord(s, &["up"], &[keys::UP])?;
     ds.type_text(s, "\n")?;
     clipboard_steps(s, ds)?;
+    ntsync_steps(s, ds)?;
     ds.type_text(s, "exit 3\n")?;
     s.wait_for(
         from,

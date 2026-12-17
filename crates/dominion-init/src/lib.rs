@@ -76,10 +76,15 @@ pub const INET_PROVIDERS: [&str; 1] = ["gabriel-net"];
 
 /// The capability kinds init closes in its child scope at start and opens
 /// only around the fork of a program allowed them ([`child_scope`]): the
-/// boot stick's record files, the `/dev/aetherion-inet` provider role and
-/// the kernel log.
-pub const GATED: [sovereign_sdk::caps::Kind; 3] =
-    [sovereign_sdk::caps::Kind::Logs, sovereign_sdk::caps::Kind::InetProvider, sovereign_sdk::caps::Kind::KernelLog];
+/// boot stick's record files, the `/dev/aetherion-inet` provider role, the
+/// kernel log and NT synchronization (`/dev/ntsync`, which only the line
+/// to `virtue-compat` carries: [`ntsync_scope`]).
+pub const GATED: [sovereign_sdk::caps::Kind; 4] = [
+    sovereign_sdk::caps::Kind::Logs,
+    sovereign_sdk::caps::Kind::InetProvider,
+    sovereign_sdk::caps::Kind::KernelLog,
+    sovereign_sdk::caps::Kind::Ntsync,
+];
 
 /// What a child of init may hold of a [`GATED`] kind (its child scope at
 /// the fork): `angel` is the Angel's name, `None` a session.
@@ -89,7 +94,20 @@ pub fn child_scope(kind: sovereign_sdk::caps::Kind, angel: Option<&str>) -> u8 {
         Kind::Logs => logs_scope(angel),
         Kind::KernelLog => kernel_log_scope(angel),
         Kind::InetProvider => inet_provider_scope(angel),
+        Kind::Ntsync => ntsync_scope(angel),
         _ => 0,
+    }
+}
+
+/// The `Ntsync` rights a child of init may hold: READ | WRITE for a
+/// session (both are on [`sovereign_sdk::caps::ntsync::LINE`], the line
+/// that carries `/dev/ntsync` down to `virtue-compat` for Wine), nothing for
+/// an Angel.
+pub fn ntsync_scope(angel: Option<&str>) -> u8 {
+    use sovereign_sdk::caps::{READ, WRITE};
+    match angel {
+        None => READ | WRITE,
+        Some(_) => 0,
     }
 }
 
@@ -407,9 +425,22 @@ mod tests {
     }
 
     #[test]
+    fn ntsync_only_down_the_line_to_virtue_compat() {
+        use sovereign_sdk::caps::{Kind, READ, WRITE, ntsync};
+        // Both sessions are on the line, so they can pass it on; no Angel is.
+        for s in [Session::Desktop, Session::Console] {
+            assert!(ntsync::LINE.contains(&s.program().path), "{s:?}");
+        }
+        assert_eq!(child_scope(Kind::Ntsync, None), READ | WRITE);
+        for angel in ["gabriel-net", "uriel-index", "raphael-flight", ""] {
+            assert_eq!(child_scope(Kind::Ntsync, Some(angel)), 0, "{angel}");
+        }
+    }
+
+    #[test]
     fn gated_kinds_open_only_for_their_angels() {
         use sovereign_sdk::caps::{EXECUTE, Kind, READ, WRITE};
-        assert_eq!(GATED.map(Kind::code), [11, 12, 13]);
+        assert_eq!(GATED.map(Kind::code), [11, 12, 13, 3]);
         assert_eq!(child_scope(Kind::KernelLog, Some("raphael-flight")), READ);
         assert_eq!(child_scope(Kind::Logs, Some("raphael-flight")), READ | WRITE);
         assert_eq!(child_scope(Kind::InetProvider, Some("gabriel-net")), EXECUTE);

@@ -14,6 +14,8 @@
 use std::fmt;
 use std::io;
 
+pub mod ntsync;
+
 use crate::sys::aetherion as sys;
 
 /// READ right.

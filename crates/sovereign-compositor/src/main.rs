@@ -42,6 +42,7 @@ use sovereign_compositor::kms::KmsDumb;
 use sovereign_compositor::server::Server;
 use sovereign_compositor::{Telemetry, clock_text};
 use sovereign_sdk::bus::{self, Bus};
+use sovereign_sdk::caps;
 use sovereign_sdk::drm;
 use sovereign_sdk::evdev::{self, Device};
 use sovereign_sdk::net::{self, NetDevice};
@@ -129,7 +130,11 @@ impl Proc {
     }
 
     fn start(&mut self) {
-        match Command::new(self.path).spawn() {
+        let (started, scoped) = caps::ntsync::spawn(self.path, || Command::new(self.path).spawn());
+        if let Err(e) = scoped {
+            log!("warning: NT sync scope around {}: {e}", self.path);
+        }
+        match started {
             Ok(c) => {
                 log!("started {} (pid {})", self.path, c.id());
                 self.child = Some(c);
@@ -283,6 +288,11 @@ fn main() -> ExitCode {
             "usage: sovereign-compositor\n  the desktop session (started by dominion-init; Ctrl+Alt+Backspace leaves it)"
         );
         return ExitCode::SUCCESS;
+    }
+    // NT sync (`/dev/ntsync`) goes on to the shell alone, on its way to
+    // `virtue-compat` (Wine); the assistant holds none.
+    if let Err(e) = caps::ntsync::close() {
+        log!("warning: cannot scope NT sync for children: {e}");
     }
     match run() {
         Ok(h) => {

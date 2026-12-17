@@ -28,6 +28,11 @@ fn code(c: i32) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    // NT sync (`/dev/ntsync`) goes on only to `virtue-compat` (and
+    // `/bin/claude`, which runs it), for Wine: no other command holds it.
+    if let Err(e) = sovereign_sdk::caps::ntsync::close() {
+        eprintln!("sh: warning: cannot scope NT sync for commands: {e}");
+    }
     let mut sh = Shell::from_env();
     match args.get(1).map(String::as_str) {
         Some("-c") => {

@@ -178,10 +178,65 @@ fn check_crates() -> Result {
     if problems.is_empty() { Ok(()) } else { Err(format!("guardrail violations:\n  {}", problems.join("\n  "))) }
 }
 
+/// The programs on NT sync's line to `virtue-compat`
+/// (`sovereign_sdk::caps::ntsync::LINE`) that start others, by the file
+/// that must close the kind in their child scope at start
+/// (`caps::ntsync::close`): without it every program they start would hold
+/// `/dev/ntsync`.
+const NTSYNC_CARRIERS: [&str; 5] = [
+    "dominion-init/src/main.rs",
+    "sovereign-compositor/src/main.rs",
+    "sovereign-shell/src/main.rs",
+    "sovereign-terminal/src/main.rs",
+    "sovereign-sh/src/main.rs",
+];
+
+/// Where the NT-sync child scope may be set by hand: the SDK's
+/// mechanism alone (`virtue-compat` narrows every kind in one loop).
+const NTSYNC_SCOPE_FILE: &str = "sovereign-sdk/src/caps/ntsync.rs";
+
+/// NT sync (`/dev/ntsync`) reaches only `virtue-compat` (D-W1 of
+/// `docs/phase5-m2-wine-preflight.md`): every carrier closes it at start,
+/// and no file but the SDK's opens it in a child scope. `files` = (path
+/// under `crates/`, text).
+fn ntsync_problems(files: &[(String, String)]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for carrier in NTSYNC_CARRIERS {
+        match files.iter().find(|(p, _)| p == carrier) {
+            Some((_, text)) if text.contains("ntsync::close()") => {}
+            Some(_) => problems.push(format!("crates/{carrier}: must call `caps::ntsync::close()` at start")),
+            None => problems.push(format!("crates/{carrier}: missing (an NT-sync carrier)")),
+        }
+    }
+    for (path, text) in files {
+        if path != NTSYNC_SCOPE_FILE
+            && text.lines().any(|l| code_part(l).contains("set_child_scope(Some(Kind::Ntsync)"))
+        {
+            problems.push(format!("crates/{path}: sets the NT-sync child scope by hand (use `caps::ntsync::spawn`)"));
+        }
+    }
+    problems
+}
+
+fn check_ntsync() -> Result {
+    let crates_dir = root().join("crates");
+    let mut paths = Vec::new();
+    rust_files(&crates_dir, &mut paths);
+    let mut files = Vec::new();
+    for f in paths {
+        let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let rel = f.strip_prefix(&crates_dir).unwrap_or(&f).to_string_lossy().into_owned();
+        files.push((rel, text));
+    }
+    let problems = ntsync_problems(&files);
+    if problems.is_empty() { Ok(()) } else { Err(format!("NT sync scope:\n  {}", problems.join("\n  "))) }
+}
+
 /// All guardrails.
 pub fn check() -> Result {
     check_submodule()?;
     check_crates()?;
+    check_ntsync()?;
     let headers = crate::licence::check()?;
     let packages = crate::deps::check()?;
     crate::secrets::check_repo()?;
@@ -190,7 +245,7 @@ pub fn check() -> Result {
     let components = crate::browser::check_licences(&browser)?;
     let compat = crate::compat::check()?;
     println!(
-        "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; \
+        "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; NT sync only on the line to virtue-compat; \
          licences per LICENSING.md (MPL-2.0 core, MIT OR Apache-2.0 SDK, {headers} source headers); \
          {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
@@ -205,6 +260,29 @@ pub fn check() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ntsync_carriers_close_it_and_nobody_opens_it_by_hand() {
+        let ok: Vec<(String, String)> = NTSYNC_CARRIERS
+            .iter()
+            .map(|p| (p.to_string(), "caps::ntsync::close();".to_string()))
+            .chain([(NTSYNC_SCOPE_FILE.to_string(), "set_child_scope(Some(Kind::Ntsync), r)".to_string())])
+            .collect();
+        assert!(ntsync_problems(&ok).is_empty());
+        let mut forgot = ok.clone();
+        forgot[1].1 = "fn main() {}".into();
+        assert_eq!(
+            ntsync_problems(&forgot),
+            ["crates/sovereign-compositor/src/main.rs: must call `caps::ntsync::close()` at start"]
+        );
+        let mut by_hand = ok.clone();
+        by_hand.push(("sovereign-monitor/src/main.rs".into(), "caps::set_child_scope(Some(Kind::Ntsync), 3)".into()));
+        assert_eq!(ntsync_problems(&by_hand).len(), 1);
+        // A comment saying so is not a call.
+        let mut commented = ok;
+        commented.push(("x/src/lib.rs".into(), "// set_child_scope(Some(Kind::Ntsync), 3)".into()));
+        assert!(ntsync_problems(&commented).is_empty());
+    }
 
     #[test]
     fn unsafe_keyword_detection() {

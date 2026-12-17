@@ -19,11 +19,17 @@ use sovereign_sdk::landlock::{self, access};
 
 /// The rights a program keeps of each restrictable kind; every kind not
 /// listed is dropped to nothing.
-pub const KEEP: [(Kind, u8); 2] = [
+pub const KEEP: [(Kind, u8); 3] = [
     // Its files: Landlock narrows them to the directories below.
     (Kind::Volume, READ | WRITE),
     // The network, through gabriel-net-angel (PUI-27 puts AF_INET on it).
     (Kind::Net, READ | WRITE),
+    // NT synchronization (`/dev/ntsync`, Aetherion's NT-sync engine with
+    // Linux's ioctls): Wine 11 uses it in every process it starts, so waits
+    // stay in the kernel instead of round trips to `wineserver`. Only the
+    // line from init to here carries it (`sovereign_sdk::caps::ntsync`);
+    // no native program holds it.
+    (Kind::Ntsync, READ | WRITE),
 ];
 
 /// The rights a program keeps of `kind` (0: none).
@@ -124,6 +130,9 @@ pub fn landlock_rules(home: &str, runtime: &str) -> Vec<(String, Access)> {
         "/dev/null",
         "/dev/tty",
         "/dev/pts",
+        // Wine's `wineserver` opens it read-only; its ioctls are the
+        // capability's business (KEEP).
+        "/dev/ntsync",
     ] {
         rules.push((p.into(), Access::Read));
     }
@@ -162,9 +171,9 @@ mod tests {
     fn capabilities_kept_and_dropped() {
         assert_eq!(rights(Kind::Volume), "rw-");
         assert_eq!(rights(Kind::Net), "rw-");
+        assert_eq!(rights(Kind::Ntsync), "rw-");
         for k in [
             Kind::Gpu,
-            Kind::Ntsync,
             Kind::BlockLane,
             Kind::Attest,
             Kind::Input,
@@ -172,11 +181,31 @@ mod tests {
             Kind::NetPolicy,
             Kind::AppNamespace,
             Kind::Logs,
+            Kind::InetProvider,
+            Kind::KernelLog,
+            Kind::DataVolume,
         ] {
             assert_eq!(keep(k), 0, "{k:?}");
             assert!(dropped().contains(&k));
         }
         assert_eq!(dropped().len(), Kind::RESTRICTABLE.len() - KEEP.len());
+    }
+
+    /// A foreign program keeps NT sync (Wine), within the rights every
+    /// process on the line to `virtue-compat` holds; nothing more.
+    #[test]
+    fn ntsync_kept_for_foreign_programs_and_nothing_widened() {
+        use sovereign_sdk::caps::ntsync;
+        assert_eq!(keep(Kind::Ntsync), READ | WRITE);
+        assert_eq!(ntsync::rights("/bin/virtue-compat"), READ | WRITE);
+        assert_eq!(ntsync::rights("/bin/claude"), READ | WRITE);
+        // The kinds kept are exactly these three, never EXECUTE.
+        let kept: Vec<Kind> = KEEP.iter().map(|(k, _)| *k).collect();
+        assert_eq!(kept, [Kind::Volume, Kind::Net, Kind::Ntsync]);
+        assert!(KEEP.iter().all(|(_, r)| r & EXECUTE == 0));
+        let rules = landlock_rules("/var/lib/virtue-compat/home", "/run/virtue-compat");
+        assert_eq!(allowed(&rules, "/dev/ntsync"), Some(Access::Read));
+        assert_eq!(allowed(&rules, "/dev/ntsyncx"), None);
     }
 
     #[test]

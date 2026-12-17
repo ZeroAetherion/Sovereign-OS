@@ -26,6 +26,7 @@ use sovereign_bridge::session::{self, BROWSER, BROWSER_OPEN, OPEN_OPTION, OPEN_U
 use sovereign_client::Connection;
 use sovereign_fs_ux::intents::BROWSE;
 use sovereign_sdk::bus::{self, Bus, Event};
+use sovereign_sdk::caps;
 use sovereign_sdk::poll::Poller;
 use sovereign_shell::open_url::{Action, Caller, Opener};
 use sovereign_shell::{App, Shell};
@@ -202,7 +203,12 @@ impl Programs {
             log!("not starting {program}: {MAX_PROGRAMS} programs running");
             return false;
         }
-        match Command::new(program).args(args).spawn() {
+        // Only the terminal is on NT sync's line to `virtue-compat`.
+        let (started, scoped) = caps::ntsync::spawn(program, || Command::new(program).args(args).spawn());
+        if let Err(e) = scoped {
+            log!("warning: NT sync scope around {program}: {e}");
+        }
+        match started {
             Ok(c) => {
                 log!("started {program} (pid {})", c.id());
                 self.running.push((program, c));
@@ -279,6 +285,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // NT sync (`/dev/ntsync`) goes on to terminals alone, on its way to
+    // `virtue-compat` (Wine): Files, the Monitor and the browser hold none.
+    if let Err(e) = caps::ntsync::close() {
+        log!("warning: cannot scope NT sync for children: {e}");
+    }
     let mut conn = Connection::connect(CONNECT_FOR)?;
     let mut programs = Programs::default();
     let result = serve(&mut conn, &mut programs);
