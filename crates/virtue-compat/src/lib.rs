@@ -12,7 +12,7 @@
 //! - [`layout`]: where the tree, the home and the runtime directory are;
 //! - [`env`]: the environment a program runs with;
 //! - [`scope`]: the kernel capabilities it keeps and the Landlock rules it
-//!   will run under (PUI-35);
+//!   will run under (PUI-35, PUI-39);
 //! - [`elf`]: a program's `PT_INTERP`, checked against the loaders the
 //!   tree holds;
 //! - [`vendor`]: the vendor's release manifest, and a binary checked against

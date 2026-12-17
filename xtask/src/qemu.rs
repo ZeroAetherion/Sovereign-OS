@@ -785,7 +785,7 @@ fn licence_steps(s: &mut Smoke) -> Result {
 /// The `virtue-compat` tree (`compat::tree`): musl's loader, brush and
 /// coreutils run on Aetherion; `virtue-compat doctor` finds the tree and
 /// names the kernel gaps; `/bin/claude` refuses to start unconfined
-/// (Landlock, PUI-35) and points to the explicit command; `xdg-open` on
+/// (Landlock, PUI-39) and points to the explicit command; `xdg-open` on
 /// the console, where no session serves `app.session.open_url`, prints
 /// the address for the person.
 fn compat_steps(s: &mut Smoke) -> Result {
@@ -823,7 +823,7 @@ fn compat_steps(s: &mut Smoke) -> Result {
     s.step(
         "claude; echo claude-$?",
         &[
-            text("Landlock is not available yet (PUI-35"),
+            text("Landlock cannot confine a program yet (PUI-39"),
             text("virtue-compat run --unconfined claude"),
             line("claude-126"),
         ],

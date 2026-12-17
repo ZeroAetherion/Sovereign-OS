@@ -81,12 +81,13 @@ pub const CHECKS: &[Check] = &[
     check("landlock", 35, 32, V420, "landlock_create_ruleset gives the ABI version"),
     // TODO(PUI-39): Landlock itself shipped in v4.2.0 (PUI-35), but
     // `prctl(PR_SET_NO_NEW_PRIVS)` answers EINVAL there, and Linux (so every
-    // Landlock user) sets it before `landlock_restrict_self`. Drafted as
-    // PUI-39, not filed; the row flips to `ok` when a release has it.
+    // Landlock user) sets it before `landlock_restrict_self`. Filed for
+    // v4.2.1 as ZeroAetherion/Aetherion#39; the row flips to `ok` when a
+    // release has it.
     check(
         "landlock-scope",
-        35,
-        32,
+        39,
+        39,
         None,
         "no_new_privs, then confined beneath one directory: writes there, EACCES outside",
     ),

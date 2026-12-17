@@ -79,7 +79,7 @@ pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
         kernel("AF_INET loopback", m.inet_loopback(), "PUI-27, ZeroAetherion/Aetherion#29"),
         kernel("symbolic links", m.symlink(), "PUI-34, ZeroAetherion/Aetherion#30"),
         kernel("file times", m.set_times(), "PUI-29, ZeroAetherion/Aetherion#33"),
-        check("Landlock", false, "", "not available yet (PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"),
+        check("Landlock", false, "", "cannot confine yet (PUI-39, ZeroAetherion/Aetherion#39): run needs --unconfined"),
     ]
 }
 

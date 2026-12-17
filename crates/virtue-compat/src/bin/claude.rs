@@ -5,7 +5,7 @@
 //! program itself is installed by the user (`virtue-compat install`), never
 //! shipped.
 //!
-//! Until Aetherion serves Landlock (PUI-35, ZeroAetherion/Aetherion#32) it
+//! Until Landlock can confine it (PUI-39, ZeroAetherion/Aetherion#39) it
 //! only says how to start `claude` unconfined: `--unconfined` is the
 //! person's choice each time, and this front never passes it.
 

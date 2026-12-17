@@ -94,8 +94,8 @@ release named), PUI-34's hard links (`link`/`linkat` stay `ENOSYS`: the
 symlink commit `2555e5f` defers them) and `landlock-scope`: Landlock
 itself works (`landlock` reads ABI 3), but `prctl(PR_SET_NO_NEW_PRIVS)`
 answers `EINVAL`, and Linux, so every Landlock user, sets it before
-`landlock_restrict_self` (drafted below as **PUI-39**, not filed). PUI-33 needs the 9800X3D (QEMU has no PCI hole
-under its RAM to over-count) and PUI-26c needs a stick with `SOVDATA`,
+`landlock_restrict_self` (**PUI-39**, filed as ZeroAetherion/Aetherion#39
+for v4.2.1). PUI-33 needs the 9800X3D (QEMU has no PCI hole under its RAM to over-count) and PUI-26c needs a stick with `SOVDATA`,
 which Sovereign's images do not carry yet. PUI-16 is still open and not
 filed.
 
@@ -146,7 +146,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Fixed in v4.2.0** (`ed3077e`, Landlock ABI 3 over directory scopes; `landlock` ok on the guest), except `PR_SET_NO_NEW_PRIVS` (`landlock-scope` gap: PUI-39) | ZeroAetherion/Aetherion#32 (closed) |
 | [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Fixed in v4.2.0** (`e3901f6`); `console-keys` (Up typed on the console) ok on the guest | ZeroAetherion/Aetherion#34 (closed) |
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
-| [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | Draft (found 2026-12-16 on v4.2.0; not filed) | — |
+| [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | Open (found 2026-12-16 on v4.2.0; filed 2026-12-17 for v4.2.1) | ZeroAetherion/Aetherion#39 |
 
 ---
 
@@ -2182,9 +2182,10 @@ the 9800X3D run after the fix checks it.
 
 ## PUI-39: `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`, so no Landlock user can restrict itself
 
-**Status: draft, not filed** (found 2026-12-16 by `compat-probe` on the
-v4.2.0 pin; filing waits for the user's approval). Proposed title:
+**Status: filed 2026-12-17 as ZeroAetherion/Aetherion#39**, for v4.2.1 (found
+2026-12-16 by `compat-probe` on the v4.2.0 pin). Title:
 `[v4.2.1] prctl(PR_SET_NO_NEW_PRIVS) answers EINVAL, so no Landlock user can restrict itself`.
+`compat-probe`'s `landlock-scope` row names it (`PUI-39 #39`).
 
 Found during Sovereign-OS Phase 5 M1, on Aetherion v4.2.0 (`0562f48`).
 

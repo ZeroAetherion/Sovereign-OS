@@ -186,8 +186,8 @@ fn run(layout: &Layout, args: &[String]) -> Result<(), String> {
         .and_then(|f| f.take(elf::HEAD as u64).read_to_end(&mut head))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let loader = elf::loader(&head)?;
-    // TODO(PUI-35): apply scope::landlock_rules through the SDK once
-    // Aetherion serves Landlock.
+    // TODO(PUI-39): apply scope::landlock_rules through the SDK once
+    // `prctl(PR_SET_NO_NEW_PRIVS)` works (ZeroAetherion/Aetherion#39).
     if !scope::LANDLOCK && !unconfined {
         return Err(scope::unconfined_notice(name).trim_end().to_string());
     }
@@ -201,7 +201,7 @@ fn run(layout: &Layout, args: &[String]) -> Result<(), String> {
     let version = current(layout, name).unwrap_or_else(|| "?".into());
     let kept: Vec<String> = scope::KEEP.iter().map(|(k, _)| format!("{k:?} {}", scope::rights(*k))).collect();
     eprintln!(
-        "virtue-compat: running {name} {version} (pid {}) under {CHOIR}: keeps {}, unconfined by Landlock (PUI-35)",
+        "virtue-compat: running {name} {version} (pid {}) under {CHOIR}: keeps {}, unconfined by Landlock (PUI-39)",
         std::process::id(),
         kept.join(", ")
     );

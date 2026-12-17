@@ -109,8 +109,8 @@ These come from the host (2026-12-14 spike; 2026-12-15 traces of `claude`
   the pinned release or earlier, so each accepted fix flips its row.
   On v4.2.0 (`0562f48`, pinned 2026-12-16) 24 rows are `ok` and three
   stay gaps: `hardlink` (hard links still `ENOSYS`), `sys-bus-usb`
-  (PUI-24) and `landlock-scope` (`PR_SET_NO_NEW_PRIVS` is `EINVAL`: draft
-  PUI-39), so the `scope::LANDLOCK` gate stays shut.
+  (PUI-24) and `landlock-scope` (`PR_SET_NO_NEW_PRIVS` is `EINVAL`: PUI-39,
+  #39, filed for v4.2.1), so the `scope::LANDLOCK` gate stays shut.
 
 ## The sign-in path (target)
 

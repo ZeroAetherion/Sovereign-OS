@@ -5,10 +5,12 @@
 //! it will run under.
 //!
 //! Landlock is Linux's ABI for unprivileged sandboxing; on Aetherion it is
-//! to be backed by the Cherubim's directory-scoped volume capabilities
-//! (PUI-35, ZeroAetherion/Aetherion#32). Until it lands the rule set is
-//! data only, and `virtue-compat run` refuses to start a program without
-//! it unless told `--unconfined`.
+//! backed by the Cherubim's directory-scoped volume capabilities (PUI-35,
+//! ZeroAetherion/Aetherion#32, v4.2.0). No program can restrict itself with
+//! it until `prctl(PR_SET_NO_NEW_PRIVS)` works (PUI-39,
+//! ZeroAetherion/Aetherion#39): until then the rule set is data only, and
+//! `virtue-compat run` refuses to start a program without it unless told
+//! `--unconfined`.
 
 use sovereign_sdk::caps::{EXECUTE, Kind, READ, WRITE};
 
@@ -31,7 +33,8 @@ pub fn keep(kind: Kind) -> u8 {
 /// time: nothing passes that flag on their behalf.
 // TODO(PUI-39): Aetherion v4.2.0 serves Landlock (PUI-35), but
 // `prctl(PR_SET_NO_NEW_PRIVS)`, which Linux needs before
-// `landlock_restrict_self`, answers EINVAL. Once a release has it, probe
+// `landlock_restrict_self`, answers EINVAL (ZeroAetherion/Aetherion#39,
+// filed for v4.2.1). Once a release has it, probe
 // both through the SDK (`set_no_new_privs`, `landlock_abi`) and confine.
 pub const LANDLOCK: bool = false;
 
@@ -39,7 +42,7 @@ pub const LANDLOCK: bool = false;
 /// that starts it anyway.
 pub fn unconfined_notice(name: &str) -> String {
     format!(
-        "Landlock is not available yet (PUI-35, ZeroAetherion/Aetherion#32), so {name} cannot be confined to its tree and home.\n\
+        "Landlock cannot confine a program yet (PUI-39, ZeroAetherion/Aetherion#39), so {name} cannot be confined to its tree and home.\n\
          To start it with its capability scope only (files and network kept, every other kernel capability dropped), run:\n\
          \n    virtue-compat run --unconfined {name}\n"
     )
@@ -51,7 +54,7 @@ pub fn unconfined_notice(name: &str) -> String {
 pub const INTENTS: [&str; 1] = ["app.session.open_url"];
 
 /// Landlock access groups (mapped onto `LANDLOCK_ACCESS_FS_*` bits by the
-/// SDK once PUI-35 lands).
+/// SDK once PUI-39 lands).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Read files and list directories.
@@ -139,7 +142,7 @@ mod tests {
     fn the_notice_names_the_issue_and_the_explicit_command() {
         const { assert!(!LANDLOCK) };
         let n = unconfined_notice("claude");
-        assert!(n.contains("ZeroAetherion/Aetherion#32"));
+        assert!(n.contains("ZeroAetherion/Aetherion#39"));
         assert!(n.contains("virtue-compat run --unconfined claude"));
     }
 
