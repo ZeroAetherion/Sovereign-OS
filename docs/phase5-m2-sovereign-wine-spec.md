@@ -1,8 +1,9 @@
 # Phase 5 M2: `ZeroAetherion/sovereign-wine`, scaffold and build specification
 
 Drafted 2026-12-17 on branch `phase-5-m1-compat`, after the user approved
-decisions D-W1 to D-W4 (`docs/phase5-m2-wine-preflight.md`). It is a
-specification only:
+decisions D-W1 to D-W4 (`docs/phase5-m2-wine-preflight.md`). Its own questions
+W-S1 to W-S4 were approved the same day (section 10). It is a specification
+only:
 
 - the repository `ZeroAetherion/sovereign-wine` is **not created**;
 - no Wine source or binary is committed to Sovereign OS;
@@ -130,8 +131,8 @@ How the flags were chosen:
 - `--with-inotify`: the headers are musl's. Until PUI-44 lands, Wine's
   `inotify_init1` fails and directory-change notification reports an error,
   as on any kernel without inotify.
-- `--without-gnutls`: open question W-S1 (section 10). Without it,
-  `secur32` and `bcrypt` lose TLS and part of their algorithms.
+- `--without-gnutls`: decision W-S1 (section 10): no GnuTLS in M2. Without
+  it, `secur32` and `bcrypt` lose TLS and part of their algorithms.
 - `--without-vulkan` and `--without-opengl` for M2: pre-flight P2-2 (lavapipe)
   comes later.
 - No `--with-wine64`: the build is pure WoW64, never the old two-tree build.
@@ -209,7 +210,8 @@ does. Sovereign OS will accept licences within the core gate's list plus a
 - the bundled libraries' permissive licences (`Zlib`, `libpng-2.0`, `IJG`,
   `MIT`, `BSD-3-Clause`).
 
-Never allowed: `GPL-*`, `AGPL-*`, and `LGPL-3.0*` (the latter pending W-S1).
+Never allowed: `GPL-*`, `AGPL-*`, and `LGPL-3.0*` (W-S1: no GnuTLS, so no
+Nettle or GMP).
 The `virtue-compat` tree's licences stay as they are.
 
 ## 5. Sovereign OS side: `xtask/src/wine.rs` (M2a)
@@ -225,9 +227,9 @@ It mirrors `xtask/src/browser.rs`:
 - the SBOM checked against `WINE_ONLY`;
 - `cargo xtask check` verifies the pin.
 
-On images, see open question W-S2. The staged tree is roughly 0.5 GB before
-compression, and the root volume is copied into RAM at boot. M2a ships it
-only on an image built with `--wine`. `qemu --smoke --wine` and a `[wine]`
+On images, decision W-S2: opt-in. The staged tree is roughly 0.5 GB before
+compression, and the root volume is copied into RAM at boot, so M2a ships it
+only on an image built with `--wine` (RAM-root images), never by default. `qemu --smoke --wine` and a `[wine]`
 stage of `cargo xtask ci` boot with more guest RAM.
 
 Also on the Sovereign side:
@@ -303,7 +305,8 @@ must not start programs itself.
    under the RAM root, <= 4096 bytes (`-EINVAL` otherwise).
 3. The shell shows a confirmation window the first time a given file
    (BLAKE3) runs in this boot: "Run the Windows program NAME under
-   virtue-compat? SHA-256 ...". Approve or Cancel; Esc cancels. See W-S4.
+   virtue-compat? SHA-256 ...". Approve or Cancel; Esc cancels. Decision
+   W-S4.
 4. On approval the shell starts `/bin/virtue-compat run wine --file PATH`
    through `caps::ntsync::spawn`. The shell is a carrier, and
    `/bin/virtue-compat` is on the line.
@@ -349,7 +352,7 @@ Limits that bind the driver:
 Wine programs open menus, tooltips and combo boxes as top-level popups at
 exact screen positions. M2b maps a popup into its owner's surface where it
 fits inside it, and otherwise shows it as its own window. This is a known
-fidelity gap, and W-S3 asks for the wire's answer.
+fidelity gap until wire v5's positioned popups (decision W-S3) land.
 
 Not in M2b:
 
@@ -402,29 +405,27 @@ Needs Aetherion v4.2.2 (hard links `link` + `linkat`, `waitid`).
 Borg Soft-Start (`raphael-heal-angel`, the faulted-thread sandbox and the
 assistant's shims) follows M2b and is out of this specification.
 
-## 10. Open questions for the user
+## 10. Decisions (approved by the user, 2026-12-17)
 
-- **W-S1: TLS and crypto inside Wine.** GnuTLS is LGPL-2.1, but its own
-  dependencies are not:
-  - Nettle and GMP are `LGPL-3.0-or-later OR GPL-2.0-or-later`;
-  - libunistring and libidn2 have the same kind of licence.
-
-  Shipping them widens the exception to LGPL-3. Options:
-  - (a) no GnuTLS in M2: `secur32` without TLS, and `bcrypt` without the
-    algorithms it takes from GnuTLS;
-  - (b) accept LGPL-3 for this prebuilt only;
-  - (c) a GnuTLS-compatible shim backed by `rustls` in a separate library: a
-    large job.
-
-  Recommendation: (a) for M2a and M2b, revisit with the first program that
-  needs it.
-- **W-S2: Wine on every image or opt-in.** It is about 0.5 GB in RAM on the
-  RAM root. Recommendation: opt-in (`usb-image --wine`) until the root can
-  stay on storage, with a `[wine]` stage in `cargo xtask ci`.
-- **W-S3: the wire's answer to popups.** Recommendation: wire v5 adds a
-  positioned popup window (relative to a parent, kept inside the screen by
-  the compositor). It joins the buffer sharing already planned for v5 (D9).
-  Until then the driver maps popups into their owner where they fit.
-- **W-S4: the double-click confirmation.** Recommendation: shown on the first
-  run of each file (by hash) per boot, by the shell, not by the assistant.
-  It is the person's own action, so it is not Michael's gate.
+- **W-S1: TLS and crypto inside Wine. Approved: no GnuTLS in M2** (option
+  (a)). GnuTLS is LGPL-2.1, but its own dependencies are not: Nettle and GMP
+  are `LGPL-3.0-or-later OR GPL-2.0-or-later`, and libunistring and libidn2
+  have the same kind of licence. Shipping them would widen the exception to
+  LGPL-3. So M2a and M2b build `--without-gnutls`: `secur32` has no TLS, and
+  `bcrypt` lacks the algorithms it takes from GnuTLS. `LGPL-3.0*` stays
+  refused by the SBOM check. Revisit with the first program that needs it;
+  the options then are LGPL-3 for this prebuilt only, or a GnuTLS-compatible
+  shim backed by `rustls` in a separate library.
+- **W-S2: Wine on images. Approved: opt-in.** About 0.5 GB in RAM on the
+  RAM root, so only an image built with `usb-image --wine` (and
+  `qemu --smoke --wine`) carries it, until the root can stay on storage.
+  `cargo xtask ci` gains a `[wine]` stage that builds and boots such an
+  image.
+- **W-S3: the wire's answer to popups. Approved: wire v5 adds a positioned
+  popup window**, placed relative to a parent and kept inside the screen by
+  the compositor. It joins the buffer sharing already planned for v5 (D9).
+  Until v5, the driver maps popups into their owner where they fit.
+- **W-S4: the double-click confirmation. Approved: the shell asks** the
+  first time each double-clicked `.exe` (by its BLAKE3) runs in a boot. It
+  is the person's own action, so it is the shell's prompt, not the
+  assistant's and not Michael's gate.
