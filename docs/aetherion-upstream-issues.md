@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.1.0 (`50c1c96`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.2.0 (`0562f48`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -78,7 +78,26 @@ a comment for #27c) was re-checked against `73694ec` and measured on the QEMU
 guest on 2026-12-15 (step 0), and filed the same day, with the user's
 approval, as one `[v4.2.0]` batch with PUI-32 and PUI-33 (#28-#37). The guest
 run found a new blocker (PUI-37: Bun's start-up check of page 0) and showed
-that musl's loader works, so PUI-30 is not filed.
+that musl's loader works, so PUI-30 is not filed. PUI-38 (record locks,
+#38) was filed on 2026-12-16 for v4.1.1, which was never cut.
+
+**Aetherion v4.2.0 (`0562f48`, pinned 2026-12-16) closes the batch:**
+PUI-23 (#24, `/dev/kmsg` + `syslog`), PUI-26c (#27c, the persistent and
+optionally encrypted `/data`), PUI-27 (#29), PUI-28 (#31), PUI-29 (#33),
+PUI-31 (#35), PUI-32 (#36), PUI-33 (#37), PUI-34's symbolic links (#30),
+PUI-35 (#32, but see PUI-39), PUI-36 (#34), PUI-37 (#28) and PUI-38 (#38).
+Every one that a program can check is checked on the QEMU guest by
+`/bin/compat-probe` in every smoke test (`virtue_compat::probe::CHECKS`,
+each row `ok` from the release its fix shipped in): on v4.2.0, 24 rows say
+`ok` and three stay gaps, PUI-24 (`/sys/bus/usb`, #25, still open, no
+release named), PUI-34's hard links (`link`/`linkat` stay `ENOSYS`: the
+symlink commit `2555e5f` defers them) and `landlock-scope`: Landlock
+itself works (`landlock` reads ABI 3), but `prctl(PR_SET_NO_NEW_PRIVS)`
+answers `EINVAL`, and Linux, so every Landlock user, sets it before
+`landlock_restrict_self` (drafted below as **PUI-39**, not filed). PUI-33 needs the 9800X3D (QEMU has no PCI hole
+under its RAM to over-count) and PUI-26c needs a stick with `SOVDATA`,
+which Sovereign's images do not carry yet. PUI-16 is still open and not
+filed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -111,22 +130,23 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-20](#pui-20-exec-refuses-programs-over-64-mib-and-loads-them-eagerly) | `execve` refuses programs over 64 MiB (`ENOMEM`) and populates every file page at load | **P1** | **Fixed in v3.4.1** | ZeroAetherion/Aetherion#21 |
 | [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | ZeroAetherion/Aetherion#22 |
 | [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | ZeroAetherion/Aetherion#23 |
-| [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | Open | ZeroAetherion/Aetherion#24 |
-| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open | ZeroAetherion/Aetherion#25 |
+| [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | **Fixed in v4.2.0** (`0e34b2c`); `/dev/kmsg` read by the flight recorder (kind 13) on the guest | ZeroAetherion/Aetherion#24 (closed) |
+| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open (not in v4.2.0; `compat-probe` `sys-bus-usb` stays a gap) | ZeroAetherion/Aetherion#25 |
 | [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; confirmed on the 9800X3D (2026-12-15) | ZeroAetherion/Aetherion#26 |
-| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**, confirmed on the 9800X3D (2026-12-15); 26c (persistent AetherionFS data volume) queued | ZeroAetherion/Aetherion#27 (#27a, #27b; #27c queued) |
-| [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-is-refused-first) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` costs a refused call (and the boot log one `not implemented` line) | P3 | **Open**, filed 2026-12-15 | ZeroAetherion/Aetherion#36 |
-| [PUI-33](#pui-33-memtotal-counts-the-physical-address-span-not-ram) | `MemTotal` (and `sysinfo`'s `totalram`) counts the physical address span up to the top of RAM, holes included: 34046 MiB on a 32 GiB machine | P3 | **Open**, filed 2026-12-15 | ZeroAetherion/Aetherion#37 |
-| [PUI-37](#pui-37-madvise-and-msync-succeed-on-unmapped-ranges-and-mincore-is-enosys) | `madvise`/`msync` succeed on unmapped ranges and `mincore` is `ENOSYS`: the musl `claude` (Bun) refuses to start | **P0** | **Open**, filed 2026-12-15, M1 package; seen on the guest | ZeroAetherion/Aetherion#28 |
-| [PUI-27](#pui-27-af_inet-sockets-for-unmodified-linux-programs) | `AF_INET` sockets for unmodified programs: loopback in the kernel, the rest through a registered Ring-3 provider | **P0** | **Open**, filed 2026-12-15, Phase 5 M1 package | ZeroAetherion/Aetherion#29 |
-| [PUI-28](#pui-28-asynchronous-signals-to-user-handlers) | Asynchronous signals to user handlers (`SIGCHLD`, `SIGWINCH` on resize, ...), `rt_sigsuspend` | **P1** | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#31 |
-| [PUI-29](#pui-29-utimensat-close_range-and-the-other-calls-the-linux-ai-clis-make) | `utimensat`, `close_range`, `epoll_pwait2`, `membarrier`, `sendmmsg`/`recvmmsg` | P2-P3 | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#33 |
+| [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**, confirmed on the 9800X3D (2026-12-15); 26c (persistent, optionally encrypted `/data` on `SOVDATA`) **fixed in v4.2.0** (`16435e8`, `b3ef1b3`), not yet used by Sovereign's images | ZeroAetherion/Aetherion#27 (#27a, #27b, #27c; closed) |
+| [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-is-refused-first) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` costs a refused call (and the boot log one `not implemented` line) | P3 | **Fixed in v4.2.0** (`abafa65`); `compat-probe` `pwritev2` ok on the guest | ZeroAetherion/Aetherion#36 (closed) |
+| [PUI-33](#pui-33-memtotal-counts-the-physical-address-span-not-ram) | `MemTotal` (and `sysinfo`'s `totalram`) counts the physical address span up to the top of RAM, holes included: 34046 MiB on a 32 GiB machine | P3 | **Fixed in v4.2.0** (`1df5101`: usable-RAM total); to confirm on the 9800X3D | ZeroAetherion/Aetherion#37 (closed) |
+| [PUI-37](#pui-37-madvise-and-msync-succeed-on-unmapped-ranges-and-mincore-is-enosys) | `madvise`/`msync` succeed on unmapped ranges and `mincore` is `ENOSYS`: the musl `claude` (Bun) refuses to start | **P0** | **Fixed in v4.2.0** (`abafa65`); `compat-probe` `mincore`, `madvise-unmapped`, `msync-unmapped`, `mmap-min-addr` ok on the guest | ZeroAetherion/Aetherion#28 (closed) |
+| [PUI-27](#pui-27-af_inet-sockets-for-unmodified-linux-programs) | `AF_INET` sockets for unmodified programs: loopback in the kernel, the rest through a registered Ring-3 provider | **P0** | **Fixed in v4.2.0** (`cebdea1` loopback, `ef87134` the `/dev/aetherion-inet` provider); `tcp-loopback`, `udp-loopback` ok on the guest; Sovereign's provider (`gabriel-net-angel`, workstream G) is next | ZeroAetherion/Aetherion#29 (closed) |
+| [PUI-28](#pui-28-asynchronous-signals-to-user-handlers) | Asynchronous signals to user handlers (`SIGCHLD`, `SIGWINCH` on resize, ...), `rt_sigsuspend` | **P1** | **Fixed in v4.2.0** (`d691dd7`); `signal-handler`, `sigchld`, `sigwinch`, `sa-restart`, `rt-sigsuspend` ok on the guest | ZeroAetherion/Aetherion#31 (closed) |
+| [PUI-29](#pui-29-utimensat-close_range-and-the-other-calls-the-linux-ai-clis-make) | `utimensat`, `close_range`, `epoll_pwait2`, `membarrier`, `sendmmsg`/`recvmmsg` | P2-P3 | **Fixed in v4.2.0** (`abafa65`, `1df5101` mtimes); `utimensat`, `close-range`, `epoll-pwait2`, `membarrier`, `sendmmsg` ok on the guest | ZeroAetherion/Aetherion#33 (closed) |
 | [PUI-30](#pui-30-musls-dynamic-loader-not-filed-it-works) | musl's dynamic loader | — | **Not needed**: works on the guest (2026-12-15) | — |
-| [PUI-31](#pui-31-pr_set_mdwe-and-pr_get_mdwe) | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` answer `EINVAL` (tolerated) | P3 | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#35 |
-| [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Open**, filed 2026-12-15, M1 package; measured | ZeroAetherion/Aetherion#30 |
-| [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#32 |
-| [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Open**, filed 2026-12-15, M1 package | ZeroAetherion/Aetherion#34 |
-| [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Open**, filed 2026-12-16 for v4.1.1 (or v4.2.0); measured on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) |
+| [PUI-31](#pui-31-pr_set_mdwe-and-pr_get_mdwe) | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` answer `EINVAL` (tolerated) | P3 | **Fixed in v4.2.0** (`abafa65`); `mdwe` ok on the guest | ZeroAetherion/Aetherion#35 (closed) |
+| [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Symbolic links fixed in v4.2.0** (`2555e5f`, `FEATURE_SYMLINK`; `symlink` ok on the guest); hard links still `ENOSYS` (`hardlink` gap) | ZeroAetherion/Aetherion#30 (closed) |
+| [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Fixed in v4.2.0** (`ed3077e`, Landlock ABI 3 over directory scopes; `landlock` ok on the guest), except `PR_SET_NO_NEW_PRIVS` (`landlock-scope` gap: PUI-39) | ZeroAetherion/Aetherion#32 (closed) |
+| [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Fixed in v4.2.0** (`e3901f6`); `console-keys` (Up typed on the console) ok on the guest | ZeroAetherion/Aetherion#34 (closed) |
+| [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
+| [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | Draft (found 2026-12-16 on v4.2.0; not filed) | — |
 
 ---
 
@@ -1204,8 +1224,23 @@ the next bare-metal run.
 
 **Priority:** P2 (bare-metal diagnosis: what the kernel saw of a device is
 only on the screen or the serial port).
-**Status: open, filed as ZeroAetherion/Aetherion#24**, requested for **v4.0.1**;
-not in v4.0.1 (`6824f58`: no `kmsg` device, `syslog(2)` still `ENOSYS`).
+**Status: fixed in v4.2.0** (`0e34b2c`, ZeroAetherion/Aetherion#24 closed;
+requested for v4.0.1, not in v4.0.1 or v4.1.0): a read-only `/dev/kmsg`
+(1:11) and `syslog(2)` over a 128 KiB record log of the console's lines,
+gated by capability kind 13 (`KernelLog`, READ, writers only). Sovereign
+side (2026-12-16): `dominion-init` closes kind 13 for every child and
+opens it, READ, only around the fork of `raphael-flight`
+(`KERNEL_LOG_READERS`); the flight recorder reads the boot's records
+(`sovereign_ai::flight::kmsg`) into its record's `## Kernel` section
+(release, PCR 8 checked against the image's kernel, SMEP/SMAP/UMIP, the
+IOMMU and its interrupt remapping, NVMe with serials removed, warnings)
+and the bundle's `log/kernel.txt` on the stick's `SOVLOGS`; the console
+shell is refused it (`cat /dev/kmsg`: `Permission denied`), all checked by
+ci's `[logs]` stage. The record log is the whole console: after
+`/sbin/init` starts, Ring 3's console lines are in it too and every record
+has level 6, so the facts are read from the kernel's boot section alone.
+The inventory screen is printed only after `/sbin/init` ends, so Ring 3
+never sees it.
 
 **Observed (v4.0.0, `9b93cc0`).** The kernel prints through
 `aetherion-kernel/src/console.rs` `_print` into a lock-free 16 KiB ring that
@@ -1245,7 +1280,8 @@ this ships.
 
 **Priority:** P3 (input devices are visible through `class/input`).
 **Status: open, filed as ZeroAetherion/Aetherion#25**, requested for **v4.0.1**;
-not in v4.0.1 (`6824f58`: `bus` still holds `pci` only).
+not in v4.0.1 (`6824f58`: `bus` still holds `pci` only), nor in v4.1.0 or
+v4.2.0 (`compat-probe`'s `sys-bus-usb` row stays a gap, `TODO(PUI-24)`).
 
 **Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout
 (module documentation) and `[] => dir(&["block", "bus", "class", "devices",
@@ -1405,8 +1441,12 @@ whether either boot followed a cold power cycle.
 machine's Windows NVMe; bare-metal runs need a record that survives
 power-off).
 **Status: parts a and b fixed in v4.1-hardening (`73694ec`, pinned
-2026-12-15) and confirmed on the 9800X3D on 2026-12-15; part c (the
-persistent AetherionFS data volume) queued.**
+2026-12-15) and confirmed on the 9800X3D on 2026-12-15; part c fixed in
+v4.2.0** (`16435e8`: `/data` on the boot stick's `SOVDATA` partition,
+capability kind 14; `b3ef1b3`: encrypted at rest, unlocked through
+`/dev/aetherion-data`). Sovereign's images carry no `SOVDATA` yet (the
+SDK knows kind 14, `Kind::DataVolume`); using it for `virtue-compat`'s
+state is its own step (decision D3).
 Filed 2026-12-14 as ZeroAetherion/Aetherion#27, `[v4.1.0] USB mass
 storage: a log partition and a persistent AetherionFS data volume on the
 boot stick`, worked upstream as #27a, #27b and #27c.
@@ -1505,7 +1545,9 @@ address. The stick's GPT and ESP were not compared on bare metal (the
 
 ## Phase 5 M1 kernel package: PUI-27 to PUI-29, PUI-31, PUI-34 to PUI-37 (filed 2026-12-15 as #28-#35)
 
-**Status: filed on 2026-12-15 as one `[v4.2.0]` batch, with the user's
+**Status: fixed in v4.2.0** (`0562f48`, pinned 2026-12-16; every issue
+closed; checked by `compat-probe` on the guest, hard links excepted: see
+the table). **Filed on 2026-12-15 as one `[v4.2.0]` batch, with the user's
 approval:** PUI-37 = #28, PUI-27 = #29, PUI-34 = #30, PUI-28 = #31,
 PUI-35 = #32, PUI-29 = #33, PUI-36 = #34, PUI-31 = #35, and with them PUI-32
 = #36 and PUI-33 = #37; the kind-11 note and the #27c note were posted as
@@ -1982,7 +2024,8 @@ subscription. Three requests while #27c is still being designed:
 ## PUI-32: `pwritev2` is `ENOSYS`, so every musl `pwrite` is refused first
 
 **Priority:** P3 (nothing fails; the console log fills).
-**Status: filed 2026-12-15 as ZeroAetherion/Aetherion#36** (found 2026-12-15 by the `[logs]` stage on
+**Status: fixed in v4.2.0** (`abafa65`, ZeroAetherion/Aetherion#36 closed;
+`compat-probe`'s `pwritev2` row is `ok` on the guest). Filed 2026-12-15 (found 2026-12-15 by the `[logs]` stage on
 `v4.1-hardening`, `73694ec`; filed only with the user's approval).
 
 **Observed.** The first in-place write of a `SOVLOGS` record file
@@ -2017,7 +2060,8 @@ system call directly).
 
 **Priority:** P3 (nothing fails; every memory figure Ring 3 shows is too
 high).
-**Status: filed 2026-12-15 as ZeroAetherion/Aetherion#37** (found 2026-12-15 by the 9800X3D's flight
+**Status: fixed in v4.2.0** (`1df5101`, ZeroAetherion/Aetherion#37 closed),
+to confirm on the 9800X3D (QEMU's RAM has no hole to over-count). Filed 2026-12-15 (found 2026-12-15 by the 9800X3D's flight
 records on `v4.1-hardening`, `73694ec`; filed only with the user's
 approval).
 
@@ -2063,8 +2107,11 @@ reports. No Ring-3 correction (such as subtracting a guessed hole).
 ## PUI-38: `F_GETLK` never reports `F_UNLCK`, so SQLite WAL databases never open
 
 **Priority:** P0 (Sovereign Browser cannot load claude.ai, so `claude`'s
-sign-in through the browser cannot finish). **Status: open, filed
-2026-12-16 as ZeroAetherion/Aetherion#38**,
+sign-in through the browser cannot finish). **Status: fixed in v4.2.0**
+(`db7c799`: POSIX and OFD record locks, `F_GETLK` answers `F_UNLCK`;
+`compat-probe`'s `getlk-unlocked` and `lock-conflict` rows are `ok` on the
+guest; claude.ai in Sovereign Browser is to re-check on the guest and the
+9800X3D). Filed 2026-12-16 as ZeroAetherion/Aetherion#38,
 `[v4.1.1] F_GETLK never reports F_UNLCK: SQLite WAL databases never open`
 (it may fold into v4.2.0 if no 4.1.1 patch release is planned).
 
@@ -2132,4 +2179,45 @@ no `webstorage` failure.
 in-memory `localStorage` or another journal mode in the browser). No
 smoke step loads claude.ai today, so nothing needs a `TODO(PUI-38)` gate;
 the 9800X3D run after the fix checks it.
+
+## PUI-39: `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`, so no Landlock user can restrict itself
+
+**Status: draft, not filed** (found 2026-12-16 by `compat-probe` on the
+v4.2.0 pin; filing waits for the user's approval). Proposed title:
+`[v4.2.1] prctl(PR_SET_NO_NEW_PRIVS) answers EINVAL, so no Landlock user can restrict itself`.
+
+Found during Sovereign-OS Phase 5 M1, on Aetherion v4.2.0 (`0562f48`).
+
+**Observed.** On the QEMU guest, `compat-probe`'s `landlock` check reads
+Landlock ABI 3 (`landlock_create_ruleset(NULL, 0, VERSION)`), but its
+`landlock-scope` check stops at `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`:
+`EINVAL`. `virtue-linux/src/syscalls.rs` `prctl` has no arm for 38
+(`PR_SET_NO_NEW_PRIVS`) or 39 (`PR_GET_NO_NEW_PRIVS`), so both fall through
+to `_ => Err(EINVAL)`. `landlock_restrict_self` does not ask for it
+(`landlock.rs`), which is why the kernel's own `nt-test landlock` passes:
+it never calls the `prctl`.
+
+**Why it matters.** Linux refuses `landlock_restrict_self` with `EPERM`
+unless the thread has `no_new_privs` (or `CAP_SYS_ADMIN`), so every
+Landlock user sets it first and treats a failure as fatal: the `landlock`
+crate's `RulesetCreated::restrict_self` (`set_no_new_privs` defaults to
+on), sandboxes built on it, and Sovereign OS's own `virtue-compat run`,
+which confines the Linux AI CLIs beneath their home before it execs them
+(PUI-35's purpose). Today each stops at the `prctl` with `EINVAL`, before
+it reaches the Landlock call that would work.
+
+**Proposed change.** `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` sets a
+per-process flag and answers 0 (any other argument: `EINVAL`, as Linux);
+it is inherited across `fork`/`clone` and `execve` and never cleared.
+`prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)` answers 0 or 1. Aetherion has no
+set-uid programs or file capabilities, so the flag changes nothing else;
+`landlock_restrict_self` may keep not requiring it (a documented
+deviation, as the capability model already makes the restriction
+irreversible), or require it as Linux does (`EPERM` otherwise).
+
+**Acceptance.** A host test: the flag is 0, set to 1 and read back,
+inherited by a forked child and kept across `execve`, bad arguments
+`EINVAL`; `nt-test landlock` sets it before its first
+`landlock_restrict_self`; Sovereign OS's `compat-probe` `landlock-scope`
+answers `ok` on the guest.
 

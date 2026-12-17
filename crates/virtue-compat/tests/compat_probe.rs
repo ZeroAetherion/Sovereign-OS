@@ -44,5 +44,5 @@ fn one_check_and_the_list() {
     let out = Command::new(env!("CARGO_BIN_EXE_compat-probe")).arg("--list").output().expect("the probe runs");
     let list = String::from_utf8_lossy(&out.stdout);
     assert_eq!(list.lines().count(), CHECKS.len());
-    assert!(list.contains("getlk-unlocked   PUI-38 #38  v4.1.1"), "{list}");
+    assert!(list.contains("getlk-unlocked   PUI-38 #38  v4.2.0"), "{list}");
 }

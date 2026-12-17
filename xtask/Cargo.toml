@@ -14,7 +14,7 @@ license = "GPL-2.0-only"
 publish.workspace = true
 
 [dependencies]
-# Read-only path dependency into the pinned kernel submodule (Aetherion v4.1.0, `50c1c96`: `cherub-fs` writes AetherionFS, superblock `AETHERFS`).
+# Read-only path dependency into the pinned kernel submodule (Aetherion v4.2.0, `0562f48`: `cherub-fs` writes AetherionFS, superblock `AETHERFS`).
 cherub-fs = { path = "../kernel/aetherion/crates/cherub-fs" }
 # The kernel's PCR 8 rule (`ophanim_attest::pcr::kernel_pcr`, MIT OR
 # Apache-2.0; without `service` it links no GPL crate), linked as Aetherion's

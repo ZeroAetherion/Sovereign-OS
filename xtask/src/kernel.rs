@@ -21,12 +21,12 @@ use sha2::{Digest, Sha256};
 use crate::{Result, aetherion_dir, cargo, elf, root, status};
 
 /// SHA-256 of the release `aetherion-kernel` ELF in the pinned release's
-/// published manifest (`MANIFEST` of Aetherion v4.1.0, `50c1c964637b`,
-/// `SOURCE_DATE_EPOCH=1797414427`, `nightly-2026-12-10`).
-pub const RELEASE_KERNEL_SHA256: &str = "14e1ce1a16f45956261ff6f42602719d61e20d1cbb44f4121f0979607b243587";
+/// published manifest (Aetherion v4.2.0, `0562f4829d52`, `nightly-2026-12-10`:
+/// the `cargo xtask repro` values in the annotated tag's message).
+pub const RELEASE_KERNEL_SHA256: &str = "d6d91d7b3c17a2965a1b085e34cd06b9fb1edae2d66d51c61b6fbdb9d0371781";
 /// PCR 8 of that kernel (software bank, or a TPM PCR 8 nothing extended
 /// before Aetherion), from the same manifest.
-pub const RELEASE_PCR8: &str = "7b42e8c1c9e5d05556cb0e7896f20f09e165d25b9e01d23be8a56fde6d64bbc6";
+pub const RELEASE_PCR8: &str = "4714e3a0f0a7d87f271bcf665d43cef432ce4275463b75ff674ed14a560cde91";
 
 /// Kernel target triple.
 pub const TARGET: &str = "x86_64-unknown-none";
@@ -53,7 +53,7 @@ pub fn version() -> String {
     "v?".into()
 }
 
-/// The kernel's release line, e.g. `aetherion   v4.1.0 (50c1c964637b)`.
+/// The kernel's release line, e.g. `aetherion   v4.2.0 (0562f4829d52)`.
 pub fn version_line() -> String {
     format!("aetherion   {} ({})", version(), commit_stamp())
 }

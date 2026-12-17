@@ -4,7 +4,9 @@
 //! `prctl(PR_AETHERION_CAPS)`): list them, drop rights for good, and choose
 //! what processes forked from here may hold. Kind 11, [`Kind::Logs`] (the
 //! boot stick's record files, `docs/abi/aetherion-logs.md`), is Aetherion
-//! v4.1's.
+//! v4.1's; kinds 12-14 ([`Kind::InetProvider`], [`Kind::KernelLog`],
+//! [`Kind::DataVolume`]) and directory scopes ([`Cap::dir_scope`]) are
+//! v4.2's.
 //!
 //! On any other kernel every call fails (`EINVAL`): [`supported`] says
 //! whether the scopes exist.
@@ -47,13 +49,22 @@ pub enum Kind {
     /// The boot stick's record files (`/dev/aetherion-logs/<name>`): READ
     /// to read them, READ | WRITE to overwrite them in place.
     Logs,
+    /// EXECUTE: registering as the `/dev/aetherion-inet` network provider
+    /// (`docs/abi/aetherion-inet.md`).
+    InetProvider,
+    /// READ: the kernel's record log, `/dev/kmsg` (1:11) and `syslog(2)`.
+    KernelLog,
+    /// Files under `/data`, the boot stick's persistent volume (when it has
+    /// one); EXECUTE: its directory snapshots and unlocking an encrypted one
+    /// (`docs/abi/aetherion-data.md`).
+    DataVolume,
     /// Calling one bus intent.
     Intent,
 }
 
 impl Kind {
     /// Every kind `RESTRICT` takes (all but [`Kind::Intent`]).
-    pub const RESTRICTABLE: [Self; 11] = [
+    pub const RESTRICTABLE: [Self; 14] = [
         Self::Volume,
         Self::Gpu,
         Self::Ntsync,
@@ -65,6 +76,9 @@ impl Kind {
         Self::NetPolicy,
         Self::AppNamespace,
         Self::Logs,
+        Self::InetProvider,
+        Self::KernelLog,
+        Self::DataVolume,
     ];
 
     /// The ABI's number.
@@ -81,6 +95,9 @@ impl Kind {
             Self::NetPolicy => 9,
             Self::AppNamespace => 10,
             Self::Logs => 11,
+            Self::InetProvider => 12,
+            Self::KernelLog => 13,
+            Self::DataVolume => 14,
             Self::Intent => 16,
         }
     }
@@ -104,6 +121,9 @@ impl Kind {
             Self::NetPolicy => "net-policy",
             Self::AppNamespace => "app-namespace",
             Self::Logs => "logs",
+            Self::InetProvider => "inet-provider",
+            Self::KernelLog => "kernel-log",
+            Self::DataVolume => "data-volume",
             Self::Intent => "intent",
         }
     }
@@ -123,6 +143,10 @@ pub struct Cap {
     pub code: u32,
     /// READ | WRITE | EXECUTE.
     pub rights: u8,
+    /// A directory scope of the volume (or of `/data`): the process was
+    /// confined to directories (`RESTRICT_DIRS` or Landlock) and lists one
+    /// entry per scope (`LIST` rights bit 8).
+    pub dir_scope: bool,
     /// Its handle in the process's table.
     pub handle: u64,
 }
@@ -130,18 +154,28 @@ pub struct Cap {
 impl fmt::Display for Cap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
-            Some(k) => write!(f, "{} {}", k.name(), rights_text(self.rights)),
-            None => write!(f, "kind {} {}", self.code, rights_text(self.rights)),
+            Some(k) => write!(f, "{} {}", k.name(), rights_text(self.rights))?,
+            None => write!(f, "kind {} {}", self.code, rights_text(self.rights))?,
         }
+        if self.dir_scope { f.write_str(" (directory scope)") } else { Ok(()) }
     }
 }
+
+/// `LIST` rights bit 8: the entry is a directory scope (Aetherion v4.2).
+const DIR_SCOPE: u32 = 0x100;
 
 fn decode(e: &[u8; sys::CAP_ENTRY]) -> Cap {
     let code = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let rights = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
     let mut h = [0u8; 8];
     h.copy_from_slice(&e[8..16]);
-    Cap { kind: Kind::from_code(code), code, rights: (rights & 7) as u8, handle: u64::from_le_bytes(h) }
+    Cap {
+        kind: Kind::from_code(code),
+        code,
+        rights: (rights & 7) as u8,
+        dir_scope: rights & DIR_SCOPE != 0,
+        handle: u64::from_le_bytes(h),
+    }
 }
 
 /// The capabilities this process holds (`LIST`).
@@ -185,7 +219,11 @@ mod tests {
             assert_eq!(Kind::from_code(k.code()), Some(k));
         }
         assert_eq!(Kind::from_code(11), Some(Kind::Logs));
-        assert_eq!(Kind::from_code(12), None);
+        assert_eq!(Kind::from_code(12), Some(Kind::InetProvider));
+        assert_eq!(Kind::from_code(13), Some(Kind::KernelLog));
+        assert_eq!(Kind::from_code(14), Some(Kind::DataVolume));
+        assert_eq!(Kind::from_code(15), None);
+        assert_eq!(Kind::RESTRICTABLE.map(Kind::code), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
         let mut e = [0u8; 16];
         e[0] = 8;
         e[4] = 5;
@@ -193,6 +231,15 @@ mod tests {
         let c = decode(&e);
         assert_eq!((c.kind, c.rights, c.handle), (Some(Kind::Net), READ | EXECUTE, 42));
         assert_eq!(c.to_string(), "net r-x");
+        assert!(!c.dir_scope);
+        // A Landlock scope of the volume: rights bit 8.
+        let mut e = [0u8; 16];
+        e[0] = 1;
+        e[4] = 3;
+        e[5] = 1;
+        let c = decode(&e);
+        assert_eq!((c.kind, c.rights, c.dir_scope), (Some(Kind::Volume), READ | WRITE, true));
+        assert_eq!(c.to_string(), "volume rw- (directory scope)");
         assert_eq!(rights_text(7), "rwx");
         assert!(restrict(Kind::Intent, 0).is_err());
     }

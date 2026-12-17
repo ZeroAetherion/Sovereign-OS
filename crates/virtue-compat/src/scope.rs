@@ -29,8 +29,10 @@ pub fn keep(kind: Kind) -> u8 {
 /// Whether Aetherion confines a program with Landlock. Until it does, a
 /// program runs only when the person asks for it by `--unconfined`, every
 /// time: nothing passes that flag on their behalf.
-// TODO(PUI-35): probe `landlock_create_ruleset(.., LANDLOCK_CREATE_RULESET_VERSION)`
-// through the SDK once Aetherion serves it.
+// TODO(PUI-39): Aetherion v4.2.0 serves Landlock (PUI-35), but
+// `prctl(PR_SET_NO_NEW_PRIVS)`, which Linux needs before
+// `landlock_restrict_self`, answers EINVAL. Once a release has it, probe
+// both through the SDK (`set_no_new_privs`, `landlock_abi`) and confine.
 pub const LANDLOCK: bool = false;
 
 /// What is said when `NAME` cannot be confined: why, and the one command

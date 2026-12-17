@@ -14,10 +14,12 @@
 //! report, which it may pass to `browser_issue_draft` (Tier 2, Michael's
 //! gate) for the person to review and submit.
 //!
-//! Gaps in the kernel are reported as gaps, never worked around:
-//! Ring 3 cannot read the kernel log (no `/dev/kmsg`, `/proc/kmsg` or
-//! `syslog(2)`: TODO(PUI-23)), and `/sys` lists no USB devices (no
-//! `/sys/bus/usb`: TODO(PUI-24); the input devices are shown instead).
+//! Gaps in the kernel are reported as gaps, never worked around: `/sys`
+//! lists no USB devices (no `/sys/bus/usb`: TODO(PUI-24); the input devices
+//! are shown instead). The kernel log (`/dev/kmsg`, Aetherion v4.2.0) is
+//! the flight recorder's alone (init gives no other program the kernel-log
+//! capability), so the probe names it and does not read it; on an older
+//! kernel it reports the gap (PUI-23).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -336,15 +338,23 @@ pub fn collect(src: &dyn Source) -> Report {
     }
 
     // Kernel log.
-    let kmsg = ["/dev/kmsg", "/proc/kmsg"].into_iter().find(|p| src.exists(p));
-    let log = vec![match kmsg {
-        // TODO(PUI-23): read the recent records once Aetherion exposes them.
-        Some(p) => format!("{p} exists; this probe does not read it yet (TODO(PUI-23))"),
-        None => "not readable from Ring 3 on this kernel: no /dev/kmsg or /proc/kmsg, and syslog(2) is ENOSYS \
-                 (TODO(PUI-23)); the kernel prints to the console and serial port only"
-            .into(),
-    }];
-    summary.push("Kernel log not readable from Ring 3 (PUI-23)".into());
+    let (log, said) = if src.exists("/dev/kmsg") {
+        (
+            "/dev/kmsg: the kernel's record log; only the kernel-log capability reads it, which init gives the \
+             flight recorder (raphael-flight, dev-probe images) alone, so this probe does not read it"
+                .to_string(),
+            "Kernel log /dev/kmsg (flight recorder only)",
+        )
+    } else {
+        (
+            "not readable from Ring 3 on this kernel: no /dev/kmsg or /proc/kmsg, and syslog(2) is ENOSYS \
+             (PUI-23, fixed in Aetherion v4.2.0); the kernel prints to the console and serial port only"
+                .to_string(),
+            "Kernel log not readable from Ring 3 (PUI-23)",
+        )
+    };
+    let log = vec![log];
+    summary.push(said.into());
 
     let sections = vec![
         Section { title: "Machine", lines: machine },
@@ -675,7 +685,9 @@ mod tests {
         }
         let mut kmsg = Fake::default();
         kmsg.file("/dev/kmsg", "");
-        assert!(collect(&kmsg).markdown().contains("/dev/kmsg exists; this probe does not read it yet"));
+        let r = collect(&kmsg);
+        assert!(r.markdown().contains("/dev/kmsg: the kernel's record log; only the kernel-log capability reads it"));
+        assert_eq!(r.summary.last().map(String::as_str), Some("Kernel log /dev/kmsg (flight recorder only)"));
     }
 
     /// The layout requested in PUI-24 (Linux's): devices listed by port

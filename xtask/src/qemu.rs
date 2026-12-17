@@ -89,6 +89,8 @@ const RAM_ROOT: &str = "aetherionfs mounted module /boot/rootfs.img in RAM (vola
 /// ... and that the module itself is never written.
 const RAM_ROOT_READ_ONLY: &str = "writes stay in RAM, the module is never written";
 /// A drive without AetherionFS is probed and left alone.
+/// The foreign NVMe drive's serial number: never in a flight record.
+const FOREIGN_SERIAL: &str = "foreign0";
 const FOREIGN_UNTOUCHED: &str = "holds no AetherionFS volume (not formatting): not an Aetherion disk, left untouched";
 /// The shell's ready line (`sovereign_sh::READY`).
 const SH_READY: &str = "sovereign-sh: ready";
@@ -248,7 +250,7 @@ fn command(opts: &Opts, stick: (&Path, bool), files: &RunFiles) -> Result<Comman
         // Writable on purpose: the test is that nothing writes it.
         c.arg("-drive")
             .arg(format!("if=none,id=nvm,format=raw,file={}", disk.display()))
-            .args(["-device", "nvme,serial=foreign0,drive=nvm"]);
+            .args(["-device", &format!("nvme,serial={FOREIGN_SERIAL},drive=nvm")]);
     }
     c.arg("-qmp").arg(format!("unix:{},server=on,wait=off", files.qmp.display()));
     if !opts.no_kvm && kvm_usable() {
@@ -410,7 +412,14 @@ impl Smoke {
                 return Err(format!("{what}: QEMU exited early ({st})"));
             }
             if Instant::now() > deadline {
-                return Err(format!("{what}: timed out after {}s", timeout.as_secs()));
+                // The screen as the step left it, for the person reading the failure.
+                let shot = match self.screenshot("timeout") {
+                    Ok(_) => {
+                        format!("; screen: {}", out_dir().join(format!("screen-{}-timeout.ppm", self.tag)).display())
+                    }
+                    Err(_) => String::new(),
+                };
+                return Err(format!("{what}: timed out after {}s{shot}", timeout.as_secs()));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -537,6 +546,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str, pcr8: &str) -> Result {
         "dominion-init: Sovereign OS",
         "dominion-init: Dominions (rank 4 of 9, Second Sphere): orchestrating the session and 2 supervised programs under 4 archangels",
         "dominion-init: archangels: Michael (no angels), Gabriel (gabriel-net), Raphael (no angels), Uriel (uriel-index)",
+        KERNEL_LOG_SCOPED,
         "dominion-init: Gabriel: started angel gabriel-net (pid ",
         "dominion-init: Uriel: started angel uriel-index (pid ",
         "uriel-index-angel: Scribe pass 1: indexed ",
@@ -569,7 +579,8 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str, pcr8: &str) -> Result {
     }
     let leaked = kernel_addresses(&text);
     if !leaked.is_empty() {
-        problems.push(format!("log shows kernel addresses (Aetherion v4.1.0's console is pointer-free): {leaked:?}"));
+        problems
+            .push(format!("log shows kernel addresses (Aetherion's console is pointer-free since v4.1.0): {leaked:?}"));
     }
     if problems.is_empty() {
         println!("xtask: smoke  [{tag}] PASS in {}s (log {})", started.elapsed().as_secs(), log_path.display());
@@ -1069,7 +1080,7 @@ fn angel_steps(s: &mut Smoke) -> Result {
             text("no /sys/bus/usb on this kernel (TODO(PUI-24))"),
             text("gabriel-net    Gabriel    running  "),
             text("uriel-index    Uriel      running  "),
-            text("no /dev/kmsg or /proc/kmsg, and syslog(2) is ENOSYS"),
+            text("/dev/kmsg: the kernel's record log; only the kernel-log capability reads it"),
         ],
     )?;
     let out = s.log.since(from);
@@ -1176,6 +1187,11 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
     Ok(())
 }
 
+/// init's line closing the kernel log (kind 13) and the inet provider role
+/// (kind 12) for its children (Aetherion v4.2.0).
+const KERNEL_LOG_SCOPED: &str = "dominion-init: kernel log: /dev/kmsg readable only by raphael-flight; no program may \
+                                 register as the /dev/aetherion-inet provider";
+
 /// The init line of a stick that serves the record files.
 const RECORDS_SERVED: &str =
     "dominion-init: boot-stick records: /dev/aetherion-logs serves 8 record files; only raphael-flight may write them";
@@ -1196,9 +1212,13 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
     if !writable {
         return Err("the [logs] stage needs an image with SOVLOGS".into());
     }
+    // What the kernel logs of PCR 8, which the recorder must find in the
+    // kernel log and match against the dev marker's value.
+    let measured = kernel::measure(&art.kernel)?;
+    let pcr8 = &measured.pcr8[..8];
     for boot in 1..=2u64 {
         let cmd = command(&opts, (&usb, true), &files)?;
-        logs_boot(cmd, &files, boot)?;
+        logs_boot(cmd, &files, boot, pcr8)?;
     }
     let mut problems = Vec::new();
     if let Some((disk, before)) = &files.foreign {
@@ -1268,6 +1288,45 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
                 if !slot.files.iter().any(|(p, _)| p == "boot-latest.json") {
                     problems.push(format!("{}: no boot-latest.json", u.record));
                 }
+                // The kernel's record log (/dev/kmsg, Aetherion v4.2.0): the
+                // facts in the summary, the boot log in the bundle.
+                let md = get("boot-latest.md").unwrap_or_default();
+                for want in [
+                    "## Kernel (/dev/kmsg)".to_string(),
+                    format!("- PCR 8: {pcr8}.."),
+                    "- Ring 3: SMEP on, SMAP on, UMIP on".into(),
+                    format!("kernel: PCR 8 {pcr8}.. = the kernel this image was built with"),
+                    "- iommu: IOMMU: AMD-Vi default-deny on ".into(),
+                    "- interrupt remapping: ".into(),
+                    "- nvme: ".into(),
+                    "- boot section: ".into(),
+                    " kernel records up to /sbin/init (facts read from these alone)".into(),
+                ] {
+                    if !md.contains(&want) {
+                        problems.push(format!("{}: boot-latest.md lacks {want:?}", u.record));
+                    }
+                }
+                // The kernel's facts are fixed once its boot section is read:
+                // one timeline line (the recorder's own console lines, which
+                // /dev/kmsg also carries, must never feed them back).
+                let noted = md.matches("  kernel log: aetherion ").count();
+                if noted != 1 {
+                    problems.push(format!("{}: {noted} kernel-log lines on the timeline (expected 1)", u.record));
+                }
+                match get("-aetherion/log/kernel.txt") {
+                    Some(k) if k.contains(&kernel::version_line()) && k.contains(&kernel::logged_pcr8(&measured)) => {}
+                    Some(_) => problems.push(format!(
+                        "{}: log/kernel.txt lacks the kernel's release or attest (PCR 8) line",
+                        u.record
+                    )),
+                    None => problems.push(format!("{}: no log/kernel.txt in the bundle", u.record)),
+                }
+                if get("-aetherion/MANIFEST.txt").is_some_and(|m| m.contains("note = log/kernel.txt")) {
+                    problems.push(format!("{}: MANIFEST.txt still notes the kernel log as unreadable", u.record));
+                }
+                if slot.files.iter().any(|(_, b)| String::from_utf8_lossy(b).contains(FOREIGN_SERIAL)) {
+                    problems.push(format!("{}: a record holds the NVMe drive's serial number", u.record));
+                }
                 if slot.files.iter().any(|(_, b)| has_mac(b)) {
                     problems.push(format!("{}: a record holds the NIC's MAC address", u.record));
                 }
@@ -1298,7 +1357,7 @@ pub fn logs_smoke(art: &Artifacts, no_kvm: bool) -> Result {
 
 /// One boot of the `[logs]` stage: the recorder takes slot `boot - 1` and
 /// writes it; the console shell cannot read the records; power off.
-fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
+fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64, pcr8: &str) -> Result {
     let tag = format!("logs-boot{boot}");
     let log_path = out_dir().join(format!("smoke-{tag}.log"));
     let mut child = cmd
@@ -1330,7 +1389,10 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
             &[
                 text(BANNER),
                 text(RECORDS_SERVED),
+                text(KERNEL_LOG_SCOPED),
                 text("dominion-init: Raphael: started angel raphael-flight (pid "),
+                text("raphael-flight-angel: kernel log: reading /dev/kmsg (the kernel's record log)"),
+                text(&format!("; PCR 8 {pcr8}.., UMIP on, ")),
                 text(&format!(
                     "raphael-flight-angel: boot stick: this boot's record goes to SOVLOGS {record} (boot {boot}, \
                      sovereign-flight-slot/1, 256 KiB, overwritten in place)"
@@ -1353,6 +1415,8 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
             "cat /dev/aetherion-logs/RECORD00.LOG",
             &[line("cat: /dev/aetherion-logs/RECORD00.LOG: Permission denied")],
         )?;
+        // Nor the kernel log (kind 13, the flight recorder's alone).
+        s.step("cat /dev/kmsg", &[line("cat: /dev/kmsg: Permission denied")])?;
         let from = s.log.len();
         println!("xtask: smoke  $ poweroff");
         s.qmp()?.type_text("poweroff\n")?;
@@ -1390,7 +1454,8 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64) -> Result {
     }
     let leaked = kernel_addresses(&text);
     if !leaked.is_empty() {
-        problems.push(format!("log shows kernel addresses (Aetherion v4.1.0's console is pointer-free): {leaked:?}"));
+        problems
+            .push(format!("log shows kernel addresses (Aetherion's console is pointer-free since v4.1.0): {leaked:?}"));
     }
     if problems.is_empty() {
         println!("xtask: smoke  [{tag}] ok (log {})", log_path.display());

@@ -157,6 +157,13 @@ pub fn landlock_abi() -> crate::Result<u32> {
     sys::landlock_abi()
 }
 
+/// `prctl(PR_SET_NO_NEW_PRIVS, 1)`: for good. Linux asks for it (or
+/// `CAP_SYS_ADMIN`) before `landlock_restrict_self`, so every Landlock user
+/// sets it first.
+pub fn set_no_new_privs() -> crate::Result<()> {
+    sys::prctl(38, 1, 0, 0, 0).map(|_| ())
+}
+
 /// Landlock ABI 1 rights: read and write files, read directories, make
 /// regular files.
 pub const LANDLOCK_READ_WRITE: u64 = 2 | 4 | 8 | 256;

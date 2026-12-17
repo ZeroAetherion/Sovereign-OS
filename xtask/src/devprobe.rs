@@ -70,14 +70,31 @@ pub fn log_spec() -> LogSpec {
     LogSpec::records(LOGS_MIB, RECORDS, RECORD_FILE_BYTES)
 }
 
-/// The dev files for the root volume.
-pub fn root_files(recorder: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+/// The marker's text for an image whose kernel measures to `pcr8`: the
+/// fixed text, then the [`sovereign_ai::flight::MARKER_PCR8`] line the
+/// recorder checks the kernel's logged PCR 8 against.
+pub fn marker_text(pcr8: &str) -> String {
+    let what = if pcr8 == crate::kernel::RELEASE_PCR8 {
+        format!("the published Aetherion {} release kernel", crate::guard::AETHERION_PIN)
+    } else {
+        format!(
+            "a local build of Aetherion {} ({}), not the published release kernel",
+            crate::guard::AETHERION_PIN,
+            crate::kernel::commit_stamp()
+        )
+    };
+    format!("{MARKER_TEXT}{}{pcr8} ({what})\n", sovereign_ai::flight::MARKER_PCR8)
+}
+
+/// The dev files for the root volume of an image booting `kernel`.
+pub fn root_files(recorder: &Path, kernel: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let manifest = root().join(MANIFEST_DIR).join("raphael-flight.angel");
+    let pcr8 = crate::kernel::measure(kernel)?.pcr8;
     Ok(vec![
         (BIN.into(), read(recorder)?),
         (MANIFEST.into(), read(&manifest)?),
-        (MARKER.into(), MARKER_TEXT.as_bytes().to_vec()),
+        (MARKER.into(), marker_text(&pcr8).into_bytes()),
     ])
 }
 
@@ -324,6 +341,14 @@ mod tests {
     fn release_roots_hold_no_dev_file() {
         assert!(check_root(&["/sbin/init", "/bin/sh"]).is_ok());
         assert!(check_root(&["/sbin/init", BIN, MANIFEST, MARKER]).is_ok());
+        // The recorder reads the expected PCR 8 back from the marker.
+        let release = marker_text(crate::kernel::RELEASE_PCR8);
+        let (hex, what) = sovereign_ai::flight::marker_pcr8(&release).expect("a PCR 8 line");
+        assert_eq!(hex, crate::kernel::RELEASE_PCR8);
+        assert!(what.starts_with("the published Aetherion v") && what.ends_with(" release kernel"), "{what}");
+        let local = marker_text(&"ab".repeat(32));
+        let (_, what) = sovereign_ai::flight::marker_pcr8(&local).expect("a PCR 8 line");
+        assert!(what.contains("not the published release kernel"), "{what}");
         assert!(check_root(&["/sbin/init", BIN]).is_err(), "the recorder without the marker");
         assert!(check_root(&["/sbin/init", MANIFEST, MARKER]).is_err(), "a manifest without its program");
     }

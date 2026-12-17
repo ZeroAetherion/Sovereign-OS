@@ -294,7 +294,7 @@ fn build(opts: &Opts) -> Result<Artifacts> {
     let mut extra = browser::rootfs_files(&browser::fetch()?)?;
     let name = if opts.dev_probe {
         // `qemu --dev-probe`: the recorder on the root volume.
-        extra.extend(devprobe::root_files(&bins.flight)?);
+        extra.extend(devprobe::root_files(&bins.flight, &kernel)?);
         devprobe::DEV_IMAGE_NAME
     } else if let Some(dir) = &opts.compat_dev {
         // `qemu --compat-dev DIR`: the user's musl loader and programs.
@@ -319,7 +319,7 @@ fn logs_stage_image(kernel: &Path) -> Result<Artifacts> {
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs-logs.img");
     let mut extra = browser::rootfs_files(&browser::fetch()?)?;
-    extra.extend(devprobe::root_files(&bins.flight)?);
+    extra.extend(devprobe::root_files(&bins.flight, kernel)?);
     rootfs::make(&rootfs, &bins, &extra)?;
     let usb = image::write(kernel, &rootfs, &out_dir().join("smoke-logs.img"), false, Some(&devprobe::log_spec()))?;
     let _ = std::fs::remove_file(&rootfs);
@@ -336,7 +336,7 @@ fn usb_image(opts: &Opts) -> Result {
     let browser = browser::rootfs_files(&browser::fetch()?)?;
     let extra: Vec<(String, Vec<u8>)> = keys.into_iter().map(|k| (secrets::IMAGE_PATH.to_string(), k)).collect();
     let has_keys = !extra.is_empty();
-    let dev = if opts.dev_probe { devprobe::root_files(&bins.flight)? } else { Vec::new() };
+    let dev = if opts.dev_probe { devprobe::root_files(&bins.flight, &kernel)? } else { Vec::new() };
     let logs = opts.with_logs().then(devprobe::log_spec);
     rootfs::make(&rootfs, &bins, &[browser, extra, dev].concat())?;
     let name = if opts.dev_probe { devprobe::DEV_IMAGE_NAME } else { image::DEFAULT_NAME };

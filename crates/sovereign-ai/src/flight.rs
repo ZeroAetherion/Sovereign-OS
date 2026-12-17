@@ -22,11 +22,18 @@
 //! `SOVLOGS` partition ([`slot`]), so it survives power-off; where it went is
 //! [`Recorder::set_storage`]'s line in both documents.
 //!
-//! Gaps in the kernel are reported, never worked around: the kernel log
-//! (`net … not attached` and the inventory's `ethernet` line) is not
-//! readable from Ring 3 (TODO(PUI-23)).
+//! The kernel's own record log (Aetherion v4.2's `/dev/kmsg`, capability
+//! kind 13, which init gives this recorder alone) comes with it
+//! ([`Recorder::kernel_record`], [`kmsg`]): the release, PCR 8 (checked
+//! against the kernel the image was built with, [`Recorder::expect_pcr8`]),
+//! SMEP/SMAP/UMIP, the IOMMU and its interrupt remapping, the NVMe
+//! controllers and every kernel warning, and the whole boot log goes into
+//! the hardware-probe bundle as `log/kernel.txt`. Gaps in the kernel are
+//! reported, never worked around: on a kernel without `/dev/kmsg`, or
+//! without the capability, the record says so.
 
 pub mod bundle;
+pub mod kmsg;
 pub mod slot;
 
 use std::fmt::Write as _;
@@ -52,6 +59,20 @@ pub const DEV_MARKER: &str = "/etc/sovereign/dev-probe";
 pub const STICK_PARTITION: &str = "SOVLOGS";
 /// Where the record is when nothing else is known (no stick write yet).
 pub const RAM_ONLY: &str = "RAM root only";
+
+/// The line of the dev marker ([`DEV_MARKER`]) naming the PCR 8 of the
+/// kernel the image was built with: `kernel-pcr8 = HEX (what it is)`.
+pub const MARKER_PCR8: &str = "kernel-pcr8 = ";
+
+/// The expected PCR 8 a dev marker names: (64 hex digits, what it is).
+pub fn marker_pcr8(marker: &str) -> Option<(String, String)> {
+    marker.lines().find_map(|l| {
+        let v = l.trim().strip_prefix(MARKER_PCR8)?;
+        let (hex, what) = v.split_once(' ').unwrap_or((v, ""));
+        (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| (hex.to_ascii_lowercase(), what.trim().trim_start_matches('(').trim_end_matches(')').to_string()))
+    })
+}
 
 /// Seconds of link without a received frame before the receive path is
 /// suspected.
@@ -254,7 +275,7 @@ pub struct Event {
 }
 
 /// The recorder: the first and latest samples and what changed between.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Recorder {
     first: Option<Sample>,
     last: Option<Sample>,
@@ -269,6 +290,31 @@ pub struct Recorder {
     lease_ms: Option<u64>,
     /// Where the record is kept besides the RAM root.
     storage: Option<String>,
+    /// The kernel's records (or why there are none).
+    kernel: Result<kmsg::KernelLog, String>,
+    /// The kernel facts last put on the timeline.
+    kernel_noted: String,
+    /// The PCR 8 of the kernel the image was built with, and what it is.
+    expected_pcr8: Option<(String, String)>,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Self {
+            first: None,
+            last: None,
+            samples: 0,
+            events: Vec::new(),
+            link_up_ms: None,
+            link_down_since_ms: None,
+            first_rx_ms: None,
+            lease_ms: None,
+            storage: None,
+            kernel: Err(format!("{} not read yet", kmsg::DEVICE)),
+            kernel_noted: String::new(),
+            expected_pcr8: None,
+        }
+    }
 }
 
 fn nic_line(n: &Nic) -> String {
@@ -299,6 +345,108 @@ impl Recorder {
     /// The timeline.
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// Take one kernel record in (read from [`kmsg::DEVICE`]).
+    pub fn kernel_record(&mut self, r: kmsg::Record) {
+        if self.kernel.is_err() {
+            self.kernel = Ok(kmsg::KernelLog::new());
+        }
+        if let Ok(k) = &mut self.kernel {
+            k.push(r);
+        }
+    }
+
+    /// The kernel dropped records before they were read (`EPIPE`).
+    pub fn kernel_dropped(&mut self) {
+        if let Ok(k) = &mut self.kernel {
+            k.note_dropped();
+        }
+    }
+
+    /// The kernel log cannot be read, and why (kept if records came
+    /// before).
+    pub fn kernel_unreadable(&mut self, why: impl Into<String>) {
+        if self.kernel.is_err() {
+            self.kernel = Err(why.into());
+        }
+    }
+
+    /// The kernel's records held, if any could be read.
+    pub fn kernel_log(&self) -> Option<&kmsg::KernelLog> {
+        self.kernel.as_ref().ok()
+    }
+
+    /// The PCR 8 of the kernel this image was built with (the dev marker's
+    /// [`MARKER_PCR8`] line): checked against what the kernel logged.
+    pub fn expect_pcr8(&mut self, expected: Option<(String, String)>) {
+        self.expected_pcr8 = expected;
+    }
+
+    /// One line on the kernel's state for the timeline.
+    fn kernel_summary(&self) -> String {
+        match &self.kernel {
+            Err(e) => format!("kernel log unreadable: {e}"),
+            Ok(k) => {
+                let f = k.facts();
+                let or = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".into());
+                format!(
+                    "kernel log: aetherion {}, PCR 8 {}.., SMEP {}, SMAP {}, UMIP {}, {} IOMMU line(s), interrupt \
+                     remapping {}, {} NVMe line(s), {} warning(s)",
+                    or(&f.release),
+                    or(&f.pcr8),
+                    or(&f.smep),
+                    or(&f.smap),
+                    or(&f.umip),
+                    f.iommu.len(),
+                    if f.interrupt_remapping.is_empty() { "?".into() } else { f.interrupt_remapping.join(" / ") },
+                    f.nvme.len(),
+                    f.warning_count
+                )
+            }
+        }
+    }
+
+    /// The kernel's findings, most telling first.
+    fn kernel_findings(&self) -> Vec<String> {
+        let k = match &self.kernel {
+            Ok(k) => k,
+            Err(e) => return vec![format!("the kernel log could not be read: {e}")],
+        };
+        let f = k.facts();
+        let mut out = Vec::new();
+        match (&f.pcr8, &self.expected_pcr8) {
+            (Some(got), Some((want, what))) if want.starts_with(got.as_str()) => {
+                out.push(format!("kernel: PCR 8 {got}.. = the kernel this image was built with ({what})"));
+            }
+            (Some(got), Some((want, what))) => out.push(format!(
+                "kernel: PCR 8 {got}.. but the image's kernel ({what}) measures {}..: another kernel booted, or \
+                 something extended the TPM's PCR 8 before Aetherion",
+                &want[..8]
+            )),
+            (None, _) => out.push("kernel: no PCR 8 (attest) line in the kernel log".into()),
+            (Some(got), None) => out.push(format!("kernel: PCR 8 {got}.. (the image names no expected value)")),
+        }
+        if f.umip.as_deref() != Some("on") {
+            out.push(format!(
+                "kernel: UMIP {} (Ring 3 can run SGDT/SIDT and read kernel table addresses)",
+                f.umip.as_deref().unwrap_or("not reported")
+            ));
+        }
+        if !f.iommu.iter().any(|l| l.contains("enforcing")) {
+            out.push("kernel: no enforcing IOMMU in the kernel log (xHCI and NVMe need one)".into());
+        }
+        if f.warning_count > 0 {
+            out.push(format!(
+                "kernel: {} warning(s) or worse in the kernel log, first: {}",
+                f.warning_count,
+                f.warnings.first().map_or("-", String::as_str)
+            ));
+        }
+        if k.dropped > 0 {
+            out.push(format!("kernel: records were dropped before the recorder read them ({} time(s))", k.dropped));
+        }
+        out
     }
 
     /// Take `s` in; returns the events it added.
@@ -431,6 +579,12 @@ impl Recorder {
             (Err(e), _) => push(format!("angel status unreadable: {e}")),
         }
 
+        let kernel = self.kernel_summary();
+        if kernel != self.kernel_noted {
+            push(kernel.clone());
+            self.kernel_noted = kernel;
+        }
+
         self.samples += 1;
         if self.first.is_none() {
             self.first = Some(s.clone());
@@ -449,9 +603,16 @@ impl Recorder {
         let driven = s.nics.as_ref().map_or(0, Vec::len);
         if supported.len() > driven {
             for p in &supported {
+                let why = match &self.kernel {
+                    Ok(k) => match k.lines_naming(&p.address).as_slice() {
+                        [] => "the kernel log names it nowhere".to_string(),
+                        lines => format!("the kernel log says: {}", lines.join(" / ")),
+                    },
+                    Err(e) => format!("the reason is only in the kernel log, which could not be read: {e}"),
+                };
                 f.push(format!(
                     "PCI {} {}:{} rev {} matches Aetherion's {} driver, but the kernel drives {driven} NIC(s): \
-                     it was not attached (the reason is only in the kernel log, which Ring 3 cannot read: PUI-23)",
+                     it was not attached ({why})",
                     p.address,
                     p.vendor,
                     p.device,
@@ -519,9 +680,12 @@ impl Recorder {
                 f.push(format!("angel {} is {} after {} start(s)", a.name, a.state, a.starts));
             }
         }
-        if f.is_empty() {
+        let kernel = self.kernel_findings();
+        // A PCR 8 that matches is no finding of its own.
+        if f.is_empty() && kernel.iter().all(|k| k.contains(" = the kernel this image was built with")) {
             f.push("nothing unusual".into());
         }
+        f.extend(kernel);
         f
     }
 
@@ -535,12 +699,19 @@ impl Recorder {
         self.storage.as_deref().unwrap_or(RAM_ONLY)
     }
 
-    /// The kernel gaps that limit this record.
-    pub fn gaps() -> Vec<&'static str> {
-        vec![
-            "PUI-23: Ring 3 cannot read the kernel log, so the inventory's `ethernet` line and any \
-             `net ... not attached` line are not in this record",
-        ]
+    /// What this record cannot hold, and why.
+    pub fn gaps(&self) -> Vec<String> {
+        match &self.kernel {
+            Ok(_) => vec![
+                "the kernel prints its inventory screen (the `ethernet` lines) only after /sbin/init ends, so it \
+                 is not in this record; its boot-log lines (each NIC's `bring-up:` line among them) are"
+                    .into(),
+            ],
+            Err(e) => vec![format!(
+                "the kernel log could not be read ({e}), so the boot log, the inventory's `ethernet` line and \
+                 any `net ... not attached` line are not in this record (PUI-23 before Aetherion v4.2.0)"
+            )],
+        }
     }
 
     /// The whole record as JSON (`image`: what the image says it is).
@@ -576,7 +747,18 @@ impl Recorder {
                 "summary": report.summary,
                 "sections": report.sections.iter().map(|x| json!({ "title": x.title, "lines": x.lines })).collect::<Vec<_>>(),
             },
-            "gaps": Self::gaps(),
+            "kernel_log": match &self.kernel {
+                Ok(k) => json!({
+                    "device": kmsg::DEVICE,
+                    "records": k.total,
+                    "held": k.records().count(),
+                    "dropped": k.dropped,
+                    "facts": k.facts(),
+                    "expected_pcr8": self.expected_pcr8.as_ref().map(|(hex, what)| json!({ "pcr8": hex, "what": what })),
+                }),
+                Err(e) => json!({ "device": kmsg::DEVICE, "error": e }),
+            },
+            "gaps": self.gaps(),
         })
     }
 
@@ -642,8 +824,33 @@ impl Recorder {
                 }
             }
         }
+        let _ = writeln!(m, "\n## Kernel ({})\n", kmsg::DEVICE);
+        match &self.kernel {
+            Ok(k) => {
+                let _ = writeln!(
+                    m,
+                    "- {} console records read (the kernel's, and after /sbin/init Ring 3's too), {} kept in the \
+                     bundle's log/kernel.txt, dropped by the kernel before they were read: {}",
+                    k.total,
+                    k.records().count(),
+                    k.dropped
+                );
+                if let Some((hex, what)) = &self.expected_pcr8 {
+                    let _ = writeln!(m, "- expected PCR 8: {}.. ({what})", &hex[..8]);
+                }
+                for l in k.facts().lines() {
+                    let _ = writeln!(m, "- {l}");
+                }
+                for w in &k.facts().warnings {
+                    let _ = writeln!(m, "- warning: {w}");
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(m, "- not readable: {e}");
+            }
+        }
         let _ = writeln!(m, "\n## Gaps\n");
-        for g in Self::gaps() {
+        for g in self.gaps() {
             let _ = writeln!(m, "- {g}");
         }
         m.push('\n');
@@ -759,8 +966,113 @@ mod tests {
             angels: Ok(vec![]),
         });
         let f = r.findings();
-        assert!(f[0].contains("10ec:8125 rev 0c") && f[0].contains("not attached") && f[0].contains("PUI-23"), "{f:?}");
+        assert!(
+            f[0].contains("10ec:8125 rev 0c") && f[0].contains("not attached") && f[0].contains("could not be read"),
+            "{f:?}"
+        );
         assert!(f.iter().any(|l| l.contains("10ec:8922") && l.contains("no Aetherion driver")), "{f:?}");
+        // With the kernel log, its lines about the function are the reason.
+        r.kernel_record(kmsg::Record {
+            seq: 1,
+            usec: 5,
+            level: 4,
+            text: "  net         0000:07:00.0 rtl8125: no link partner (timeout)".into(),
+        });
+        let f = r.findings();
+        assert!(f[0].contains("the kernel log says: net         0000:07:00.0 rtl8125: no link partner"), "{f:?}");
+        assert!(f.iter().any(|l| l.starts_with("kernel: 1 warning(s)")), "{f:?}");
+    }
+
+    /// A recorder fed the kernel records of a clean boot.
+    fn kernel_booted(r: &mut Recorder, pcr8: &str, umip: &str) {
+        let lines = [
+            "  aetherion   v4.2.0 (0562f4829d52)".to_string(),
+            "  iommu       IOMMU: AMD-Vi default-deny on 1 unit(s)".into(),
+            "              unit 0xfed80000 segment 0 (all devices): enforcing, interrupt remapping on".into(),
+            format!("  ring 3      SYSCALL/SYSRET on 16/16 CPUs; SMEP on, SMAP on, UMIP {umip}; RSP0 per CPU"),
+            format!("  attest      PCRs: software bank (no TPM); kernel image 3748 KiB -> PCR 8 {pcr8}..; 8 events"),
+            "  nvme        0000:02:00.0 'ADATA LEGEND 860' sn 'SERIAL123' fw '1.0' NVMe 2.0; not AetherionFS".into(),
+        ];
+        for (i, t) in lines.into_iter().enumerate() {
+            r.kernel_record(kmsg::Record { seq: i as u64, usec: i as u64 * 10, level: 6, text: t });
+        }
+    }
+
+    #[test]
+    fn the_kernel_log_is_checked_and_recorded() {
+        let marker =
+            format!("Sovereign OS dev-probe image\n{MARKER_PCR8}{} (published v4.2.0)\n", "4714e3a0".repeat(8));
+        let expected = marker_pcr8(&marker);
+        assert_eq!(expected, Some(("4714e3a0".repeat(8), "published v4.2.0".into())));
+        assert_eq!(marker_pcr8("kernel-pcr8 = 4714e3a0"), None);
+
+        let quiet = || Sample {
+            uptime_ms: 1000,
+            pci: vec![],
+            nics: Ok(vec![]),
+            net: Ok(net("offline", 0, false)),
+            angels: Ok(vec![]),
+        };
+        let mut r = Recorder::new();
+        r.expect_pcr8(expected.clone());
+        kernel_booted(&mut r, "4714e3a0", "on");
+        let events = r.observe(quiet());
+        assert!(
+            events.iter().any(|e| e.what.starts_with("kernel log: aetherion v4.2.0 (0562f4829d52), PCR 8 4714e3a0..")),
+            "{events:?}"
+        );
+        assert!(r.observe(quiet()).is_empty(), "the kernel line is noted once");
+        let f = r.findings();
+        assert!(
+            f.iter().any(|l| l.contains("PCR 8 4714e3a0.. = the kernel this image was built with (published v4.2.0)")),
+            "{f:?}"
+        );
+        assert!(!f.iter().any(|l| l.contains("UMIP") || l.contains("IOMMU") || l.contains("warning")), "{f:?}");
+
+        let report = probe::collect(&Fake::default());
+        let md = r.markdown("dev-probe", &report);
+        for want in [
+            "## Kernel (/dev/kmsg)",
+            "- 6 console records read (the kernel's, and after /sbin/init Ring 3's too), 6 kept",
+            "- PCR 8: 4714e3a0..",
+            "UMIP on",
+            "interrupt remapping: on",
+            "nvme: 0000:02:00.0",
+            "inventory screen",
+        ] {
+            assert!(md.contains(want), "{want}: {md}");
+        }
+        let ours = md.split("## Sovereign OS bare-metal probe").next().unwrap_or_default();
+        assert!(!md.contains("SERIAL123") && !ours.contains("PUI-23"), "{md}");
+        let j = r.json("dev-probe", &report);
+        assert_eq!(j["kernel_log"]["facts"]["pcr8"], "4714e3a0");
+        assert_eq!(j["kernel_log"]["facts"]["umip"], "on");
+        assert_eq!(j["kernel_log"]["records"], 6);
+        assert!(!j.to_string().contains("SERIAL123"));
+
+        // Another kernel, UMIP off: both are findings.
+        let mut bad = Recorder::new();
+        bad.expect_pcr8(expected);
+        kernel_booted(&mut bad, "deadbeef", "off");
+        bad.observe(quiet());
+        let f = bad.findings();
+        assert!(
+            f.iter()
+                .any(|l| l.contains("PCR 8 deadbeef.. but the image's kernel (published v4.2.0) measures 4714e3a0..")),
+            "{f:?}"
+        );
+        assert!(f.iter().any(|l| l.contains("UMIP off")), "{f:?}");
+
+        // Unreadable: said so, and the gap names why.
+        let mut none = Recorder::new();
+        none.kernel_unreadable("/dev/kmsg: Permission denied (no kernel-log capability)");
+        none.observe(quiet());
+        assert!(none.findings().iter().any(|l| l.contains("could not be read: /dev/kmsg: Permission denied")));
+        assert!(none.gaps()[0].contains("PUI-23 before Aetherion v4.2.0"));
+        assert_eq!(
+            none.json("dev-probe", &report)["kernel_log"]["error"],
+            "/dev/kmsg: Permission denied (no kernel-log capability)"
+        );
     }
 
     #[test]
@@ -846,7 +1158,7 @@ mod tests {
             net: Err("connection refused".into()),
             angels: Err("missing".into()),
         };
-        assert_eq!(r.observe(s(100)).len(), 3);
+        assert_eq!(r.observe(s(100)).len(), 4, "the three errors and the unread kernel log");
         assert!(r.observe(s(200)).is_empty());
         let f = r.findings();
         assert!(

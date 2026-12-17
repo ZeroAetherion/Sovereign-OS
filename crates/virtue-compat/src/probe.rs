@@ -51,50 +51,56 @@ const V420: Option<&str> = Some("v4.2.0");
 /// Every check, in the order they run. `console-keys` needs a person (or
 /// the smoke test) at the console keyboard and runs only with `--keys`.
 pub const CHECKS: &[Check] = &[
-    // TODO(PUI-37): Bun's page-0 check (the musl `claude` refuses to start).
+    // PUI-37: Bun's page-0 check (the musl `claude` refused to start); fixed in v4.2.0.
     check("mincore", 37, 28, V420, "mincore: resident bit of a touched page, ENOMEM for page 0"),
     check("madvise-unmapped", 37, 28, V420, "madvise(MADV_NORMAL) of page 0 answers ENOMEM"),
     check("msync-unmapped", 37, 28, V420, "msync(MS_ASYNC) of page 0 answers ENOMEM"),
     check("mmap-min-addr", 37, 28, V420, "/proc/sys/vm/mmap_min_addr is readable"),
-    // TODO(PUI-27): AF_INET, loopback in the kernel.
+    // PUI-27: AF_INET, loopback in the kernel; fixed in v4.2.0.
     check("tcp-loopback", 27, 29, V420, "TCP on 127.0.0.1: ephemeral bind, connect, accept, echo, epoll readiness"),
     check("udp-loopback", 27, 29, V420, "a UDP datagram over 127.0.0.1"),
-    // TODO(PUI-28): asynchronous signals to user handlers.
+    // PUI-28: asynchronous signals to user handlers; fixed in v4.2.0.
     check("signal-handler", 28, 31, V420, "kill(getpid(), SIGUSR1) runs the handler"),
     check("sigchld", 28, 31, V420, "SIGCHLD when a child exits"),
     check("sigwinch", 28, 31, V420, "SIGWINCH after TIOCSWINSZ on the program's pty"),
     check("sa-restart", 28, 31, V420, "a read interrupted under SA_RESTART resumes"),
     check("rt-sigsuspend", 28, 31, V420, "rt_sigsuspend returns EINTR after the handler"),
-    // TODO(PUI-29): the calls the Linux AI CLIs make.
+    // PUI-29: the calls the Linux AI CLIs make; fixed in v4.2.0.
     check("utimensat", 29, 33, V420, "futimens sets a file's mtime"),
     check("close-range", 29, 33, V420, "close_range closes the descriptor"),
     check("epoll-pwait2", 29, 33, V420, "epoll_pwait2 with a zero timeout"),
     check("membarrier", 29, 33, V420, "membarrier(MEMBARRIER_CMD_QUERY)"),
     check("sendmmsg", 29, 33, V420, "sendmmsg and recvmmsg on an AF_UNIX datagram pair"),
-    // TODO(PUI-31): PR_SET_MDWE.
+    // PUI-31: PR_SET_MDWE; fixed in v4.2.0.
     check("mdwe", 31, 35, V420, "PR_GET_MDWE, then PR_SET_MDWE read back"),
-    // TODO(PUI-34): links on AetherionFS (hard links may come later).
+    // PUI-34: symbolic links fixed in v4.2.0. TODO(PUI-34): hard links
+    // (`link`/`linkat` stay ENOSYS in v4.2.0; no release named yet).
     check("symlink", 34, 30, V420, "a symbolic link made, read back and lstat'ed"),
     check("hardlink", 34, 30, None, "a hard link (st_nlink 2)"),
-    // TODO(PUI-35): Landlock.
+    // PUI-35: Landlock ABI 3 over directory scopes; fixed in v4.2.0.
     check("landlock", 35, 32, V420, "landlock_create_ruleset gives the ABI version"),
-    check("landlock-scope", 35, 32, V420, "confined beneath one directory: writes there, EACCES outside"),
-    // TODO(PUI-38): record locks (SQLite WAL, Servo's localStorage).
-    check("getlk-unlocked", 38, 38, Some("v4.1.1"), "F_GETLK on an unlocked byte writes back F_UNLCK"),
+    // TODO(PUI-39): Landlock itself shipped in v4.2.0 (PUI-35), but
+    // `prctl(PR_SET_NO_NEW_PRIVS)` answers EINVAL there, and Linux (so every
+    // Landlock user) sets it before `landlock_restrict_self`. Drafted as
+    // PUI-39, not filed; the row flips to `ok` when a release has it.
     check(
-        "lock-conflict",
-        38,
-        38,
-        Some("v4.1.1"),
-        "a child sees the parent's lock (F_GETLK) and is refused it (F_SETLK)",
+        "landlock-scope",
+        35,
+        32,
+        None,
+        "no_new_privs, then confined beneath one directory: writes there, EACCES outside",
     ),
-    // TODO(PUI-32): pwritev2 (every musl pwrite tries it first).
-    check("pwritev2", 32, 36, None, "pwritev2 with no flags"),
-    // TODO(PUI-23): the kernel log for Ring 3.
-    check("kmsg", 23, 24, None, "/dev/kmsg exists"),
+    // PUI-38: record locks (SQLite WAL, Servo's localStorage); filed for
+    // v4.1.1, which was never cut: fixed in v4.2.0.
+    check("getlk-unlocked", 38, 38, V420, "F_GETLK on an unlocked byte writes back F_UNLCK"),
+    check("lock-conflict", 38, 38, V420, "a child sees the parent's lock (F_GETLK) and is refused it (F_SETLK)"),
+    // PUI-32: pwritev2 (every musl pwrite tries it first); fixed in v4.2.0.
+    check("pwritev2", 32, 36, V420, "pwritev2 with no flags"),
+    // PUI-23: the kernel log for Ring 3; fixed in v4.2.0 (kind-13 gated).
+    check("kmsg", 23, 24, V420, "/dev/kmsg exists"),
     // TODO(PUI-24): USB devices in /sys.
     check("sys-bus-usb", 24, 25, None, "/sys/bus/usb/devices lists the USB devices"),
-    // TODO(PUI-36): cursor keys on the console terminal.
+    // PUI-36: cursor keys on the console terminal; fixed in v4.2.0.
     check("console-keys", 36, 34, V420, "the Up arrow types ESC [ A on the console"),
 ];
 
@@ -559,6 +565,9 @@ fn hardlink() -> Answer {
 fn landlock_scope() -> Answer {
     let dir = setup("scratch directory", scratch("landlock"))?;
     let handle = setup("open the directory", fs::File::open(&dir))?;
+    // Linux refuses `landlock_restrict_self` without `no_new_privs`, so every
+    // Landlock user sets it first: a refusal here is the gap, named as such.
+    probe::set_no_new_privs().map_err(|e| format!("prctl(PR_SET_NO_NEW_PRIVS): {}", errno(&e)))?;
     probe::landlock_beneath(handle.as_fd(), probe::LANDLOCK_READ_WRITE)
         .map_err(|e| format!("landlock: {}", errno(&e)))?;
     fs::write(dir.join("inside"), b"ok").map_err(|e| format!("a write beneath the scope: {}", errno(&e)))?;
@@ -787,7 +796,8 @@ mod tests {
         let link = find("symlink").expect("in the table");
         let hard = find("hardlink").expect("in the table");
         assert_eq!(expected(lock, "v4.1.0"), Status::Gap);
-        assert_eq!(expected(lock, "v4.1.1"), Status::Ok);
+        assert_eq!(expected(lock, "v4.1.1"), Status::Gap);
+        assert_eq!(expected(lock, "v4.2.0"), Status::Ok);
         assert_eq!(expected(link, "v4.1.1"), Status::Gap);
         assert_eq!(expected(link, "v4.2.0"), Status::Ok);
         assert_eq!(expected(link, "v4.10.0"), Status::Ok);

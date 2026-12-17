@@ -54,8 +54,9 @@ pub const KERNEL_MATCH: [&str; 14] = [
     "xhci",
 ];
 
-/// What the collector read beyond [`Source`]'s text files: the kernel
-/// offers none of it to Ring 3 on Aetherion v4.1.0 (`50c1c96`).
+/// What the collector read beyond [`Source`]'s text files: on Aetherion
+/// v4.2.0 the kernel log (`/dev/kmsg`, to the flight recorder alone); no
+/// ACPI tables and no inventory screen.
 #[derive(Debug, Default, Clone)]
 pub struct Extra {
     /// The ACPI table signatures listed (`None`: no table directory).
@@ -203,18 +204,23 @@ pub fn files(src: &dyn Source, nics: &[Nic], extra: &Extra, utc: &str) -> Vec<(S
             out.push(("log/kernel-match.txt".into(), super::redact_macs(&kernel_match(log)).into_bytes()));
         }
         None => notes.push(
-            "log/kernel.txt, log/kernel-match.txt: Ring 3 cannot read Aetherion's kernel log (PUI-23, \
+            "log/kernel.txt, log/kernel-match.txt: the kernel log was not readable (/dev/kmsg needs Aetherion \
+             v4.2.0 and the kernel-log capability, which init gives the flight recorder alone; PUI-23, \
              ZeroAetherion/Aetherion#24)"
                 .into(),
         ),
     }
     match &extra.inventory {
         Some(inv) => out.push(("inventory.txt".into(), super::redact_macs(inv).into_bytes())),
-        None => notes.push(
-            "inventory.txt: the kernel's inventory screen (with the RTL8125's bring-up: line) is not readable from \
-             Ring 3 (PUI-23)"
-                .into(),
-        ),
+        None => notes.push(if extra.kernel_log.is_some() {
+            "inventory.txt: Aetherion prints its inventory screen only after /sbin/init ends, so Ring 3 never \
+             sees it; its boot-log lines (each RTL8125's bring-up: line among them) are in log/kernel.txt"
+                .into()
+        } else {
+            "inventory.txt: Aetherion prints its inventory screen only after /sbin/init ends, so Ring 3 never \
+             sees it"
+                .into()
+        }),
     }
     notes.push("Sovereign OS policy: no MAC address in this bundle".into());
     notes.push(match &extra.storage {
@@ -324,7 +330,7 @@ mod tests {
         assert_eq!(lines.next(), Some("utc = 2026-12-15T04:30:05Z"));
         assert_eq!(lines.next(), Some("elevated = True"));
         assert_eq!(lines.next(), Some("kernel = 6.6.0-aetherion"));
-        // Every gap of v4.1.0 is a note.
+        // Every gap is a note (without the kernel log: a kernel before v4.2.0).
         for gap in ["acpi/:", "log/kernel.txt", "inventory.txt", "no MAC", "RAM root", "board and bios"] {
             assert!(m.lines().any(|l| l.starts_with("note = ") && l.contains(gap)), "{gap}: {m}");
         }
@@ -336,6 +342,18 @@ mod tests {
             assert_eq!(*e, format!("{} {} {path}", sha256_hex(bytes), bytes.len()));
         }
         assert!(!m.contains('\r'));
+    }
+
+    #[test]
+    fn the_kernel_log_without_the_inventory_screen() {
+        let extra = Extra { kernel_log: Some("  aetherion   v4.2.0 (0562f4829d52)\n".into()), ..Extra::default() };
+        let files = files(&machine(), &[rtl()], &extra, "2026-12-16T04:30:05Z");
+        let m = String::from_utf8_lossy(&files.last().expect("a manifest").1).into_owned();
+        assert!(files.iter().any(|(p, _)| p == "log/kernel.txt"));
+        assert!(!m.contains("note = log/kernel.txt"), "{m}");
+        assert!(m.contains("note = inventory.txt: Aetherion prints its inventory screen only after /sbin/init ends"));
+        assert!(m.contains("are in log/kernel.txt\n"), "{m}");
+        assert!(!m.contains("PUI-23"), "{m}");
     }
 
     #[test]

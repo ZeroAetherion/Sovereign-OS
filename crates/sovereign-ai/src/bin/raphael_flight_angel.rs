@@ -23,14 +23,22 @@
 //! when it changes and at least every 5 minutes, so it survives power-off;
 //! the stick keeps the last eight boots.
 //!
+//! On Aetherion v4.2 it also reads the kernel's record log (`/dev/kmsg`,
+//! `KernelLog`, which init gives no other program), from the oldest record
+//! the kernel keeps on: the record's `## Kernel` section (PCR 8 checked
+//! against the kernel the image was built with, which the dev marker names;
+//! SMEP/SMAP/UMIP; the IOMMU and its interrupt remapping; NVMe; warnings)
+//! and the bundle's `log/kernel.txt`.
+//!
 //! It keeps only the volume (to write its files), READ on
-//! `/dev/aetherion-net` (to list the NICs) and READ | WRITE on the record
-//! files (`Logs`, which init gives no other program); its child scope is
-//! empty. It sends nothing anywhere.
+//! `/dev/aetherion-net` (to list the NICs), READ | WRITE on the record
+//! files (`Logs`) and READ on the kernel log (`KernelLog`); its child scope
+//! is empty. It sends nothing anywhere.
 #![forbid(unsafe_code)]
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::FileExt as _;
+use std::io::{ErrorKind, Read as _};
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -38,7 +46,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use sovereign_ai::flight::bundle::{self, Extra};
-use sovereign_ai::flight::{self, Angel, Nic, Recorder, Sample, slot};
+use sovereign_ai::flight::{self, Angel, Nic, Recorder, Sample, kmsg, slot};
 use sovereign_ai::probe::{self, Live};
 use sovereign_sdk::caps::{self, Kind};
 
@@ -79,6 +87,9 @@ fn main() -> ExitCode {
         ["--once", dir] => {
             let mut net = NetAsker::default();
             let mut rec = Recorder::new();
+            rec.expect_pcr8(expected_pcr8());
+            let mut klog = KernelReader::open(&mut rec);
+            klog.drain(&mut rec);
             rec.observe(sample(&mut net));
             let folder = bundle::folder(&bundle::utc(now_secs()).1);
             match documents(&rec, &folder, None).and_then(|docs| put_all(Path::new(dir), &docs)) {
@@ -107,9 +118,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Keep the volume (READ | WRITE), READ on the network device and READ |
-/// WRITE on the boot stick's record files; drop everything else and empty
-/// the child scope.
+/// Keep the volume (READ | WRITE), READ on the network device, READ |
+/// WRITE on the boot stick's record files and READ on the kernel log; drop
+/// everything else and empty the child scope.
 fn narrow() {
     if !caps::supported() {
         say!("kernel capability scopes unavailable");
@@ -118,7 +129,7 @@ fn narrow() {
     for k in Kind::RESTRICTABLE {
         let keep = match k {
             Kind::Volume | Kind::Logs => caps::READ | caps::WRITE,
-            Kind::Net => caps::READ,
+            Kind::Net | Kind::KernelLog => caps::READ,
             _ => 0,
         };
         match caps::restrict(k, keep) {
@@ -143,6 +154,12 @@ fn serve() {
     let folder = bundle::folder(&bundle::utc(now_secs()).1);
     say!("hardware-probe bundle ({}): {}/{folder}/", bundle::SCHEMA, flight::DIR);
     let mut rec = Recorder::new();
+    rec.expect_pcr8(expected_pcr8());
+    let mut klog = KernelReader::open(&mut rec);
+    match &klog.file {
+        Some(_) => say!("kernel log: reading {} (the kernel's record log)", kmsg::DEVICE),
+        None => say!("kernel log: not readable: {}", klog.error),
+    }
     let mut stick = match Stick::open() {
         Ok(s) => {
             say!(
@@ -166,7 +183,22 @@ fn serve() {
     let mut written: Option<Instant> = None;
     let mut on_stick: Option<Instant> = None;
     let mut last_findings = Vec::new();
+    let mut kernel_said = false;
     loop {
+        klog.drain(&mut rec);
+        if !kernel_said && let Some(k) = rec.kernel_log() {
+            let f = k.facts();
+            say!(
+                "kernel log: {} records; PCR 8 {}.., UMIP {}, {} iommu line(s), {} nvme line(s), {} warning(s)",
+                k.total,
+                f.pcr8.as_deref().unwrap_or("?"),
+                f.umip.as_deref().unwrap_or("?"),
+                f.iommu.len(),
+                f.nvme.len(),
+                f.warning_count
+            );
+            kernel_said = true;
+        }
         let s = sample(&mut net);
         let uptime = s.uptime_ms;
         let events = rec.observe(s);
@@ -283,6 +315,66 @@ impl NetAsker {
     }
 }
 
+/// The PCR 8 of the kernel this image was built with (the dev marker's
+/// `kernel-pcr8 = ` line, written by `cargo xtask`).
+fn expected_pcr8() -> Option<(String, String)> {
+    fs::read_to_string(flight::DEV_MARKER).ok().and_then(|m| flight::marker_pcr8(&m))
+}
+
+/// `/dev/kmsg`, opened once without blocking: every sample takes in the
+/// records written since the last.
+struct KernelReader {
+    file: Option<fs::File>,
+    error: String,
+}
+
+impl KernelReader {
+    fn open(rec: &mut Recorder) -> Self {
+        // O_NONBLOCK: at the end, EAGAIN instead of a wait for the next record.
+        match OpenOptions::new().read(true).custom_flags(0o4000).open(kmsg::DEVICE) {
+            Ok(f) => Self { file: Some(f), error: String::new() },
+            Err(e) => {
+                let why = match e.kind() {
+                    ErrorKind::PermissionDenied => format!("{}: {e} (no kernel-log capability)", kmsg::DEVICE),
+                    ErrorKind::NotFound => {
+                        format!("{}: {e} (a kernel before Aetherion v4.2.0: PUI-23)", kmsg::DEVICE)
+                    }
+                    _ => format!("{}: {e}", kmsg::DEVICE),
+                };
+                rec.kernel_unreadable(why.clone());
+                Self { file: None, error: why }
+            }
+        }
+    }
+
+    /// Take in every record waiting (one per `read`).
+    fn drain(&mut self, rec: &mut Recorder) {
+        let Some(f) = self.file.as_mut() else { return };
+        let mut buf = vec![0u8; 8192];
+        // Bounded, so a kernel that writes faster than this reads never
+        // stalls the sample.
+        for _ in 0..20_000 {
+            match f.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => match kmsg::parse(&buf[..n]) {
+                    Some(r) => rec.kernel_record(r),
+                    None => say!("kernel log: a record not in /dev/kmsg's format ({n} bytes) skipped"),
+                },
+                // The kernel dropped records under this reader (once).
+                Err(e) if e.raw_os_error() == Some(32) => rec.kernel_dropped(),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => {
+                    say!("kernel log: reading {} failed: {e}; no more records", kmsg::DEVICE);
+                    rec.kernel_unreadable(format!("{}: {e}", kmsg::DEVICE));
+                    self.file = None;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// What the image says it is (the dev marker's first line).
 fn image() -> String {
     fs::read_to_string(flight::DEV_MARKER)
@@ -298,7 +390,7 @@ fn now_secs() -> u64 {
 }
 
 /// What Ring 3 can read beyond text files: the ACPI tables, if the kernel
-/// offers them. TODO(PUI-23): the kernel log and inventory screen.
+/// offers them (the kernel log is the recorder's: [`documents`] adds it).
 fn extra() -> Extra {
     let base = Path::new("/sys/firmware/acpi/tables");
     let acpi_listed = fs::read_dir(base).ok().map(|d| {
@@ -339,7 +431,7 @@ fn documents(rec: &Recorder, folder: &str, storage: Option<String>) -> Result<Ve
         (flight::JSON_NAME.to_string(), (json + "\n").into_bytes()),
         (flight::MD_NAME.to_string(), rec.markdown(&image, &report).into_bytes()),
     ];
-    let extra = Extra { storage, ..extra() };
+    let extra = Extra { storage, kernel_log: rec.kernel_log().map(kmsg::KernelLog::text), ..extra() };
     for (rel, bytes) in bundle::files(&Live, &rec.nics(), &extra, &bundle::utc(now_secs()).0) {
         docs.push((format!("{folder}/{rel}"), bytes));
     }

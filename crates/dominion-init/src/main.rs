@@ -29,8 +29,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dominion_init::{
-    Angel, CHILD_ENV, Decision, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session, Supervisor, Why,
-    first_session, logs_scope,
+    Angel, CHILD_ENV, Decision, GATED, KERNEL_LOG_READERS, LOGS_WRITERS, NO_KEYBOARD_HINT_AFTER, PROGRAMS, Session,
+    Supervisor, Why, child_scope, first_session,
 };
 use sovereign_choir::{Archangel, ArchangelSpec, Choir, MANIFEST_DIR, STATUS_PATH, status};
 use sovereign_sdk::caps::{self, Kind};
@@ -47,6 +47,7 @@ fn main() -> ExitCode {
     banner();
     check_root();
     scope_records();
+    scope_kernel();
 
     let display = Path::new(drm::CARD0).exists();
     let compositor = is_file(Session::Desktop.program().path);
@@ -159,28 +160,49 @@ fn scope_records() {
     }
 }
 
+/// Give no child the kernel log (`/dev/kmsg`; [`child_scope`] opens it for
+/// the readers' forks) and no child the `/dev/aetherion-inet` provider role.
+fn scope_kernel() {
+    let mut failed = Vec::new();
+    for kind in [Kind::KernelLog, Kind::InetProvider] {
+        if let Err(e) = caps::set_child_scope(Some(kind), 0) {
+            failed.push(format!("{}: {e}", kind.name()));
+        }
+    }
+    if failed.is_empty() {
+        log!(
+            "kernel log: /dev/kmsg readable only by {}; no program may register as the /dev/aetherion-inet provider",
+            KERNEL_LOG_READERS.join(", ")
+        );
+    } else {
+        log!("warning: cannot scope the kernel log and the inet provider for children: {}", failed.join(", "));
+    }
+}
+
 /// Start the program at `path` as `argv0`; its pid, or why it did not
 /// start. An Angel (`angel` = its name) reads nothing from the console, and
-/// only an Angel [`logs_scope`] names gets the boot stick's record files:
-/// init is single-threaded, so the scope it opens covers this fork alone.
+/// only an Angel [`child_scope`] names gets a [`GATED`] capability (the boot
+/// stick's record files, the kernel log): init is single-threaded, so the
+/// scope it opens covers this fork alone.
 fn spawn(path: &str, argv0: &str, angel: Option<&str>) -> Result<u32, String> {
     let mut cmd = Command::new(path);
     cmd.arg0(argv0).env_clear().envs(CHILD_ENV.iter().copied()).current_dir("/");
     if angel.is_some() {
         cmd.stdin(Stdio::null());
     }
-    let logs = logs_scope(angel);
-    if logs != 0
-        && let Err(e) = caps::set_child_scope(Some(Kind::Logs), logs)
-    {
-        log!("warning: cannot give {argv0} the boot-stick records: {e}");
+    let open: Vec<(Kind, u8)> =
+        GATED.into_iter().map(|k| (k, child_scope(k, angel))).filter(|(_, r)| *r != 0).collect();
+    for (kind, rights) in &open {
+        if let Err(e) = caps::set_child_scope(Some(*kind), *rights) {
+            log!("warning: cannot give {argv0} the {} capability: {e}", kind.name());
+        }
     }
     // The child is reaped through `reap_any`, never through `Child`.
     let started = cmd.spawn().map(|child| child.id()).map_err(|e| format!("cannot start {path}: {e}"));
-    if logs != 0
-        && let Err(e) = caps::set_child_scope(Some(Kind::Logs), 0)
-    {
-        log!("warning: cannot close the boot-stick records after {argv0}: {e}");
+    for (kind, _) in &open {
+        if let Err(e) = caps::set_child_scope(Some(*kind), 0) {
+            log!("warning: cannot close the {} capability after {argv0}: {e}", kind.name());
+        }
     }
     started
 }
