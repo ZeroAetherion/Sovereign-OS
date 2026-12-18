@@ -21,12 +21,12 @@ use sha2::{Digest, Sha256};
 use crate::{Result, aetherion_dir, cargo, elf, root, status};
 
 /// SHA-256 of the release `aetherion-kernel` ELF in the pinned release's
-/// published manifest (Aetherion v4.2.0, `0562f4829d52`, `nightly-2026-12-10`:
+/// published manifest (Aetherion v4.2.1, `f7fd3d967f25`, `nightly-2026-12-10`:
 /// the `cargo xtask repro` values in the annotated tag's message).
-pub const RELEASE_KERNEL_SHA256: &str = "d6d91d7b3c17a2965a1b085e34cd06b9fb1edae2d66d51c61b6fbdb9d0371781";
+pub const RELEASE_KERNEL_SHA256: &str = "f8cd2b2c76a4a305a039ff117088656cf5b3b4ea22ce8e6d47d358cd24098b22";
 /// PCR 8 of that kernel (software bank, or a TPM PCR 8 nothing extended
 /// before Aetherion), from the same manifest.
-pub const RELEASE_PCR8: &str = "4714e3a0f0a7d87f271bcf665d43cef432ce4275463b75ff674ed14a560cde91";
+pub const RELEASE_PCR8: &str = "578b5d99a6a27ff9a07ca08a853fc9b53ab3e07c7065552bfa4ecb3da1718f57";
 
 /// Kernel target triple.
 pub const TARGET: &str = "x86_64-unknown-none";

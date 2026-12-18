@@ -5,9 +5,9 @@
 //! program itself is installed by the user (`virtue-compat install`), never
 //! shipped.
 //!
-//! Until Landlock can confine it (PUI-39, ZeroAetherion/Aetherion#39) it
-//! only says how to start `claude` unconfined: `--unconfined` is the
-//! person's choice each time, and this front never passes it.
+//! `virtue-compat run` confines it with Landlock (Aetherion v4.2.1, PUI-39,
+//! ZeroAetherion/Aetherion#39) and refuses where the kernel cannot; this
+//! front never passes `--unconfined`: that is the person's choice each time.
 
 #![forbid(unsafe_code)]
 
@@ -21,7 +21,7 @@ const LAUNCHER: &str = "/bin/virtue-compat";
 
 fn main() -> ExitCode {
     if !scope::LANDLOCK {
-        eprint!("claude: {}", scope::unconfined_notice("claude"));
+        eprint!("claude: {}", scope::unconfined_notice("claude", "this build has no Landlock"));
         return ExitCode::from(126);
     }
     let err =

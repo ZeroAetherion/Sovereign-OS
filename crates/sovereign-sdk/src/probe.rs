@@ -10,6 +10,7 @@
 //! * memory: [`mincore_touched`], and the answers for page 0, which is
 //!   never mapped ([`mincore_page_zero`], [`madvise_page_zero`],
 //!   [`msync_page_zero`]);
+//! * processes: [`waitid_stopped_now`], [`waitid_exited`];
 //! * descriptors and events: [`close_range_one`], [`epoll_pwait2_now`],
 //!   [`readable_within`], [`membarrier_query`], [`sendmmsg`],
 //!   [`recvmmsg`], [`pwritev2`];
@@ -46,6 +47,19 @@ pub fn madvise_page_zero() -> crate::Result<()> {
 /// `msync(MS_ASYNC)` of page 0 (Linux: `ENOMEM`).
 pub fn msync_page_zero() -> crate::Result<()> {
     sys::msync_page_zero()
+}
+
+/// `waitid(P_PID, pid, WSTOPPED | WNOHANG)`, as job-control shells poll a
+/// job (brush after every command): `Some(pid)` when the child stopped,
+/// `None` when there is nothing to report (Linux: `si_pid` 0).
+pub fn waitid_stopped_now(pid: u32) -> crate::Result<Option<u32>> {
+    sys::waitid_pid(pid, 2 | 1).map(|(_, p, _)| (p != 0).then_some(p))
+}
+
+/// `waitid(P_PID, pid, WEXITED)`: waits for the child to end and reaps it:
+/// `(si_code, si_status)` (`CLD_EXITED` = 1 with the exit code).
+pub fn waitid_exited(pid: u32) -> crate::Result<(i32, i32)> {
+    sys::waitid_pid(pid, 4).map(|(code, _, status)| (code, status))
 }
 
 /// `close_range(fd, fd, 0)`: whether the descriptor is closed afterwards.

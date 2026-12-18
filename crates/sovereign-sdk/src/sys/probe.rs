@@ -12,7 +12,7 @@
 //! library's `signal()` (musl's sets `SA_RESTART` and its own restorer).
 
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SYS_MSYNC: usize = 26;
@@ -24,6 +24,7 @@ const SYS_KILL: usize = 62;
 const SYS_FCNTL: usize = 72;
 const SYS_GETTID: usize = 186;
 const SYS_TKILL: usize = 200;
+const SYS_WAITID: usize = 247;
 const SYS_RT_SIGSUSPEND: usize = 130;
 const SYS_PRCTL: usize = 157;
 const SYS_RECVMMSG: usize = 299;
@@ -214,18 +215,28 @@ pub(crate) fn recvmmsg(fd: BorrowedFd<'_>, bufs: &mut [Vec<u8>]) -> io::Result<V
     Ok(hdrs.iter().take(n).map(|h| h.len as usize).collect())
 }
 
+/// `waitid(P_PID, pid, &info, options, NULL)`: the `siginfo_t`'s
+/// `si_code`, `si_pid` and `si_status` (all 0 when `WNOHANG` found nothing).
+pub(crate) fn waitid_pid(pid: u32, options: usize) -> io::Result<(i32, u32, i32)> {
+    let mut info = [0u8; 128];
+    // The kernel writes at most the 128-byte `siginfo_t` into `info`, a
+    // local alive and unborrowed for the call.
+    syscall(SYS_WAITID, [1, pid as usize, info.as_mut_ptr() as usize, options, 0, 0])?;
+    let word = |at: usize| i32::from_ne_bytes([info[at], info[at + 1], info[at + 2], info[at + 3]]);
+    Ok((word(8), word(16) as u32, word(24)))
+}
+
 /// `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`: the
 /// ABI version.
 pub(crate) fn landlock_abi() -> io::Result<u32> {
     syscall(SYS_LANDLOCK_CREATE_RULESET, [0, 0, 1, 0, 0, 0]).map(|v| v as u32)
 }
 
-/// Restrict this process for good (Landlock ABI 1): the `access` rights
-/// (`LANDLOCK_ACCESS_FS_*` bits, all handled) beneath `dir` and nowhere
-/// else. Sets `no_new_privs` first, as Linux requires.
-pub(crate) fn landlock_beneath(dir: BorrowedFd<'_>, access: u64) -> io::Result<()> {
-    let attr = access.to_ne_bytes();
-    // The kernel reads the 8-byte `struct landlock_ruleset_attr` (ABI 1:
+/// `landlock_create_ruleset` handling the `handled` rights
+/// (`LANDLOCK_ACCESS_FS_*` bits): a new ruleset descriptor.
+pub(crate) fn landlock_ruleset(handled: u64) -> io::Result<OwnedFd> {
+    let attr = handled.to_ne_bytes();
+    // The kernel reads the 8-byte `struct landlock_ruleset_attr` (ABI 1-3:
     // `handled_access_fs`) from `attr`, a local alive for the call.
     let ruleset = syscall(SYS_LANDLOCK_CREATE_RULESET, [attr.as_ptr() as usize, 8, 0, 0, 0, 0])?;
     // SAFETY: on success landlock_create_ruleset returns a new descriptor
@@ -233,14 +244,32 @@ pub(crate) fn landlock_beneath(dir: BorrowedFd<'_>, access: u64) -> io::Result<(
     // closes it once.
     #[allow(unsafe_code)]
     let ruleset = unsafe { OwnedFd::from_raw_fd(ruleset as RawFd) };
+    Ok(ruleset)
+}
+
+/// `landlock_add_rule(ruleset, LANDLOCK_RULE_PATH_BENEATH, {access, beneath}, 0)`.
+pub(crate) fn landlock_add_beneath(ruleset: BorrowedFd<'_>, beneath: BorrowedFd<'_>, access: u64) -> io::Result<()> {
     // `struct landlock_path_beneath_attr` is packed: u64 rights, s32 fd.
-    let mut beneath = [0u8; 12];
-    beneath[..8].copy_from_slice(&access.to_ne_bytes());
-    beneath[8..].copy_from_slice(&dir.as_raw_fd().to_ne_bytes());
-    // The kernel reads the 12 bytes of `beneath`, a local alive for the call.
-    syscall(SYS_LANDLOCK_ADD_RULE, [ruleset.as_raw_fd() as usize, 1, beneath.as_ptr() as usize, 0, 0, 0])?;
-    prctl(38, 1, 0, 0, 0)?; // PR_SET_NO_NEW_PRIVS
+    let mut attr = [0u8; 12];
+    attr[..8].copy_from_slice(&access.to_ne_bytes());
+    attr[8..].copy_from_slice(&beneath.as_raw_fd().to_ne_bytes());
+    // The kernel reads the 12 bytes of `attr`, a local alive for the call.
+    syscall(SYS_LANDLOCK_ADD_RULE, [ruleset.as_raw_fd() as usize, 1, attr.as_ptr() as usize, 0, 0, 0]).map(|_| ())
+}
+
+/// `landlock_restrict_self(ruleset, 0)`: for good.
+pub(crate) fn landlock_restrict_self(ruleset: BorrowedFd<'_>) -> io::Result<()> {
     syscall(SYS_LANDLOCK_RESTRICT_SELF, [ruleset.as_raw_fd() as usize, 0, 0, 0, 0, 0]).map(|_| ())
+}
+
+/// Restrict this process for good (Landlock ABI 1): the `access` rights
+/// (`LANDLOCK_ACCESS_FS_*` bits, all handled) beneath `dir` and nowhere
+/// else. Sets `no_new_privs` first, as Linux requires.
+pub(crate) fn landlock_beneath(dir: BorrowedFd<'_>, access: u64) -> io::Result<()> {
+    let ruleset = landlock_ruleset(access)?;
+    landlock_add_beneath(ruleset.as_fd(), dir, access)?;
+    prctl(38, 1, 0, 0, 0)?; // PR_SET_NO_NEW_PRIVS
+    landlock_restrict_self(ruleset.as_fd())
 }
 
 /// `prctl` with integer arguments only.

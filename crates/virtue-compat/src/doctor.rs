@@ -19,6 +19,9 @@ pub trait Machine {
     fn symlink(&self) -> io::Result<()>;
     /// Set a scratch file's modification time (`utimensat`, PUI-29).
     fn set_times(&self) -> io::Result<()>;
+    /// The kernel's Landlock ABI version (PUI-35; `no_new_privs`, which
+    /// `run` sets before it, works since v4.2.1, PUI-39).
+    fn landlock(&self) -> io::Result<u32>;
 }
 
 /// One check's outcome.
@@ -79,7 +82,18 @@ pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
         kernel("AF_INET loopback", m.inet_loopback(), "PUI-27, ZeroAetherion/Aetherion#29"),
         kernel("symbolic links", m.symlink(), "PUI-34, ZeroAetherion/Aetherion#30"),
         kernel("file times", m.set_times(), "PUI-29, ZeroAetherion/Aetherion#33"),
-        check("Landlock", false, "", "cannot confine yet (PUI-39, ZeroAetherion/Aetherion#39): run needs --unconfined"),
+        match m.landlock() {
+            Ok(abi) if abi > 0 => {
+                check("Landlock", true, format!("ABI {abi}: run confines {name} to its home, the tree and /tmp"), "")
+            }
+            Ok(_) => check("Landlock", false, "", "ABI 0 (PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"),
+            Err(e) => check(
+                "Landlock",
+                false,
+                "",
+                format!("{e} (PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"),
+            ),
+        },
     ]
 }
 
@@ -88,7 +102,7 @@ pub fn report(checks: &[Check]) -> String {
     checks.iter().map(|c| format!("{:<8} {:<17} {}\n", if c.ok { "ok" } else { "missing" }, c.what, c.detail)).collect()
 }
 
-/// The real machine, through std (no `unsafe`, no SDK call).
+/// The real machine, through std (and the SDK's Landlock ABI query).
 #[derive(Debug)]
 pub struct Real {
     /// A scratch directory the probes may use (removed after each).
@@ -126,6 +140,10 @@ impl Machine for Real {
         let _ = std::fs::remove_dir_all(&dir);
         r
     }
+
+    fn landlock(&self) -> io::Result<u32> {
+        sovereign_sdk::landlock::abi()
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +154,7 @@ mod tests {
     struct Fake {
         files: BTreeSet<&'static str>,
         inet: bool,
+        landlock: bool,
     }
 
     impl Machine for Fake {
@@ -151,11 +170,14 @@ mod tests {
         fn set_times(&self) -> io::Result<()> {
             Ok(())
         }
+        fn landlock(&self) -> io::Result<u32> {
+            if self.landlock { Ok(3) } else { Err(io::Error::from_raw_os_error(95)) }
+        }
     }
 
     #[test]
     fn todays_guest_and_a_ready_one() {
-        let guest = Fake { files: BTreeSet::new(), inet: false };
+        let guest = Fake { files: BTreeSet::new(), inet: false, landlock: false };
         let c = checks(&guest, &Layout::ram(), "claude");
         let r = report(&c);
         assert!(r.contains("missing  musl loader"), "{r}");
@@ -164,15 +186,22 @@ mod tests {
         assert!(r.contains("PUI-34, ZeroAetherion/Aetherion#30"), "{r}");
         assert!(r.contains("ok       file times"), "{r}");
         assert!(r.contains("no data volume yet, #27c"), "{r}");
+        assert!(r.contains("(PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"), "{r}");
         let ready = Fake {
             files: [MUSL_LOADER, MUSL_LIBC, BASH, CA_BUNDLE, DATA, "/var/lib/virtue-compat/home/.local/bin/claude"]
                 .into_iter()
                 .collect(),
             inet: true,
+            landlock: true,
         };
         let c = checks(&ready, &Layout::ram(), "claude");
         let missing: Vec<_> = c.iter().filter(|c| !c.ok).map(|c| c.what).collect();
-        assert_eq!(missing, ["home", "symbolic links", "Landlock"]);
-        assert!(report(&c).contains("decision D3"));
+        assert_eq!(missing, ["home", "symbolic links"]);
+        let r = report(&c);
+        assert!(r.contains("decision D3"));
+        assert!(
+            r.contains("ok       Landlock          ABI 3: run confines claude to its home, the tree and /tmp"),
+            "{r}"
+        );
     }
 }

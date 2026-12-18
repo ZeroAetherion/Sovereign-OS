@@ -35,6 +35,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["--helper", "exit"] => ExitCode::SUCCESS,
+        ["--helper", "exit7"] => {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            ExitCode::from(7)
+        }
         ["--helper", "winch"] => {
             probe::winch_helper();
             ExitCode::SUCCESS
@@ -46,7 +50,7 @@ fn main() -> ExitCode {
         ["--list"] => {
             for c in CHECKS {
                 let fix = c.fixed_in.unwrap_or("-");
-                println!("{:<16} PUI-{} #{:<3} {:<7} {}", c.name, c.pui, c.issue, fix, c.what);
+                println!("{:<16} {:<13} {:<7} {}", c.name, probe::item(c), fix, c.what);
             }
             ExitCode::SUCCESS
         }

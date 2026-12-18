@@ -6,13 +6,16 @@
 //!
 //! Landlock is Linux's ABI for unprivileged sandboxing; on Aetherion it is
 //! backed by the Cherubim's directory-scoped volume capabilities (PUI-35,
-//! ZeroAetherion/Aetherion#32, v4.2.0). No program can restrict itself with
-//! it until `prctl(PR_SET_NO_NEW_PRIVS)` works (PUI-39,
-//! ZeroAetherion/Aetherion#39): until then the rule set is data only, and
-//! `virtue-compat run` refuses to start a program without it unless told
-//! `--unconfined`.
+//! ZeroAetherion/Aetherion#32, v4.2.0), and since v4.2.1
+//! `prctl(PR_SET_NO_NEW_PRIVS)` answers as on Linux (PUI-39,
+//! ZeroAetherion/Aetherion#39), so `virtue-compat run` confines every
+//! program to [`landlock_rules`] before the exec ([`confine`]). Only the
+//! person can start one unconfined, by `--unconfined`, each time.
+
+use std::path::Path;
 
 use sovereign_sdk::caps::{EXECUTE, Kind, READ, WRITE};
+use sovereign_sdk::landlock::{self, access};
 
 /// The rights a program keeps of each restrictable kind; every kind not
 /// listed is dropped to nothing.
@@ -28,21 +31,16 @@ pub fn keep(kind: Kind) -> u8 {
     KEEP.iter().find(|(k, _)| *k == kind).map_or(0, |(_, r)| *r)
 }
 
-/// Whether Aetherion confines a program with Landlock. Until it does, a
-/// program runs only when the person asks for it by `--unconfined`, every
-/// time: nothing passes that flag on their behalf.
-// TODO(PUI-39): Aetherion v4.2.0 serves Landlock (PUI-35), but
-// `prctl(PR_SET_NO_NEW_PRIVS)`, which Linux needs before
-// `landlock_restrict_self`, answers EINVAL (ZeroAetherion/Aetherion#39,
-// filed for v4.2.1). Once a release has it, probe
-// both through the SDK (`set_no_new_privs`, `landlock_abi`) and confine.
-pub const LANDLOCK: bool = false;
+/// Whether Aetherion confines a program with Landlock: true since v4.2.1
+/// (PUI-39, ZeroAetherion/Aetherion#39). `run` still asks the kernel
+/// ([`sovereign_sdk::landlock::abi`]) and refuses a kernel without it.
+pub const LANDLOCK: bool = true;
 
-/// What is said when `NAME` cannot be confined: why, and the one command
-/// that starts it anyway.
-pub fn unconfined_notice(name: &str) -> String {
+/// What is said when `NAME` cannot be confined because the kernel offers no
+/// Landlock (`why`): and the one command that starts it anyway.
+pub fn unconfined_notice(name: &str, why: &str) -> String {
     format!(
-        "Landlock cannot confine a program yet (PUI-39, ZeroAetherion/Aetherion#39), so {name} cannot be confined to its tree and home.\n\
+        "Landlock cannot confine {name} here ({why}), so it cannot be kept to its tree and home.\n\
          To start it with its capability scope only (files and network kept, every other kernel capability dropped), run:\n\
          \n    virtue-compat run --unconfined {name}\n"
     )
@@ -53,8 +51,8 @@ pub fn unconfined_notice(name: &str) -> String {
 /// before the exec.
 pub const INTENTS: [&str; 1] = ["app.session.open_url"];
 
-/// Landlock access groups (mapped onto `LANDLOCK_ACCESS_FS_*` bits by the
-/// SDK once PUI-39 lands).
+/// Landlock access groups (mapped onto `LANDLOCK_ACCESS_FS_*` bits by
+/// [`Access::rights`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Read files and list directories.
@@ -63,6 +61,49 @@ pub enum Access {
     ReadExec,
     /// Read, write, make and remove.
     ReadWrite,
+}
+
+impl Access {
+    /// The `LANDLOCK_ACCESS_FS_*` rights of the group (a file rule keeps
+    /// only the file rights, `sovereign_sdk::landlock::rule_rights`). A
+    /// read-write tree may also run what it holds: the vendors' installers
+    /// and updaters put their programs in the home.
+    pub fn rights(self) -> u64 {
+        match self {
+            Access::Read => access::READ,
+            Access::ReadExec => access::READ_EXEC,
+            Access::ReadWrite => access::READ_WRITE,
+        }
+    }
+}
+
+/// How a program was confined: the ABI and the rules the kernel took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Confined {
+    /// The kernel's Landlock ABI version.
+    pub abi: u32,
+    /// Rules added (paths that do not exist add none).
+    pub rules: usize,
+}
+
+/// Confine this process, and so the program it execs and everything that
+/// starts, to `rules`, for good: a ruleset handling every right the
+/// kernel's ABI knows, one rule per path that exists, `no_new_privs`, then
+/// `landlock_restrict_self`. An error leaves nothing to run: the caller
+/// stops.
+pub fn confine(rules: &[(String, Access)]) -> Result<Confined, String> {
+    let abi = landlock::abi().map_err(|e| format!("no Landlock in this kernel: {e}"))?;
+    if abi == 0 {
+        return Err("no Landlock in this kernel".into());
+    }
+    let mut set =
+        landlock::Ruleset::new(landlock::handled(abi)).map_err(|e| format!("landlock_create_ruleset: {e}"))?;
+    for (path, a) in rules {
+        set.allow(Path::new(path), a.rights()).map_err(|e| format!("Landlock rule for {path}: {e}"))?;
+    }
+    let n = set.rules();
+    set.restrict_self().map_err(|e| format!("landlock_restrict_self: {e}"))?;
+    Ok(Confined { abi, rules: n })
 }
 
 /// The Landlock rules for a program whose home is `home`: everything not
@@ -139,11 +180,57 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_the_issue_and_the_explicit_command() {
-        const { assert!(!LANDLOCK) };
-        let n = unconfined_notice("claude");
-        assert!(n.contains("ZeroAetherion/Aetherion#39"));
+    fn the_notice_names_why_and_the_explicit_command() {
+        const { assert!(LANDLOCK) };
+        let n = unconfined_notice("claude", "no Landlock in this kernel");
+        assert!(n.contains("no Landlock in this kernel"));
         assert!(n.contains("virtue-compat run --unconfined claude"));
+    }
+
+    #[test]
+    fn access_groups_as_landlock_rights() {
+        assert_eq!(Access::Read.rights(), access::READ_FILE | access::READ_DIR);
+        assert_eq!(Access::ReadExec.rights(), access::READ_FILE | access::READ_DIR | access::EXECUTE);
+        assert_eq!(Access::ReadWrite.rights(), access::ABI3);
+    }
+
+    /// On the host (Linux restricts the calling thread): a thread confined
+    /// to the rules of a scratch home writes there and nowhere else, and a
+    /// rule for a path that does not exist adds nothing.
+    #[test]
+    fn confines_to_the_rules_on_linux() {
+        if landlock::abi().map_or(true, |v| v == 0) {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("virtue-compat-confine-{}", std::process::id()));
+        let (home, other) = (base.join("home"), base.join("other"));
+        std::fs::create_dir_all(&home).expect("scratch home");
+        std::fs::create_dir_all(&other).expect("scratch directory outside");
+        std::fs::write(other.join("secret"), b"x").expect("a file outside");
+        let rules = vec![
+            (home.display().to_string(), Access::ReadWrite),
+            (base.join("missing").display().to_string(), Access::Read),
+            ("/etc/hosts".to_string(), Access::Read),
+        ];
+        let (h, o) = (home.clone(), other.clone());
+        let (c, wrote, hosts, secret, outside) = std::thread::spawn(move || {
+            let c = confine(&rules).expect("confined");
+            (
+                c,
+                std::fs::write(h.join("file"), b"ok").is_ok(),
+                std::fs::read("/etc/hosts").is_ok(),
+                std::fs::read(o.join("secret")).map_err(|e| e.raw_os_error()),
+                std::fs::write(o.join("new"), b"no").map_err(|e| e.raw_os_error()),
+            )
+        })
+        .join()
+        .expect("the confined thread");
+        assert_eq!(c.rules, 2, "the missing path adds no rule");
+        assert!(c.abi >= 1);
+        assert!(wrote && hosts);
+        assert_eq!(secret, Err(Some(13)));
+        assert_eq!(outside, Err(Some(13)));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

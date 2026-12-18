@@ -28,7 +28,7 @@ fn linux_answers_every_check() {
     }
     // Every check but console-keys (it needs the console keyboard).
     assert_eq!(seen, CHECKS.len() - 1, "{text}");
-    assert!(text.contains("compat-probe: 26 checks: "), "{text}");
+    assert!(text.contains("compat-probe: 27 checks: "), "{text}");
 }
 
 #[test]
@@ -44,5 +44,5 @@ fn one_check_and_the_list() {
     let out = Command::new(env!("CARGO_BIN_EXE_compat-probe")).arg("--list").output().expect("the probe runs");
     let list = String::from_utf8_lossy(&out.stdout);
     assert_eq!(list.lines().count(), CHECKS.len());
-    assert!(list.contains("getlk-unlocked   PUI-38 #38  v4.2.0"), "{list}");
+    assert!(list.contains("getlk-unlocked   PUI-38 #38    v4.2.0"), "{list}");
 }

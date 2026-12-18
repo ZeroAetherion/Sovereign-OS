@@ -19,7 +19,7 @@ use virtue_compat::{CHOIR, doctor, elf, env, scope, vendor};
 const USAGE: &str = "usage:
   virtue-compat doctor [NAME]                           what NAME (claude) still needs here
   virtue-compat install NAME --from FILE --manifest M   install FILE as NAME, checked against the vendor's manifest.json M
-  virtue-compat run [--unconfined] NAME [ARGS..]        run NAME in its environment and capability scope
+  virtue-compat run [--unconfined] NAME [ARGS..]        run NAME in its environment, capability scope and Landlock rules
   virtue-compat list                                    installed programs
   virtue-compat remove NAME                             remove NAME";
 
@@ -200,11 +200,6 @@ fn run(layout: &Layout, args: &[String]) -> Result<(), String> {
         .and_then(|f| f.take(elf::HEAD as u64).read_to_end(&mut head))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let loader = elf::loader(&head)?;
-    // TODO(PUI-39): apply scope::landlock_rules through the SDK once
-    // `prctl(PR_SET_NO_NEW_PRIVS)` works (ZeroAetherion/Aetherion#39).
-    if !scope::LANDLOCK && !unconfined {
-        return Err(scope::unconfined_notice(name).trim_end().to_string());
-    }
     for dir in [&layout.home, &layout.runtime] {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -212,10 +207,19 @@ fn run(layout: &Layout, args: &[String]) -> Result<(), String> {
     let inherited: Vec<(String, String)> = std::env::vars().collect();
     let vars = env::environment(layout, &inherited);
     narrow()?;
+    // Landlock last, once nothing outside the rules is needed any more:
+    // the program, the loader and every process they start stay inside.
+    let landlock = if unconfined {
+        "unconfined by Landlock (--unconfined)".to_string()
+    } else {
+        let rules = scope::landlock_rules(&layout.home.display().to_string(), &layout.runtime.display().to_string());
+        let c = scope::confine(&rules).map_err(|why| scope::unconfined_notice(name, &why).trim_end().to_string())?;
+        format!("confined by Landlock (ABI {}, {} rules: its home, the tree, /tmp)", c.abi, c.rules)
+    };
     let version = current(layout, name).unwrap_or_else(|| "?".into());
     let kept: Vec<String> = scope::KEEP.iter().map(|(k, _)| format!("{k:?} {}", scope::rights(*k))).collect();
     eprintln!(
-        "virtue-compat: running {name} {version} (pid {}) under {CHOIR}: keeps {}, unconfined by Landlock (PUI-39)",
+        "virtue-compat: running {name} {version} (pid {}) under {CHOIR}: keeps {}, {landlock}",
         std::process::id(),
         kept.join(", ")
     );

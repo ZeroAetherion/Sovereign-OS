@@ -39,6 +39,8 @@
 //!   `app.*` intents of one's own.
 //! * [`tty`]: raw terminal input for a program that edits lines itself,
 //!   and a no-echo line for a secret typed on the console.
+//! * [`landlock`]: Landlock rulesets: confine this process and what it
+//!   starts to the paths named, for good (`virtue-compat run`).
 //! * [`probe`]: kernel conformance probes (the Linux calls foreign programs
 //!   make), for `compat-probe`.
 //!
@@ -66,6 +68,7 @@ pub mod data;
 pub mod drm;
 pub mod evdev;
 pub mod inet;
+pub mod landlock;
 pub mod net;
 pub mod poll;
 pub mod power;

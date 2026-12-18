@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Adapted from Aetherion v4.2.0 (`0562f48`), `xtask/src/usb.rs`,
+// Adapted from Aetherion v4.2.1 (`f7fd3d9`), `xtask/src/usb.rs`,
 // Copyright (C) 2026 Bobby "Zero" Spicer and The Aetherion Project Developers.
 // Copied verbatim from the pinned kernel/aetherion submodule; keep in step with
 // upstream rather than diverging (see docs/aetherion-upstream-issues.md).
@@ -497,12 +497,15 @@ fn gpt_entry(type_guid: &str, guid: &[u8; 16], first: u64, last: u64, name: &str
 /// if the files need it) whose ESP holds `files` (`path` -> contents,
 /// `/`-separated, directories created as needed), followed by a log
 /// partition when `logs` asks for one (the image grows by its size).
+/// Only the tests use it; the commands call [`build_image_with`].
+#[cfg(test)]
 pub fn build_image(files: &[(&str, Vec<u8>)], min_mib: u64, logs: Option<&LogSpec>) -> Result<Vec<u8>> {
     build_image_with(files, min_mib, logs, None)
 }
 
-/// [`build_image`] with a `SOVDATA` partition after the others holding
-/// `data` (an AetherionFS image, a whole number of MiB) when given.
+/// Build a GPT disk image as `build_image` (tests) does, with a `SOVDATA`
+/// partition after the others holding `data` (an AetherionFS image, a whole
+/// number of MiB) when given.
 pub fn build_image_with(
     files: &[(&str, Vec<u8>)],
     min_mib: u64,

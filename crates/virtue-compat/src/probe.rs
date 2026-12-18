@@ -33,7 +33,7 @@ pub struct Check {
     pub name: &'static str,
     /// The upstream item (`PUI-N` in `docs/aetherion-upstream-issues.md`).
     pub pui: u16,
-    /// Its issue on `ZeroAetherion/Aetherion`.
+    /// Its issue on `ZeroAetherion/Aetherion` (0: drafted, not filed).
     pub issue: u16,
     /// The Aetherion release the fix is filed for; `None` when none is
     /// named yet. The smoke test expects `ok` from this release on.
@@ -47,6 +47,7 @@ const fn check(name: &'static str, pui: u16, issue: u16, fixed_in: Option<&'stat
 }
 
 const V420: Option<&str> = Some("v4.2.0");
+const V421: Option<&str> = Some("v4.2.1");
 
 /// Every check, in the order they run. `console-keys` needs a person (or
 /// the smoke test) at the console keyboard and runs only with `--keys`.
@@ -79,18 +80,20 @@ pub const CHECKS: &[Check] = &[
     check("hardlink", 34, 30, None, "a hard link (st_nlink 2)"),
     // PUI-35: Landlock ABI 3 over directory scopes; fixed in v4.2.0.
     check("landlock", 35, 32, V420, "landlock_create_ruleset gives the ABI version"),
-    // TODO(PUI-39): Landlock itself shipped in v4.2.0 (PUI-35), but
-    // `prctl(PR_SET_NO_NEW_PRIVS)` answers EINVAL there, and Linux (so every
-    // Landlock user) sets it before `landlock_restrict_self`. Filed for
-    // v4.2.1 as ZeroAetherion/Aetherion#39; the row flips to `ok` when a
-    // release has it.
+    // PUI-39: `prctl(PR_SET_NO_NEW_PRIVS)`, which every Landlock user sets
+    // before `landlock_restrict_self`, answered EINVAL in v4.2.0; fixed in
+    // v4.2.1 (ZeroAetherion/Aetherion#39).
     check(
         "landlock-scope",
         39,
         39,
-        None,
+        V421,
         "no_new_privs, then confined beneath one directory: writes there, EACCES outside",
     ),
+    // TODO(PUI-40): `waitid` is ENOSYS (found 2026-12-17 on v4.2.1): brush
+    // polls every job with it, so it runs no external command. Drafted,
+    // not filed; no release named yet.
+    check("waitid", 40, 0, None, "waitid(P_PID) polls a running child (WSTOPPED|WNOHANG), then reaps it (WEXITED)"),
     // PUI-38: record locks (SQLite WAL, Servo's localStorage); filed for
     // v4.1.1, which was never cut: fixed in v4.2.0.
     check("getlk-unlocked", 38, 38, V420, "F_GETLK on an unlocked byte writes back F_UNLCK"),
@@ -99,8 +102,9 @@ pub const CHECKS: &[Check] = &[
     check("pwritev2", 32, 36, V420, "pwritev2 with no flags"),
     // PUI-23: the kernel log for Ring 3; fixed in v4.2.0 (kind-13 gated).
     check("kmsg", 23, 24, V420, "/dev/kmsg exists"),
-    // TODO(PUI-24): USB devices in /sys.
-    check("sys-bus-usb", 24, 25, None, "/sys/bus/usb/devices lists the USB devices"),
+    // PUI-24: USB devices in /sys, from the live xHCI enumeration; fixed in
+    // v4.2.1 (ZeroAetherion/Aetherion#25).
+    check("sys-bus-usb", 24, 25, V421, "/sys/bus/usb/devices lists the USB devices"),
     // PUI-36: cursor keys on the console terminal; fixed in v4.2.0.
     check("console-keys", 36, 34, V420, "the Up arrow types ESC [ A on the console"),
 ];
@@ -192,9 +196,14 @@ fn one_line(s: &str) -> String {
     s.split(['\n', '\r']).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ")
 }
 
+/// `PUI-N #I`, or `PUI-N unfiled` for an item not filed yet.
+pub fn item(check: &Check) -> String {
+    if check.issue == 0 { format!("PUI-{} unfiled", check.pui) } else { format!("PUI-{} #{}", check.pui, check.issue) }
+}
+
 /// The report line of `check`: `STATUS NAME PUI-N #I  DETAIL`.
 pub fn report_line(check: &Check, o: &Outcome) -> String {
-    let item = format!("PUI-{} #{}", check.pui, check.issue);
+    let item = item(check);
     format!("{:<4} {:<16} {:<12} {}", o.status.word(), check.name, item, one_line(&o.detail)).trim_end().to_string()
 }
 
@@ -302,6 +311,7 @@ pub fn run(name: &str, cx: &Context) -> Outcome {
         "udp-loopback" => udp_loopback(),
         "signal-handler" => signal_handler(),
         "sigchld" => sigchld(cx),
+        "waitid" => waitid(cx),
         "sigwinch" => sigwinch(cx),
         "sa-restart" => sa_restart(),
         "rt-sigsuspend" => rt_sigsuspend(),
@@ -424,6 +434,22 @@ fn sigchld(cx: &Context) -> Answer {
         Ok("SIGCHLD after the child exited".into())
     } else {
         Err("no SIGCHLD after a child exited".into())
+    }
+}
+
+fn waitid(cx: &Context) -> Answer {
+    let child = setup("start a child", Command::new(&cx.exe).args(["--helper", "exit7"]).stdin(Stdio::null()).spawn())?;
+    let pid = child.id();
+    // brush's poll after every command; nothing has stopped.
+    match probe::waitid_stopped_now(pid) {
+        Ok(None) => {}
+        Ok(Some(p)) => return Err(format!("WSTOPPED|WNOHANG reported pid {p} stopped")),
+        Err(e) => return Err(format!("waitid(P_PID, WSTOPPED|WNOHANG): {}", errno(&e))),
+    }
+    match probe::waitid_exited(pid) {
+        Ok((1, 7)) => Ok("polled (nothing stopped), then reaped: CLD_EXITED, status 7".into()),
+        Ok((code, status)) => Err(format!("waitid(P_PID, WEXITED): si_code {code}, si_status {status}")),
+        Err(e) => Err(format!("waitid(P_PID, WEXITED): {}", errno(&e))),
     }
 }
 
@@ -771,7 +797,7 @@ mod tests {
             assert!(c.fixed_in.is_none_or(|v| version(v).is_some()), "{}", c.name);
         }
         // Every tracked Phase 5 M1 kernel item has a check (PUI-33's is a note).
-        for pui in [23, 24, 27, 28, 29, 31, 32, 34, 35, 36, 37, 38] {
+        for pui in [23, 24, 27, 28, 29, 31, 32, 34, 35, 36, 37, 38, 39, 40] {
             assert!(CHECKS.iter().any(|c| c.pui == pui), "PUI-{pui}");
         }
     }
@@ -804,6 +830,15 @@ mod tests {
         assert_eq!(expected(link, "v4.10.0"), Status::Ok);
         assert_eq!(expected(hard, "v9.0.0"), Status::Gap);
         assert_eq!(expected(link, "not a version"), Status::Gap);
+        // v4.2.1 fixed PUI-39 and PUI-24: only the hard links stay a gap.
+        for name in ["landlock-scope", "sys-bus-usb"] {
+            let c = find(name).expect("in the table");
+            assert_eq!(expected(c, "v4.2.0"), Status::Gap, "{name}");
+            assert_eq!(expected(c, "v4.2.1"), Status::Ok, "{name}");
+        }
+        let gaps: Vec<_> = CHECKS.iter().filter(|c| expected(c, "v4.2.1") == Status::Gap).map(|c| c.name).collect();
+        assert_eq!(gaps, ["hardlink", "waitid"]);
+        assert_eq!(CHECKS.len(), 28);
     }
 
     #[test]

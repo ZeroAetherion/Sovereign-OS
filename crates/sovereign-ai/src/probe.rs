@@ -14,9 +14,9 @@
 //! report, which it may pass to `browser_issue_draft` (Tier 2, Michael's
 //! gate) for the person to review and submit.
 //!
-//! Gaps in the kernel are reported as gaps, never worked around: `/sys`
-//! lists no USB devices (no `/sys/bus/usb`: TODO(PUI-24); the input devices
-//! are shown instead). The kernel log (`/dev/kmsg`, Aetherion v4.2.0) is
+//! Gaps in the kernel are reported as gaps, never worked around: a kernel
+//! before Aetherion v4.2.1 lists no USB devices (no `/sys/bus/usb`, PUI-24;
+//! the input devices are shown then). The kernel log (`/dev/kmsg`, Aetherion v4.2.0) is
 //! the flight recorder's alone (init gives no other program the kernel-log
 //! capability), so the probe names it and does not read it; on an older
 //! kernel it reports the gap (PUI-23).
@@ -238,7 +238,9 @@ pub fn collect(src: &dyn Source) -> Report {
                 }
             }
         }
-        None => usb.push("no /sys/bus/usb on this kernel (TODO(PUI-24)): the input devices it attached follow".into()),
+        None => usb.push(
+            "no /sys/bus/usb on this kernel (PUI-24, fixed in v4.2.1): the input devices it attached follow".into(),
+        ),
     }
     let mut inputs = Vec::new();
     for ev in src.list("/sys/class/input").unwrap_or_default() {
@@ -618,7 +620,7 @@ mod tests {
             "nvme0n1: 2000 GB",
             "root: rootfs / aetherionfs",
             "eth0: up, 2500 Mb/s, mtu 1500",
-            "no /sys/bus/usb on this kernel (TODO(PUI-24))",
+            "no /sys/bus/usb on this kernel (PUI-24, fixed in v4.2.1)",
             "event1: USB Mouse",
             "gabriel-net    Gabriel    running  12     1      1h 2m",
             "(last exit: exit status 1)",
@@ -712,6 +714,6 @@ mod tests {
         assert!(md.contains("event1: USB mouse"), "{md}");
         assert!(!md.contains("1-3:1.0"), "{md}");
         assert!(!md.contains("SERIAL123456"), "{md}");
-        assert!(!md.contains("TODO(PUI-24)"), "{md}");
+        assert!(!md.contains("PUI-24"), "{md}");
     }
 }

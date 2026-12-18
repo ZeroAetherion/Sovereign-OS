@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.2.0 (`0562f48`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.2.1 (`f7fd3d9`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -99,6 +99,21 @@ for v4.2.1). PUI-33 needs the 9800X3D (QEMU has no PCI hole under its RAM to ove
 which Sovereign's images do not carry yet. PUI-16 is still open and not
 filed.
 
+**Aetherion v4.2.1 (`f7fd3d9`, pinned 2026-12-17) closes PUI-39 and
+PUI-24:** `prctl(PR_SET_NO_NEW_PRIVS)` / `PR_GET_NO_NEW_PRIVS` answer as on
+Linux (`5160b84`, #39 closed) and `/sys/bus/usb/devices` is built from the
+live xHCI enumeration (`de6a4a1`, #25 closed); it also brings `mremap`
+(`MREMAP_MAYMOVE`, `MREMAP_FIXED`), `MAP_SHARED | MAP_ANONYMOUS` memory with
+futexes shared across processes, and the futex table released with its last
+queue. On v4.2.1 `compat-probe` says 26 `ok`, one gap (`hardlink`: PUI-34's
+hard links, still deferred), none failed, and `virtue-compat run` confines
+every program with Landlock (`scope::LANDLOCK`, the smoke test's confined
+shell). Still open: PUI-16 (not filed) and PUI-34's hard links. The
+v4.2.1 guest run found **PUI-40** (`waitid` is `ENOSYS`: brush, the `bash`
+of the `virtue-compat` tree, cannot start any external command), drafted
+below and not filed yet; `compat-probe`'s new `waitid` row tracks it, so
+v4.2.1 reads 26 `ok`, 2 gaps (`hardlink`, `waitid`), none failed.
+
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
@@ -131,7 +146,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-21](#pui-21-epoll-misses-descriptors-added-during-a-wait-and-ignores-epollet) | `epoll_wait` misses descriptors added during a wait, ignores `EPOLLET`, and keeps closed descriptors | **P1** | **Fixed in v3.4.2** | ZeroAetherion/Aetherion#22 |
 | [PUI-22](#pui-22-a-usb-mouse-whose-reports-carry-a-report-id-is-decoded-as-a-boot-mouse) | A USB mouse whose reports carry a Report ID is decoded as a boot mouse | **P1** | **Fixed in v4.0.1** | ZeroAetherion/Aetherion#23 |
 | [PUI-23](#pui-23-ring-3-cannot-read-the-kernel-log) | Ring 3 cannot read the kernel log | P2 | **Fixed in v4.2.0** (`0e34b2c`); `/dev/kmsg` read by the flight recorder (kind 13) on the guest | ZeroAetherion/Aetherion#24 (closed) |
-| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | Open (not in v4.2.0; `compat-probe` `sys-bus-usb` stays a gap) | ZeroAetherion/Aetherion#25 |
+| [PUI-24](#pui-24-sys-lists-no-usb-devices) | `/sys` lists no USB devices | P3 | **Fixed in v4.2.1** (`de6a4a1`; `sys-bus-usb` ok on the guest) | ZeroAetherion/Aetherion#25 (closed) |
 | [PUI-25](#pui-25-the-rtl8125d-never-reaches-the-network) | The RTL8125D never reaches the network: no out-of-band handover, PHY power-up or RTL8125D start-up | **P0** | **Fixed in v4.1-hardening (`73694ec`)**; confirmed on the 9800X3D (2026-12-15) | ZeroAetherion/Aetherion#26 |
 | [PUI-26](#pui-26-ring-3-cannot-write-usb-storage) | Ring 3 cannot write USB storage: no log partition, no persistent data volume on the boot stick | **P1** | **26a (read-only mass storage) and 26b (`SOVLOGS` in-place writes) fixed in v4.1-hardening (`73694ec`)**, confirmed on the 9800X3D (2026-12-15); 26c (persistent, optionally encrypted `/data` on `SOVDATA`) **fixed in v4.2.0** (`16435e8`, `b3ef1b3`), not yet used by Sovereign's images | ZeroAetherion/Aetherion#27 (#27a, #27b, #27c; closed) |
 | [PUI-32](#pui-32-pwritev2-is-enosys-so-every-musl-pwrite-is-refused-first) | `pwritev2` (328) is `ENOSYS`: musl's `pwrite` tries it first, so every `pwrite` costs a refused call (and the boot log one `not implemented` line) | P3 | **Fixed in v4.2.0** (`abafa65`); `compat-probe` `pwritev2` ok on the guest | ZeroAetherion/Aetherion#36 (closed) |
@@ -143,10 +158,11 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-30](#pui-30-musls-dynamic-loader-not-filed-it-works) | musl's dynamic loader | — | **Not needed**: works on the guest (2026-12-15) | — |
 | [PUI-31](#pui-31-pr_set_mdwe-and-pr_get_mdwe) | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` answer `EINVAL` (tolerated) | P3 | **Fixed in v4.2.0** (`abafa65`); `mdwe` ok on the guest | ZeroAetherion/Aetherion#35 (closed) |
 | [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Symbolic links fixed in v4.2.0** (`2555e5f`, `FEATURE_SYMLINK`; `symlink` ok on the guest); hard links still `ENOSYS` (`hardlink` gap) | ZeroAetherion/Aetherion#30 (closed) |
-| [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Fixed in v4.2.0** (`ed3077e`, Landlock ABI 3 over directory scopes; `landlock` ok on the guest), except `PR_SET_NO_NEW_PRIVS` (`landlock-scope` gap: PUI-39) | ZeroAetherion/Aetherion#32 (closed) |
+| [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Fixed in v4.2.0** (`ed3077e`, Landlock ABI 3 over directory scopes; `landlock` ok on the guest), with `PR_SET_NO_NEW_PRIVS` in v4.2.1 (PUI-39; `landlock-scope` ok, `virtue-compat run` confines) | ZeroAetherion/Aetherion#32 (closed) |
 | [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Fixed in v4.2.0** (`e3901f6`); `console-keys` (Up typed on the console) ok on the guest | ZeroAetherion/Aetherion#34 (closed) |
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
-| [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | Open (found 2026-12-16 on v4.2.0; filed 2026-12-17 for v4.2.1) | ZeroAetherion/Aetherion#39 |
+| [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | **Fixed in v4.2.1** (`5160b84`; `landlock-scope` ok on the guest, `scope::LANDLOCK` on) | ZeroAetherion/Aetherion#39 (closed) |
+| [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | Drafted 2026-12-17 on v4.2.1, **not filed** (needs the user's approval); `compat-probe` `waitid` gap | - |
 
 ---
 
@@ -1279,9 +1295,10 @@ this ships.
 ## PUI-24: `/sys` lists no USB devices
 
 **Priority:** P3 (input devices are visible through `class/input`).
-**Status: open, filed as ZeroAetherion/Aetherion#25**, requested for **v4.0.1**;
-not in v4.0.1 (`6824f58`: `bus` still holds `pci` only), nor in v4.1.0 or
-v4.2.0 (`compat-probe`'s `sys-bus-usb` row stays a gap, `TODO(PUI-24)`).
+**Status: fixed in v4.2.1** (`de6a4a1`, pinned 2026-12-17;
+ZeroAetherion/Aetherion#25 closed). Requested for v4.0.1; not in v4.0.1
+(`6824f58`: `bus` still holds `pci` only), v4.1.0 or v4.2.0. Since v4.2.1
+`compat-probe`'s `sys-bus-usb` row is `ok` on the guest.
 
 **Observed (v4.0.0, `9b93cc0`).** `virtue-linux/src/sysfs.rs`: the layout
 (module documentation) and `[] => dir(&["block", "bus", "class", "devices",
@@ -2182,8 +2199,13 @@ the 9800X3D run after the fix checks it.
 
 ## PUI-39: `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`, so no Landlock user can restrict itself
 
-**Status: filed 2026-12-17 as ZeroAetherion/Aetherion#39**, for v4.2.1 (found
-2026-12-16 by `compat-probe` on the v4.2.0 pin). Title:
+**Status: fixed in v4.2.1** (`5160b84`, pinned 2026-12-17;
+ZeroAetherion/Aetherion#39 closed): a per-process flag, kept by `fork` and
+`execve`, `NoNewPrivs:` in `/proc/<pid>/status`; `landlock_restrict_self`
+still does not require it (every process is uid 0 with `CAP_SYS_ADMIN`'s
+standing, as Linux allows). `compat-probe`'s `landlock-scope` is `ok` on the
+guest and `virtue-compat run` confines (`scope::LANDLOCK`). Filed
+2026-12-17 for v4.2.1 (found 2026-12-16 by `compat-probe` on the v4.2.0 pin). Title:
 `[v4.2.1] prctl(PR_SET_NO_NEW_PRIVS) answers EINVAL, so no Landlock user can restrict itself`.
 `compat-probe`'s `landlock-scope` row names it (`PUI-39 #39`).
 
@@ -2222,3 +2244,67 @@ inherited by a forked child and kept across `execve`, bad arguments
 `landlock_restrict_self`; Sovereign OS's `compat-probe` `landlock-scope`
 answers `ok` on the guest.
 
+
+
+## PUI-40: `waitid` is `ENOSYS`, so brush runs no external command
+
+**Status: drafted 2026-12-17, not filed** (needs the user's approval).
+Proposed title:
+`[v4.2.2] waitid is ENOSYS, so brush (bash for the Linux AI CLIs) runs no external command`.
+`compat-probe`'s `waitid` row names it (`PUI-40 unfiled`, a gap on v4.2.1).
+
+Found during Sovereign-OS Phase 5 M1, on Aetherion v4.2.1 (`f7fd3d9`), by
+the QEMU smoke test's first Landlock-confined run of brush.
+
+**Observed.** brush 0.5.0 (`reubeno/brush`, MIT), the shell
+`virtue-compat` gives programs as `bash` (`SHELL`, `CLAUDE_CODE_SHELL`),
+runs builtins, but its first external command ends the shell:
+
+```
+linux: pid 287 (tokio-rt-worker): system call 434 not implemented (ENOSYS)
+linux: pid 287 (tokio-rt-worker): system call 247 not implemented (ENOSYS)
+error: platform error: system error: ENOSYS: Function not implemented
+```
+
+`virtue-linux/src/syscalls.rs` has `wait4` (`nr::WAIT4`, line 915; the
+handler at line 1974) but no arm for 247 (`waitid`) or 434 (`pidfd_open`),
+so both fall through to `_ => Err(ENOSYS)` (line 1107). The fatal one is
+`waitid`: brush-core 0.6.0 (`src/sys/unix/signal.rs`,
+`poll_for_stopped_children`) polls every job with
+`waitid(P_PID, pid, &info, WSTOPPED | WNOHANG)` (nix's `waitid`) after it
+starts it and treats any error but `ECHILD` as fatal. `pidfd_open` is not:
+tokio 1.54's process reaper (`process/unix/pidfd_reaper.rs`) remembers an
+`ENOSYS` and falls back to `SIGCHLD`, which v4.2.0 delivers.
+
+**Why it matters.** Claude Code runs every Bash tool call through the
+shell named by `CLAUDE_CODE_SHELL` (brush: no GNU bash on any image, the
+user's decision), and Gemini CLI does the same, so neither can run a
+command. Any other program that waits with `waitid` (Python's
+`os.waitid`, Go's `os.Process.Wait` on Linux, which uses `waitid` with
+`WNOWAIT` before `wait4`) stops the same way.
+
+**Proposed change.** `waitid(idtype, id, infop, options, rusage)` as Linux
+has it, on the same child bookkeeping as `wait4`:
+- `idtype` `P_ALL` (0), `P_PID` (1), `P_PGID` (2; `id` 0 = the caller's
+  group); `P_PIDFD` (3) only with `pidfd_open`, else `EINVAL`;
+- `options`: at least one of `WEXITED` (4), `WSTOPPED` (2), `WCONTINUED`
+  (8), plus `WNOHANG` (1) and `WNOWAIT` (0x01000000, report without
+  reaping); anything else `EINVAL`;
+- `infop` filled as Linux does: `si_signo` `SIGCHLD`, `si_code`
+  `CLD_EXITED` / `CLD_KILLED` / `CLD_DUMPED`, `si_pid`, `si_uid` 0,
+  `si_status` (the exit code or the signal); with `WNOHANG` and nothing to
+  report, answer 0 with `si_pid` 0 (and `si_signo` 0);
+- `ECHILD` when no child matches; blocking like `wait4` otherwise
+  (interrupted by a handled signal: `EINTR`); `rusage` as `wait4` fills it.
+
+Aetherion has no job control (stop signals kill), so `WSTOPPED` /
+`WCONTINUED` have nothing to report and only make the call valid. Optional,
+P3: `pidfd_open` (434) with `PIDFD_NONBLOCK`, pollable for the child's exit
+(tokio, Bun and libuv prefer it but fall back without it).
+
+**Acceptance.** Host tests: `P_PID` with `WSTOPPED | WNOHANG` on a running
+child answers 0 and `si_pid` 0; `WEXITED` reaps it with `CLD_EXITED` and the
+exit code; `WNOWAIT` leaves it for a later `wait4`; a killed child reports
+`CLD_KILLED` and the signal; `P_PGID`, `P_ALL`, `ECHILD`, `EINVAL` for bad
+`idtype`/`options`. On the guest: Sovereign OS's `compat-probe` `waitid`
+row answers `ok`, and `bash -c 'cat /etc/hosts'` (brush) prints the file.

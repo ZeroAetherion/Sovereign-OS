@@ -792,8 +792,11 @@ fn licence_steps(s: &mut Smoke) -> Result {
 /// The `virtue-compat` tree (`compat::tree`): musl's loader, brush and
 /// coreutils run on Aetherion; `virtue-compat doctor` finds the tree and
 /// names the kernel gaps; the stand-in CLI's credentials from the desktop
-/// sign-in hold the token the stand-in server gave; `/bin/claude` refuses to start unconfined
-/// (Landlock, PUI-39) and points to the explicit command; `xdg-open` on
+/// sign-in hold the token the stand-in server gave; `virtue-compat run`
+/// confines a program with Landlock (Aetherion v4.2.1, PUI-39): the tree's
+/// shell writes its home and `/tmp` and reads the tree, and is refused the
+/// demo home, `/etc/angels`, `/var` and `/bin`; `/bin/claude` goes through
+/// `run` (nothing installed, so it says how to install); `xdg-open` on
 /// the console, where no session serves `app.session.open_url`, prints
 /// the address for the person.
 fn compat_steps(s: &mut Smoke) -> Result {
@@ -830,16 +833,32 @@ fn compat_steps(s: &mut Smoke) -> Result {
             text("ok       bash (brush)"),
             text("ok       CA certificates"),
             text("missing  program"),
-            text("missing  Landlock"),
+            text("ok       Landlock          ABI 3: run confines claude"),
         ],
     )?;
     s.step(
         "claude; echo claude-$?",
-        &[
-            text("Landlock cannot confine a program yet (PUI-39"),
-            text("virtue-compat run --unconfined claude"),
-            line("claude-126"),
-        ],
+        &[text("virtue-compat: claude is not installed (virtue-compat install claude"), line("claude-1")],
+    )?;
+    // Landlock in force (v4.2.1): the tree's shell, run as a program, may
+    // write its home and /tmp and read what the rules name ... (brush's
+    // builtins only: it starts no other program until `waitid` exists,
+    // TODO(PUI-40), the `waitid` row of compat-probe).
+    let home = virtue_compat::layout::Layout::ram().home.display().to_string();
+    s.step(
+        "virtue-compat run bash -c 'echo inside > $HOME/ll && echo t > /tmp/ll && read -r h < /etc/hosts && read -r v < $HOME/ll && echo allowed-$v'; echo run-$?",
+        &[text("confined by Landlock (ABI 3, "), line("allowed-inside"), line("run-0")],
+    )?;
+    // ... and nothing else: each refusal falls through to the next, so the
+    // last echo runs only when all four were refused.
+    s.step(
+        "virtue-compat run bash -c 'read -r v < /home/user/notes.txt || read -r v < /etc/angels/gabriel-net.angel || echo x > /var/ll || read -r v < /bin/angelctl || echo refused-4'; echo run-$?",
+        &[text("confined by Landlock (ABI 3, "), text("Permission denied"), line("refused-4"), line("run-0")],
+    )?;
+    // The console shell is not confined, and nothing reached /var.
+    s.step(
+        &format!("{bin}/cat {home}/ll /tmp/ll; {bin}/cat /var/ll; echo var-$?"),
+        &[line("inside"), line("t"), line("var-1")],
     )?;
     // The stand-in CLI's sign-in on the desktop (`desktop::cli_mock_steps`)
     // left its credentials, mode 600, with the token the stand-in server
@@ -854,7 +873,7 @@ fn compat_steps(s: &mut Smoke) -> Result {
         &[text("xdg-open: the session did not open it ("), line(&url), line("open-3")],
     )?;
     println!(
-        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; claude and xdg-open refuse as they should"
+        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; Landlock confines run (home, tree and /tmp only); claude and xdg-open answer as they should"
     );
     Ok(())
 }
@@ -888,7 +907,7 @@ fn probe_steps(s: &mut Smoke) -> Result {
             continue;
         };
         let want = probe::expected(c, pin);
-        let item = format!("PUI-{} (#{})", c.pui, c.issue);
+        let item = probe::item(c);
         match (got, want) {
             (Status::Ok, Status::Ok) => ok += 1,
             (Status::Gap, Status::Gap) => gaps += 1,
@@ -1135,7 +1154,8 @@ fn angel_steps(s: &mut Smoke) -> Result {
             text("logical CPUs in /proc/cpuinfo)"),
             text("Ethernet [020000] (virtio (Red Hat))"),
             text("eth0: up"),
-            text("no /sys/bus/usb on this kernel (TODO(PUI-24))"),
+            // `/sys/bus/usb` since Aetherion v4.2.1 (PUI-24): QEMU's keyboard.
+            text(" 0627:0001"),
             text("gabriel-net    Gabriel    running  "),
             text("uriel-index    Uriel      running  "),
             text("/dev/kmsg: the kernel's record log; only the kernel-log capability reads it"),
