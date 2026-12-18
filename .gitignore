@@ -36,3 +36,6 @@ sovereign-secrets*
 # Editor / IDE folders
 .vscode/
 .idea/
+
+# Claude Code's per-machine settings (local permission lists, never shared)
+/.claude/
