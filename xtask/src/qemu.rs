@@ -799,7 +799,9 @@ fn licence_steps(s: &mut Smoke) -> Result {
 /// sign-in hold the token the stand-in server gave; `virtue-compat run`
 /// confines a program with Landlock (Aetherion v4.2.1, PUI-39): the tree's
 /// shell writes its home and `/tmp` and reads the tree, and is refused the
-/// demo home, `/etc/angels`, `/var` and `/bin`; `/dev/ntsync` opens only
+/// demo home, `/etc/angels`, `/var` and `/bin`; brush starts external
+/// commands, natively and confined (Aetherion v4.2.2's `waitid`, PUI-40),
+/// and makes a hard link in its home (v4.2.2); `/dev/ntsync` opens only
 /// under `run` (the console shell closed it for native programs);
 /// `/bin/claude` goes through
 /// `run` (nothing installed, so it says how to install); `xdg-open` on
@@ -810,6 +812,16 @@ fn compat_steps(s: &mut Smoke) -> Result {
     // Run as a program, musl's loader prints its version and usage.
     s.step(compat::MUSL_NAMES[0], &[line("musl libc (x86_64)"), line("Version 1.2.6")])?;
     s.step(&format!("{bin}/bash -c 'echo brush-$((6 * 7)) $BASH_VERSION'"), &[text("brush-42 ")])?;
+    // brush starts external commands and collects them (Aetherion v4.2.2,
+    // PUI-40: it polls every job with `waitid`): a command, a pipeline, a
+    // command substitution, a background job it waits for and an exit
+    // status handed back.
+    s.step(
+        &format!(
+            "{bin}/bash -c 'PATH={bin}; uname -s; echo a b c | wc -w; echo sub-$(uname -m); sleep 0 & wait $!; echo job-$?; ls /nonexistent 2>/dev/null || echo ls-failed'; echo brush-$?"
+        ),
+        &[line("Linux"), line("3"), line("sub-x86_64"), line("job-0"), line("ls-failed"), line("brush-0")],
+    )?;
     // coreutils' multicall binary by the name it was started under.
     s.step(&format!("{bin}/uname -sr"), &[line("Linux 6.6.0-aetherion")])?;
     let tree = compat::tree()?;
@@ -858,9 +870,8 @@ fn compat_steps(s: &mut Smoke) -> Result {
         &[text("virtue-compat: claude is not installed (virtue-compat install claude"), line("claude-1")],
     )?;
     // Landlock in force (v4.2.1): the tree's shell, run as a program, may
-    // write its home and /tmp and read what the rules name ... (brush's
-    // builtins only: it starts no other program until `waitid` exists,
-    // TODO(PUI-40), the `waitid` row of compat-probe).
+    // write its home and /tmp and read what the rules name ... (builtins
+    // here, so each refusal is the shell's own open).
     let home = virtue_compat::layout::Layout::ram().home.display().to_string();
     s.step(
         "virtue-compat run bash -c 'echo inside > $HOME/ll && echo t > /tmp/ll && read -r h < /etc/hosts && read -r v < $HOME/ll && echo allowed-$v'; echo run-$?",
@@ -871,6 +882,20 @@ fn compat_steps(s: &mut Smoke) -> Result {
     s.step(
         "virtue-compat run bash -c 'read -r v < /home/user/notes.txt || read -r v < /etc/angels/gabriel-net.angel || echo x > /var/ll || read -r v < /bin/angelctl || echo refused-4'; echo run-$?",
         &[text("confined by Landlock (ABI 3, "), text("Permission denied"), line("refused-4"), line("run-0")],
+    )?;
+    // External commands under `run` (v4.2.2): they inherit the confinement.
+    // coreutils makes a hard link in the home (`link`, v4.2.2) and reads
+    // its count back, and `ls` of the demo home is refused.
+    s.step(
+        "virtue-compat run bash -c 'uname -s && ln $HOME/ll $HOME/ll2 && stat -c links-%h $HOME/ll && ls /home/user || echo ls-refused'; echo run-$?",
+        &[
+            text("confined by Landlock (ABI 3, "),
+            line("Linux"),
+            line("links-2"),
+            text("Permission denied"),
+            line("ls-refused"),
+            line("run-0"),
+        ],
     )?;
     // The console shell is not confined, and nothing reached /var.
     s.step(
@@ -890,7 +915,7 @@ fn compat_steps(s: &mut Smoke) -> Result {
         &[text("xdg-open: the session did not open it ("), line(&url), line("open-3")],
     )?;
     println!(
-        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; doctor; Landlock confines run (home, tree and /tmp only); /dev/ntsync only through run; claude and xdg-open answer as they should"
+        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; brush starts external commands (waitid), natively and confined; a hard link; doctor; Landlock confines run (home, tree and /tmp only); /dev/ntsync only through run; claude and xdg-open answer as they should"
     );
     Ok(())
 }

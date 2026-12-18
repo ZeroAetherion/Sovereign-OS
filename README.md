@@ -191,16 +191,16 @@ The workspace has about 45,000 lines of Rust and about 280 host unit tests.
 | 4 | File index, Files and snapshots, AI workspace and decks, Sovereign Browser | Complete (`phase-4-complete`): verified on the 9800X3D (2.5 GbE networking, Sovereign Browser loading a live HTTPS site, the assistant's `/probe` and audit chain, boot records kept on the stick's log partition); this run also closed Phase 3's bare-metal gate |
 | 5 | Compatibility (`virtue-compat`): run existing static Linux programs, starting with standalone command-line tools | Next |
 
-The kernel is pinned at **Aetherion `v4.2.1`** (`f7fd3d9`); a release build
+The kernel is pinned at **Aetherion `v4.2.2`** (`a1fd0e7`); a release build
 of it here is byte-identical to Aetherion's published kernel. Gaps found in the kernel are
 written up in [`docs/aetherion-upstream-issues.md`](docs/aetherion-upstream-issues.md)
 and filed upstream. They are never patched here. v4.2.0 closed every
 request of the Phase 5 batch (the kernel log, `AF_INET` loopback, signals,
 Landlock, symbolic links, record locks and more), and v4.2.1 the last two
 (`PR_SET_NO_NEW_PRIVS`, so programs are confined with Landlock, and the
-`/sys/bus/usb` inventory). Open: hard links, and `waitid`, which the
-shell of the compatibility tree needs to run other programs (found on
-v4.2.1, filed upstream for v4.2.2).
+`/sys/bus/usb` inventory), and v4.2.2 the hard links and `waitid`, which
+the shell of the compatibility tree needs to run other programs: every
+kernel check the compatibility layer makes now passes on the guest.
 
 ## Building and running
 

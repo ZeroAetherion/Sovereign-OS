@@ -115,6 +115,16 @@ of the `virtue-compat` tree, cannot start any external command), filed
 `waitid` row tracks it, so
 v4.2.1 reads 26 `ok`, 2 gaps (`hardlink`, `waitid`), none failed.
 
+**Aetherion v4.2.2 (`a1fd0e7`, pinned 2026-12-17) closes PUI-40 and
+PUI-34's hard links:** `waitid` (247: `P_PID`/`P_PGID`/`P_ALL`, `WEXITED`,
+`WNOHANG`, `WNOWAIT`, Linux's `siginfo_t` fields; `6fba018`) and `link`
+(86) / `linkat` (265) on AetherionFS with `st_nlink` and
+`FEATURE_HARDLINK` (`8d73930`). On v4.2.2 `compat-probe` says 28 `ok`, no
+gap, none failed, and brush starts external commands, natively and under
+`virtue-compat run` (the smoke test). `pidfd_open` (434) stays `ENOSYS`,
+which tokio survives (it falls back to `SIGCHLD`). Still open: PUI-16 (not
+filed).
+
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
@@ -158,12 +168,12 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-29](#pui-29-utimensat-close_range-and-the-other-calls-the-linux-ai-clis-make) | `utimensat`, `close_range`, `epoll_pwait2`, `membarrier`, `sendmmsg`/`recvmmsg` | P2-P3 | **Fixed in v4.2.0** (`abafa65`, `1df5101` mtimes); `utimensat`, `close-range`, `epoll-pwait2`, `membarrier`, `sendmmsg` ok on the guest | ZeroAetherion/Aetherion#33 (closed) |
 | [PUI-30](#pui-30-musls-dynamic-loader-not-filed-it-works) | musl's dynamic loader | — | **Not needed**: works on the guest (2026-12-15) | — |
 | [PUI-31](#pui-31-pr_set_mdwe-and-pr_get_mdwe) | `prctl(PR_SET_MDWE)`/`PR_GET_MDWE` answer `EINVAL` (tolerated) | P3 | **Fixed in v4.2.0** (`abafa65`); `mdwe` ok on the guest | ZeroAetherion/Aetherion#35 (closed) |
-| [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Symbolic links fixed in v4.2.0** (`2555e5f`, `FEATURE_SYMLINK`; `symlink` ok on the guest); hard links still `ENOSYS` (`hardlink` gap) | ZeroAetherion/Aetherion#30 (closed) |
+| [PUI-34](#pui-34-symbolic-and-hard-links-on-aetherionfs) | Symbolic links on AetherionFS (the vendor's `claude install` needs them); hard links later | **P1** (symbolic), P3 (hard) | **Symbolic links fixed in v4.2.0** (`2555e5f`, `FEATURE_SYMLINK`; `symlink` ok on the guest); **hard links fixed in v4.2.2** (`8d73930`, `FEATURE_HARDLINK`; `hardlink` ok on the guest) | ZeroAetherion/Aetherion#30 (closed) |
 | [PUI-35](#pui-35-landlock-backed-by-the-cherubims-directory-scoped-volume-capabilities) | Landlock, backed by the Cherubim's directory-scoped volume capabilities | **P1** | **Fixed in v4.2.0** (`ed3077e`, Landlock ABI 3 over directory scopes; `landlock` ok on the guest), with `PR_SET_NO_NEW_PRIVS` in v4.2.1 (PUI-39; `landlock-scope` ok, `virtue-compat run` confines) | ZeroAetherion/Aetherion#32 (closed) |
 | [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Fixed in v4.2.0** (`e3901f6`); `console-keys` (Up typed on the console) ok on the guest | ZeroAetherion/Aetherion#34 (closed) |
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
 | [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | **Fixed in v4.2.1** (`5160b84`; `landlock-scope` ok on the guest, `scope::LANDLOCK` on) | ZeroAetherion/Aetherion#39 (closed) |
-| [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | **Open** (found on v4.2.1, filed 2026-12-17 for v4.2.2); `compat-probe` `waitid` gap | ZeroAetherion/Aetherion#40 |
+| [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | **Fixed in v4.2.2** (`6fba018`; found on v4.2.1); `compat-probe` `waitid` ok on the guest, brush runs external commands | ZeroAetherion/Aetherion#40 |
 
 ---
 
@@ -1899,6 +1909,10 @@ file. If a later run shows a loader failure, this number is reused.
 
 ### PUI-34: Symbolic and hard links on AetherionFS
 
+**Status: fixed.** Symbolic links in v4.2.0 (`2555e5f`, `FEATURE_SYMLINK`),
+hard links in v4.2.2 (`8d73930`, `FEATURE_HARDLINK`); #30 closed.
+`compat-probe`'s `symlink` and `hardlink` rows are `ok` on the guest.
+
 **Observed (`73694ec`).**
 - The personality states that "nothing on the volume is a link"
   (`syscalls.rs` line 482).
@@ -2249,10 +2263,11 @@ answers `ok` on the guest.
 
 ## PUI-40: `waitid` is `ENOSYS`, so brush runs no external command
 
-**Status: open, filed 2026-12-17 as ZeroAetherion/Aetherion#40** (the
-user's approval), titled
+**Status: fixed in v4.2.2** (`6fba018`, pinned 2026-12-17; `compat-probe`'s
+`waitid` row `ok` and brush running external commands on the guest). Filed
+2026-12-17 as ZeroAetherion/Aetherion#40 (the user's approval), titled
 `[v4.2.2] waitid is ENOSYS, so brush (bash for the Linux AI CLIs) runs no external command`.
-`compat-probe`'s `waitid` row names it (`PUI-40 #40`, a gap on v4.2.1).
+`compat-probe`'s `waitid` row names it (`PUI-40 #40`, a gap on v4.2.1, `ok` on v4.2.2).
 
 Found during Sovereign-OS Phase 5 M1, on Aetherion v4.2.1 (`f7fd3d9`), by
 the QEMU smoke test's first Landlock-confined run of brush.

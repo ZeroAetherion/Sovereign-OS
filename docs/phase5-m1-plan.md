@@ -113,7 +113,9 @@ These come from the host (2026-12-14 spike; 2026-12-15 traces of `claude`
   PUI-39). On v4.2.1 (`f7fd3d9`, pinned 2026-12-17; #25 and #39 closed)
   26 rows are `ok` and two are gaps: `hardlink`, and the new `waitid` row
   (PUI-40, filed as #40 for v4.2.2: `waitid` is `ENOSYS`, so brush, the CLIs'
-  `bash`, starts no external command). `scope::LANDLOCK`
+  `bash`, starts no external command). On v4.2.2 (`a1fd0e7`, pinned
+  2026-12-17: `waitid` and hard links) all 28 rows are `ok`, and brush
+  starts external commands, natively and confined. `scope::LANDLOCK`
   is on: `virtue-compat run` confines every program to its home, the tree
   and `/tmp` with Landlock before the exec (`scope::confine`), and only the
   person can skip that, by `--unconfined`, each time.

@@ -48,6 +48,7 @@ const fn check(name: &'static str, pui: u16, issue: u16, fixed_in: Option<&'stat
 
 const V420: Option<&str> = Some("v4.2.0");
 const V421: Option<&str> = Some("v4.2.1");
+const V422: Option<&str> = Some("v4.2.2");
 
 /// Every check, in the order they run. `console-keys` needs a person (or
 /// the smoke test) at the console keyboard and runs only with `--keys`.
@@ -74,10 +75,10 @@ pub const CHECKS: &[Check] = &[
     check("sendmmsg", 29, 33, V420, "sendmmsg and recvmmsg on an AF_UNIX datagram pair"),
     // PUI-31: PR_SET_MDWE; fixed in v4.2.0.
     check("mdwe", 31, 35, V420, "PR_GET_MDWE, then PR_SET_MDWE read back"),
-    // PUI-34: symbolic links fixed in v4.2.0. TODO(PUI-34): hard links
-    // (`link`/`linkat` stay ENOSYS in v4.2.0; no release named yet).
+    // PUI-34: symbolic links fixed in v4.2.0, hard links (`link`/`linkat`,
+    // `FEATURE_HARDLINK`) in v4.2.2.
     check("symlink", 34, 30, V420, "a symbolic link made, read back and lstat'ed"),
-    check("hardlink", 34, 30, None, "a hard link (st_nlink 2)"),
+    check("hardlink", 34, 30, V422, "a hard link (st_nlink 2)"),
     // PUI-35: Landlock ABI 3 over directory scopes; fixed in v4.2.0.
     check("landlock", 35, 32, V420, "landlock_create_ruleset gives the ABI version"),
     // PUI-39: `prctl(PR_SET_NO_NEW_PRIVS)`, which every Landlock user sets
@@ -90,10 +91,10 @@ pub const CHECKS: &[Check] = &[
         V421,
         "no_new_privs, then confined beneath one directory: writes there, EACCES outside",
     ),
-    // TODO(PUI-40): `waitid` is ENOSYS (found 2026-12-17 on v4.2.1): brush
-    // polls every job with it, so it runs no external command. Filed
-    // 2026-12-17 as ZeroAetherion/Aetherion#40 for v4.2.2; not fixed yet.
-    check("waitid", 40, 40, None, "waitid(P_PID) polls a running child (WSTOPPED|WNOHANG), then reaps it (WEXITED)"),
+    // PUI-40: `waitid` was ENOSYS (found 2026-12-17 on v4.2.1): brush polls
+    // every job with it, so it ran no external command. Fixed in v4.2.2
+    // (ZeroAetherion/Aetherion#40).
+    check("waitid", 40, 40, V422, "waitid(P_PID) polls a running child (WSTOPPED|WNOHANG), then reaps it (WEXITED)"),
     // PUI-38: record locks (SQLite WAL, Servo's localStorage); filed for
     // v4.1.1, which was never cut: fixed in v4.2.0.
     check("getlk-unlocked", 38, 38, V420, "F_GETLK on an unlocked byte writes back F_UNLCK"),
@@ -828,9 +829,10 @@ mod tests {
         assert_eq!(expected(link, "v4.1.1"), Status::Gap);
         assert_eq!(expected(link, "v4.2.0"), Status::Ok);
         assert_eq!(expected(link, "v4.10.0"), Status::Ok);
-        assert_eq!(expected(hard, "v9.0.0"), Status::Gap);
+        assert_eq!(expected(hard, "v4.2.1"), Status::Gap);
+        assert_eq!(expected(hard, "v4.2.2"), Status::Ok);
         assert_eq!(expected(link, "not a version"), Status::Gap);
-        // v4.2.1 fixed PUI-39 and PUI-24: only the hard links stay a gap.
+        // v4.2.1 fixed PUI-39 and PUI-24: hard links and waitid stayed gaps.
         for name in ["landlock-scope", "sys-bus-usb"] {
             let c = find(name).expect("in the table");
             assert_eq!(expected(c, "v4.2.0"), Status::Gap, "{name}");
@@ -838,6 +840,8 @@ mod tests {
         }
         let gaps: Vec<_> = CHECKS.iter().filter(|c| expected(c, "v4.2.1") == Status::Gap).map(|c| c.name).collect();
         assert_eq!(gaps, ["hardlink", "waitid"]);
+        // v4.2.2 fixed PUI-40 and the hard links: no gap is left.
+        assert!(CHECKS.iter().all(|c| expected(c, "v4.2.2") == Status::Ok));
         assert_eq!(CHECKS.len(), 28);
     }
 
