@@ -91,9 +91,9 @@ pub const CHECKS: &[Check] = &[
         "no_new_privs, then confined beneath one directory: writes there, EACCES outside",
     ),
     // TODO(PUI-40): `waitid` is ENOSYS (found 2026-12-17 on v4.2.1): brush
-    // polls every job with it, so it runs no external command. Drafted,
-    // not filed; no release named yet.
-    check("waitid", 40, 0, None, "waitid(P_PID) polls a running child (WSTOPPED|WNOHANG), then reaps it (WEXITED)"),
+    // polls every job with it, so it runs no external command. Filed
+    // 2026-12-17 as ZeroAetherion/Aetherion#40 for v4.2.2; not fixed yet.
+    check("waitid", 40, 40, None, "waitid(P_PID) polls a running child (WSTOPPED|WNOHANG), then reaps it (WEXITED)"),
     // PUI-38: record locks (SQLite WAL, Servo's localStorage); filed for
     // v4.1.1, which was never cut: fixed in v4.2.0.
     check("getlk-unlocked", 38, 38, V420, "F_GETLK on an unlocked byte writes back F_UNLCK"),

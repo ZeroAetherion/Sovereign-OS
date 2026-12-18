@@ -110,8 +110,9 @@ hard links, still deferred), none failed, and `virtue-compat run` confines
 every program with Landlock (`scope::LANDLOCK`, the smoke test's confined
 shell). Still open: PUI-16 (not filed) and PUI-34's hard links. The
 v4.2.1 guest run found **PUI-40** (`waitid` is `ENOSYS`: brush, the `bash`
-of the `virtue-compat` tree, cannot start any external command), drafted
-below and not filed yet; `compat-probe`'s new `waitid` row tracks it, so
+of the `virtue-compat` tree, cannot start any external command), filed
+2026-12-17 as ZeroAetherion/Aetherion#40 for v4.2.2; `compat-probe`'s new
+`waitid` row tracks it, so
 v4.2.1 reads 26 `ok`, 2 gaps (`hardlink`, `waitid`), none failed.
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
@@ -162,7 +163,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-36](#pui-36-the-console-terminal-types-nothing-for-arrows-homeend-delete-or-f-keys) | The console terminal types nothing for arrows, Home/End, Delete or F-keys | P2 | **Fixed in v4.2.0** (`e3901f6`); `console-keys` (Up typed on the console) ok on the guest | ZeroAetherion/Aetherion#34 (closed) |
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
 | [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | **Fixed in v4.2.1** (`5160b84`; `landlock-scope` ok on the guest, `scope::LANDLOCK` on) | ZeroAetherion/Aetherion#39 (closed) |
-| [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | Drafted 2026-12-17 on v4.2.1, **not filed** (needs the user's approval); `compat-probe` `waitid` gap | - |
+| [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | **Open** (found on v4.2.1, filed 2026-12-17 for v4.2.2); `compat-probe` `waitid` gap | ZeroAetherion/Aetherion#40 |
 
 ---
 
@@ -2248,10 +2249,10 @@ answers `ok` on the guest.
 
 ## PUI-40: `waitid` is `ENOSYS`, so brush runs no external command
 
-**Status: drafted 2026-12-17, not filed** (needs the user's approval).
-Proposed title:
+**Status: open, filed 2026-12-17 as ZeroAetherion/Aetherion#40** (the
+user's approval), titled
 `[v4.2.2] waitid is ENOSYS, so brush (bash for the Linux AI CLIs) runs no external command`.
-`compat-probe`'s `waitid` row names it (`PUI-40 unfiled`, a gap on v4.2.1).
+`compat-probe`'s `waitid` row names it (`PUI-40 #40`, a gap on v4.2.1).
 
 Found during Sovereign-OS Phase 5 M1, on Aetherion v4.2.1 (`f7fd3d9`), by
 the QEMU smoke test's first Landlock-confined run of brush.

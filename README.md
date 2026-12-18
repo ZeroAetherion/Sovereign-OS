@@ -200,7 +200,7 @@ Landlock, symbolic links, record locks and more), and v4.2.1 the last two
 (`PR_SET_NO_NEW_PRIVS`, so programs are confined with Landlock, and the
 `/sys/bus/usb` inventory). Open: hard links, and `waitid`, which the
 shell of the compatibility tree needs to run other programs (found on
-v4.2.1, not filed yet).
+v4.2.1, filed upstream for v4.2.2).
 
 ## Building and running
 
