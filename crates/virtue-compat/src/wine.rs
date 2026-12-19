@@ -88,7 +88,7 @@ pub enum Data {
     /// Not mounted (no `SOVDATA`, or left locked this boot).
     Absent,
     /// Mounted, but its free space is unknown (Aetherion's `statfs`, through v4.3.0,
-    /// reports no blocks: draft PUI-47).
+    /// reports no blocks: PUI-47, #41).
     Unknown,
     /// Mounted with this many bytes free.
     Free(u64),
@@ -130,7 +130,7 @@ pub fn place(layout: &Layout, name: &str, data: Data, exists: impl Fn(&Path) -> 
             free >> 20,
             DATA_MIN_FREE >> 20
         ))),
-        Data::Unknown => at_ram(Some("/data does not report its free space (draft PUI-47)".into())),
+        Data::Unknown => at_ram(Some("/data does not report its free space (PUI-47, #41)".into())),
     }
 }
 

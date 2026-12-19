@@ -2345,11 +2345,10 @@ shipped interface is `kernel/aetherion/docs/abi/aetherion-compat.md`.
 - **PUI-43** (P1): 64 GiB of private memory and 64 GiB of clean file pages
   per process, a frame reserve Ring 3 never gets, Linux's OOM kill.
 
-## PUI-47: `statfs` reports no blocks, so no program can see free space (draft, not filed)
+## PUI-47: `statfs` reports no blocks, so no program can see free space (ZeroAetherion/Aetherion#41)
 
-**Status:** draft (2026-12-19), P2, found while wiring Phase 5 M2's Wine
-prefixes; still open in v4.3.0 (expected in v4.3.1); not filed: it waits
-on the user's approval.
+**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#41 for v4.3.1,
+P2, found while wiring Phase 5 M2's Wine prefixes; still open in v4.3.0.
 
 **What happens.** `statfs` (137) and `fstatfs` (138) in `virtue-linux`
 (`crates/virtue-linux/src/syscalls.rs`, the `nr::STATFS | nr::FSTATFS` arm)
@@ -2365,7 +2364,7 @@ when `/data` has at least 256 MiB free (`virtue_compat::wine::DATA_MIN_FREE`),
 so a small data volume never fills up with a prefix. Without free-space
 figures it cannot tell, and every new prefix stays on the RAM root (gone
 at power-off) even on a large `/data` (logged `virtue-compat: /data does
-not report its free space (draft PUI-47): prefix NAME on the RAM root`).
+not report its free space (PUI-47, #41): prefix NAME on the RAM root`).
 Installers (Wine's, Steam's) and package managers check free space the same
 way before they write.
 
@@ -2383,11 +2382,11 @@ blocks is written (M - K). On the guest: `df /data` (coreutils, in the
 `sovereign_sdk::sysinfo::space("/data")` answers `Some`, and `virtue-compat
 run wine` places a new prefix on a 1 GiB `/data`.
 
-## PUI-48: `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts (draft, not filed)
+## PUI-48: `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts (ZeroAetherion/Aetherion#42)
 
-**Status:** draft (2026-12-19), **P0 for Phase 5 M2** (Wine 11 on Aetherion),
-found by the first live boot of Sovereign Wine `v0.1.0-m2a` on Aetherion
-v4.3.0; not filed: it waits on the user's approval. Sovereign Wine takes no
+**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#42 for v4.3.1,
+**P0 for Phase 5 M2** (Wine 11 on Aetherion), found by the first live boot
+of Sovereign Wine `v0.1.0-m2a` on Aetherion v4.3.0. Sovereign Wine takes no
 workaround (the user's decision of 2026-12-19): the kernel fixes it.
 
 **What happens.** A process opens a regular file on the volume, unlinks it
@@ -2456,10 +2455,10 @@ makes the prefix, the 64-bit and 32-bit `hello` programs print their line,
 and the two W^X test programs return 42, with wineserver holding
 `/dev/ntsync` (`/proc/PID/fd`).
 
-## PUI-49: `lstat` of `/proc/self`, `/proc/self/exe` and `/proc/self/cwd` reports no symbolic link (draft, not filed)
+## PUI-49: `lstat` of `/proc/self`, `/proc/self/exe` and `/proc/self/cwd` reports no symbolic link (ZeroAetherion/Aetherion#43)
 
-**Status:** draft (2026-12-19), P2, found on the same Wine boot (Aetherion
-v4.3.0); not filed: it waits on the user's approval. Nothing is blocked
+**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#43 for v4.3.1,
+P2, found on the same Wine boot (Aetherion v4.3.0). Nothing is blocked
 today: `virtue-compat` starts Wine by its full path.
 
 **What happens.** On Linux, `/proc/self`, `/proc/PID/exe`, `/proc/PID/cwd`

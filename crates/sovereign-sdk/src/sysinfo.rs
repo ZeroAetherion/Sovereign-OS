@@ -415,7 +415,7 @@ pub struct Space {
 impl Space {
     /// From `statvfs` fields: `None` when the file system reports no
     /// blocks at all (Aetherion's `statfs`, through v4.3.0, gives only its type and
-    /// block size, draft PUI-47), so its free space is unknown.
+    /// block size, PUI-47, #41), so its free space is unknown.
     pub fn from_blocks(frsize: u64, blocks: u64, available: u64) -> Option<Self> {
         (frsize > 0 && blocks > 0)
             .then(|| Self { total: blocks.saturating_mul(frsize), available: available.saturating_mul(frsize) })
