@@ -52,7 +52,16 @@ fn kernel(what: &'static str, r: io::Result<()>, gap: &str) -> Check {
 /// Every check for running `name` under `layout`.
 pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
     let tree = "the virtue-compat tree is not on this image yet";
-    let installed = layout.find(name, |p| m.exists(p));
+    let installed = if name == crate::wine::NAME {
+        Some(std::path::PathBuf::from(crate::wine::WINE)).filter(|p| m.exists(p))
+    } else {
+        layout.find(name, |p| m.exists(p))
+    };
+    let not_installed = if name == crate::wine::NAME {
+        crate::wine::missing()
+    } else {
+        format!("{name} is not installed (virtue-compat install {name} --from FILE --manifest MANIFEST)")
+    };
     vec![
         check(
             "musl loader",
@@ -66,7 +75,7 @@ pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
             "program",
             installed.is_some(),
             installed.map(|p| p.display().to_string()).unwrap_or_default(),
-            format!("{name} is not installed (virtue-compat install {name} --from FILE --manifest MANIFEST)"),
+            not_installed,
         ),
         check(
             "home",
@@ -229,5 +238,12 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("ok       NT sync           /dev/ntsync opens: run keeps it"), "{r}");
+        // Wine is a profile: the program row is its tree.
+        let r = report(&checks(&guest, &Layout::ram(), "wine"));
+        assert!(r.contains("missing  program           Wine is not on this image"), "{r}");
+        let mut wine = ready;
+        wine.files.insert(crate::wine::WINE);
+        let c = checks(&wine, &Layout::ram(), "wine");
+        assert!(c.iter().any(|c| c.what == "program" && c.ok && c.detail == crate::wine::WINE));
     }
 }

@@ -31,6 +31,7 @@ sovereign-terminal.workspace = true
 sovereign-monitor.workspace = true
 # The file manager in the reference frames, and the demo home it lists.
 sovereign-fs-ux.workspace = true
+cherub-blake3.workspace = true
 sovereign-choir.workspace = true
 sovereign-wire.workspace = true
 sovereign-gfx.workspace = true

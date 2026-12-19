@@ -51,6 +51,8 @@ pub trait Fs {
     fn rollback(&mut self, dir: &str, id: u64) -> io::Result<()>;
     /// Delete snapshot `id` of `dir`.
     fn drop_snapshot(&mut self, dir: &str, id: u64) -> io::Result<()>;
+    /// The first `n` bytes of file `path` (fewer for a smaller one).
+    fn head(&self, path: &str, n: usize) -> io::Result<Vec<u8>>;
 }
 
 /// Sort as the file manager shows entries.
@@ -141,6 +143,13 @@ impl Fs for RealFs {
     fn drop_snapshot(&mut self, dir: &str, id: u64) -> io::Result<()> {
         sovereign_sdk::snapshot::Dir::open(dir)?.drop_snapshot(id)
     }
+
+    fn head(&self, path: &str, n: usize) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        std::fs::File::open(path)?.take(n as u64).read_to_end(&mut out)?;
+        Ok(out)
+    }
 }
 
 /// Path -> (is a directory, size).
@@ -150,6 +159,9 @@ type Tree = BTreeMap<String, (bool, u64)>;
 #[derive(Clone, Debug)]
 pub struct MemFs {
     nodes: Tree,
+    /// The bytes of the files given some ([`MemFs::file_with`]); the
+    /// others read as empty.
+    data: BTreeMap<String, Vec<u8>>,
     snaps: BTreeMap<String, Vec<(SnapInfo, Tree)>>,
     next_id: u64,
     generation: u64,
@@ -159,7 +171,7 @@ impl Default for MemFs {
     fn default() -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert("/".into(), (true, 0));
-        Self { nodes, snaps: BTreeMap::new(), next_id: 1, generation: 1 }
+        Self { nodes, data: BTreeMap::new(), snaps: BTreeMap::new(), next_id: 1, generation: 1 }
     }
 }
 
@@ -177,6 +189,12 @@ impl MemFs {
     pub fn file(&mut self, path: &str, size: u64) {
         self.dirs(&parent(path));
         self.nodes.insert(path.into(), (false, size));
+    }
+
+    /// Add a file holding `bytes` (and its parent directories).
+    pub fn file_with(&mut self, path: &str, bytes: &[u8]) {
+        self.file(path, bytes.len() as u64);
+        self.data.insert(path.into(), bytes.to_vec());
     }
 
     /// Add directory `path` and its parents.
@@ -307,6 +325,14 @@ impl Fs for MemFs {
         let before = v.len();
         v.retain(|s| s.0.id != id);
         if v.len() == before { Err(not_found()) } else { Ok(()) }
+    }
+
+    fn head(&self, path: &str, n: usize) -> io::Result<Vec<u8>> {
+        match self.nodes.get(path) {
+            Some((false, _)) => Ok(self.data.get(path).map(|d| d[..d.len().min(n)].to_vec()).unwrap_or_default()),
+            Some((true, _)) => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+            None => Err(not_found()),
+        }
     }
 }
 

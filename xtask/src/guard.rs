@@ -243,6 +243,7 @@ pub fn check() -> Result {
     let (manifests, scanned) = crate::choir::check()?;
     let browser = crate::browser::fetch()?;
     let components = crate::browser::check_licences(&browser)?;
+    let wine = crate::wine::check()?;
     let compat = crate::compat::check()?;
     println!(
         "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; NT sync only on the line to virtue-compat; \
@@ -250,7 +251,7 @@ pub fn check() -> Result {
          {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
          Sovereign Browser {} pinned and verified ({components} SBOM components within its MPL-2.0/C++ exception); \
-         {compat}",
+         {wine}; {compat}",
         &AETHERION_COMMIT[..7],
         crate::browser::TAG
     );

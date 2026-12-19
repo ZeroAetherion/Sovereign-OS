@@ -28,6 +28,7 @@ sovereign-choir.workspace = true
 sovereign-gfx.workspace = true
 sovereign-wire.workspace = true
 sovereign-client.workspace = true
+sovereign-bridge.workspace = true
 
 [lints]
 workspace = true

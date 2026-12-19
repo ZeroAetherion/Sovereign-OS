@@ -67,6 +67,27 @@
 //!    paste only for the focused window and only once per key or button
 //!    press that reached it in the last second, so no client reads the
 //!    clipboard in the background: any other paste is answered empty.
+//! 9. Positioned popups (version 5): [`Request::CreatePopup`] opens a
+//!    frameless surface for a menu, a drop-down list or a tooltip at an
+//!    exact position, relative to its parent's content (a window of the
+//!    client or another of its popups) or, with [`popup::SCREEN`], in screen
+//!    pixels. It is attached and committed like a window, shown at its first
+//!    commit, drawn above its parent (and with it: it moves with the window
+//!    it belongs to), and kept inside the work area by the compositor,
+//!    which moves it only as far as it must. A [`popup::GRAB`] popup (a
+//!    menu) takes the keyboard while it is the topmost one ([`Event::Key`]
+//!    names it); a press outside every grabbing popup, or Escape, dismisses
+//!    it (the press goes nowhere else). A [`popup::PASSIVE`] one (a tooltip)
+//!    takes no input at all: the pointer reaches what lies under it. A
+//!    popup the compositor removes (dismissed, its parent closed or
+//!    minimized, the focus gone to another window) is answered with
+//!    [`Event::Dismissed`], for it and each popup above it; the client's own
+//!    [`Request::Destroy`] of one also removes the popups opened on it.
+//!    [`Event::Placed`] tells a version 5 client where each of its windows'
+//!    and popups' content lies on the screen whenever that changes, so it
+//!    can place popups in screen pixels. Popups count against the client's
+//!    windows and pixels; [`Request::Resizable`], `SetTitle` and `Activate`
+//!    are for windows only.
 //!
 //! A client that breaks the rules gets [`Event::Error`] and is
 //! disconnected; its windows close.
@@ -76,8 +97,8 @@
 use std::fmt;
 
 /// Protocol version (2: pointer events; 3: [`Request::Resizable`] and
-/// [`Event::Configure`]; 4: the clipboard).
-pub const VERSION: u16 = 4;
+/// [`Event::Configure`]; 4: the clipboard; 5: positioned popups).
+pub const VERSION: u16 = 5;
 /// The oldest version the compositor still accepts in [`Request::Hello`].
 pub const MIN_VERSION: u16 = 2;
 /// The compositor's abstract socket name.
@@ -99,6 +120,23 @@ pub const MAX_CLIPBOARD: usize = 64 << 10;
 /// Most clipboard bytes in one [`Request::SetClipboard`] or
 /// [`Event::Paste`].
 pub const MAX_CHUNK: usize = 4000;
+/// Most popups open on one another, counted from the window (a menu, its
+/// submenu, ...).
+pub const MAX_POPUP_DEPTH: usize = 8;
+
+/// The flag bits of [`Request::CreatePopup`] (version 5).
+pub mod popup {
+    /// A menu or a drop-down list: it takes the keyboard while it is the
+    /// topmost one, and a press outside every grabbing popup or Escape
+    /// dismisses it.
+    pub const GRAB: u8 = 1;
+    /// A tooltip: no pointer or key input reaches it. Not with [`GRAB`].
+    pub const PASSIVE: u8 = 2;
+    /// `x`, `y` are screen pixels instead of the parent's content pixels.
+    pub const SCREEN: u8 = 4;
+    /// Every bit.
+    pub const ALL: u8 = 7;
+}
 
 /// A rectangle in surface pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,6 +266,25 @@ pub enum Request {
         id: u32,
         /// Echoed in the answer.
         serial: u32,
+    },
+    /// A positioned popup (version 5), not shown until its first commit;
+    /// attach a surface of exactly its size, as for a window.
+    CreatePopup {
+        /// Client-chosen id, unique among its open windows and popups.
+        id: u32,
+        /// The window or popup it opens on.
+        parent: u32,
+        /// Left column: in the parent's content, or with [`popup::SCREEN`]
+        /// on the screen (may be negative: left of the parent).
+        x: i32,
+        /// Top row, likewise.
+        y: i32,
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+        /// [`popup`] bits.
+        flags: u8,
     },
 }
 
@@ -390,6 +447,22 @@ pub enum Event {
         /// At most [`MAX_CHUNK`] bytes.
         bytes: Vec<u8>,
     },
+    /// Where a window's or popup's content lies on the screen (version 5):
+    /// sent when it is shown and whenever it moves.
+    Placed {
+        /// Window or popup.
+        id: u32,
+        /// Screen column of its top-left content pixel.
+        x: i32,
+        /// Screen row.
+        y: i32,
+    },
+    /// The compositor removed a popup (version 5): dismissed by a press
+    /// outside or Escape, or its parent went away. It is gone.
+    Dismissed {
+        /// Popup.
+        id: u32,
+    },
     /// A commit's pixels were taken.
     Done {
         /// Window.
@@ -454,6 +527,9 @@ impl Writer {
     fn u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
+    fn i32(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
     /// At most [`MAX_TEXT`] bytes of `s`, cut at a character boundary.
     fn str(&mut self, s: &str) {
         let mut end = s.len().min(MAX_TEXT);
@@ -509,6 +585,10 @@ impl<'a> Reader<'a> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
+    fn i32(&mut self) -> Result<i32> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
     fn str(&mut self) -> Result<String> {
         let n = self.u16()? as usize;
         if n > MAX_TEXT {
@@ -559,6 +639,7 @@ mod op {
     pub const RESIZABLE: u16 = 0x09;
     pub const SET_CLIPBOARD: u16 = 0x0a;
     pub const REQUEST_PASTE: u16 = 0x0b;
+    pub const CREATE_POPUP: u16 = 0x0c;
 
     pub const WELCOME: u16 = 0x81;
     pub const LAUNCH: u16 = 0x82;
@@ -573,6 +654,8 @@ mod op {
     pub const LEAVE: u16 = 0x8b;
     pub const CONFIGURE: u16 = 0x8c;
     pub const PASTE: u16 = 0x8d;
+    pub const PLACED: u16 = 0x8e;
+    pub const DISMISSED: u16 = 0x8f;
 }
 
 impl Request {
@@ -638,6 +721,15 @@ impl Message for Request {
                 w.u32(*id);
                 w.u32(*serial);
             }),
+            Request::CreatePopup { id, parent, x, y, width, height, flags } => frame(op::CREATE_POPUP, out, |w| {
+                w.u32(*id);
+                w.u32(*parent);
+                w.i32(*x);
+                w.i32(*y);
+                w.u32(*width);
+                w.u32(*height);
+                w.u8(*flags & popup::ALL);
+            }),
         }
     }
 
@@ -676,6 +768,17 @@ impl Message for Request {
                 Request::SetClipboard { id, total, offset, bytes }
             }
             op::REQUEST_PASTE => Request::RequestPaste { id: r.u32()?, serial: r.u32()? },
+            op::CREATE_POPUP => {
+                let (id, parent, x, y, width, height) = (r.u32()?, r.u32()?, r.i32()?, r.i32()?, r.u32()?, r.u32()?);
+                let flags = r.u8()?;
+                if flags & !popup::ALL != 0 {
+                    return Err(WireError::Malformed("popup flag bits"));
+                }
+                if flags & popup::GRAB != 0 && flags & popup::PASSIVE != 0 {
+                    return Err(WireError::Malformed("a popup both grabbing and passive"));
+                }
+                Request::CreatePopup { id, parent, x, y, width, height, flags }
+            }
             other => return Err(WireError::UnknownOp(other)),
         };
         r.end()?;
@@ -735,6 +838,12 @@ impl Message for Event {
                 }
                 w.bytes(bytes);
             }),
+            Event::Placed { id, x, y } => frame(op::PLACED, out, |w| {
+                w.u32(*id);
+                w.i32(*x);
+                w.i32(*y);
+            }),
+            Event::Dismissed { id } => frame(op::DISMISSED, out, |w| w.u32(*id)),
             Event::Done { id, serial } => frame(op::DONE, out, |w| {
                 w.u32(*id);
                 w.u32(*serial);
@@ -807,6 +916,8 @@ impl Message for Event {
                 let (total, offset, bytes) = r.chunk()?;
                 Event::Paste { id, serial, total, offset, bytes }
             }
+            op::PLACED => Event::Placed { id: r.u32()?, x: r.i32()?, y: r.i32()? },
+            op::DISMISSED => Event::Dismissed { id: r.u32()? },
             op::DONE => Event::Done { id: r.u32()?, serial: r.u32()? },
             op::ERROR => Event::Error { message: r.str()? },
             other => return Err(WireError::UnknownOp(other)),
@@ -967,6 +1078,16 @@ mod tests {
             Request::SetClipboard { id: 7, total: 5, offset: 0, bytes: b"h\xc3\xa9".to_vec() },
             Request::SetClipboard { id: 7, total: 0, offset: 0, bytes: vec![] },
             Request::RequestPaste { id: 7, serial: 9 },
+            Request::CreatePopup { id: 8, parent: 7, x: -12, y: 30, width: 160, height: 96, flags: popup::GRAB },
+            Request::CreatePopup {
+                id: 9,
+                parent: 8,
+                x: i32::MAX,
+                y: i32::MIN,
+                width: 1,
+                height: 1,
+                flags: popup::PASSIVE | popup::SCREEN,
+            },
         ]
     }
 
@@ -988,6 +1109,8 @@ mod tests {
             Event::Configure { id: 7, serial: 2, width: 1276, height: 1350 },
             Event::Paste { id: 7, serial: 9, total: 6, offset: 2, bytes: b"llo\n".to_vec() },
             Event::Paste { id: 7, serial: 9, total: 0, offset: 0, bytes: vec![] },
+            Event::Placed { id: 7, x: -40, y: 1200 },
+            Event::Dismissed { id: 8 },
             Event::Done { id: 7, serial: 3 },
             Event::Error { message: "bad".into() },
         ]
@@ -1145,6 +1268,23 @@ mod tests {
         long.extend(vec![b'a'; MAX_CHUNK + 1]);
         long[4..8].copy_from_slice(&(MAX_CHUNK as u32 + 1).to_le_bytes());
         assert!(Request::decode(0x0a, &long).is_err(), "chunk over MAX_CHUNK");
+    }
+
+    #[test]
+    fn popup_flags_are_checked() {
+        let m = Request::CreatePopup { id: 1, parent: 2, x: 3, y: 4, width: 5, height: 6, flags: popup::GRAB };
+        let mut bytes = encode(&m);
+        assert_eq!(bytes.len(), HEADER + 25);
+        let n = bytes.len();
+        bytes[n - 1] = 8; // no such flag
+        assert!(Request::decode(0x0c, &bytes[HEADER..]).is_err());
+        bytes[n - 1] = popup::GRAB | popup::PASSIVE;
+        assert!(Request::decode(0x0c, &bytes[HEADER..]).is_err(), "grabbing and passive at once");
+        bytes[n - 1] = popup::ALL & !popup::PASSIVE;
+        assert!(Request::decode(0x0c, &bytes[HEADER..]).is_ok());
+        assert!(Request::decode(0x0c, &bytes[HEADER..n - 1 - HEADER + HEADER]).is_err(), "short");
+        assert!(Event::decode(0x8e, &[0; 11]).is_err(), "short Placed");
+        assert!(Event::decode(0x8f, &[0; 5]).is_err(), "long Dismissed");
     }
 
     #[test]

@@ -46,17 +46,30 @@
 //! holds the pointer for that window until every button is up. A press
 //! anywhere else (title bar, bar, desktop, menu) holds it for nobody.
 //!
+//! Positioned popups (`sovereign-wire` v5, [`Desktop::create_popup`]) are
+//! frameless surfaces drawn just above the window they belong to (their
+//! *root*; a popup may open on another popup of the same window) and moved
+//! with it. One is placed exactly where its owner asked, moved only as far
+//! as it must to lie inside the work area. A grabbing popup (a menu) takes
+//! the keyboard while it is the topmost one; a press outside every
+//! grabbing popup dismisses them all (and goes nowhere else), Escape the
+//! topmost one, and so do the Apps menu, the Quick Box and the focus going
+//! to another window. A passive one (a tooltip) takes no input. A popup the
+//! desktop removes, with every popup opened on it, is answered with
+//! `Dismissed`; closing or minimizing its window removes it too.
+//! `Placed` tells version 5 clients where their content lies on the screen.
+//!
 //! The model is deterministic (time only enters through the millisecond
 //! clock passed in, the bar clock through [`Desktop::set_clock`]), so the
 //! smoke test drives a copy of it, with a copy of the shell, alongside the
 //! real session and compares the screen with its rendering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sovereign_gfx::{Canvas, Damage, Image, Rect};
 use sovereign_sdk::power::PowerAction;
 use sovereign_sdk::session::Handoff;
-use sovereign_wire::{Event, KeyState, PointerButton, mods};
+use sovereign_wire::{Event, KeyState, MAX_POPUP_DEPTH, PointerButton, mods, popup};
 
 use crate::input::{Button, Input, KeyPress, Keyboard, Mods, Pointer, is_modifier, keys};
 use crate::quickbox::{self, Action, Assistant, Click, Hotkey, QuickBox, Tab};
@@ -165,6 +178,34 @@ struct Window {
     goal: Option<Rect>,
 }
 
+/// A positioned popup (wire v5).
+struct Popup {
+    id: u32,
+    owner: u32,
+    cid: u32,
+    /// The window it belongs to.
+    root: u32,
+    /// The window or popup it opened on.
+    parent: u32,
+    /// Where its owner asked for it: in the parent's content, or on the
+    /// screen.
+    at: (i32, i32),
+    flags: u8,
+    /// Its place relative to its root's content, once shown.
+    rel: Option<(i32, i32)>,
+    content: Image,
+}
+
+impl Popup {
+    const fn grabs(&self) -> bool {
+        self.flags & popup::GRAB != 0
+    }
+
+    const fn passive(&self) -> bool {
+        self.flags & popup::PASSIVE != 0
+    }
+}
+
 /// Which edges of a frame a resize drag moves ([`edge`] bits).
 type Edges = u8;
 
@@ -212,6 +253,8 @@ enum Hit {
     Edge(u32, Edges),
     Title(u32),
     Content(u32),
+    /// A popup that takes input.
+    Popup(u32),
     Desktop,
 }
 
@@ -252,6 +295,12 @@ pub struct Desktop {
     windows: Vec<Window>,
     /// Created, not committed yet.
     pending: Vec<Window>,
+    /// Popups, bottom first (each drawn above its root window).
+    popups: Vec<Popup>,
+    /// Clients told where their content lies (wire v5).
+    reports: BTreeSet<u32>,
+    /// The content origin last reported for each window and popup.
+    placed: BTreeMap<u32, (i32, i32)>,
     /// Opening order (bar buttons).
     order: Vec<u32>,
     next_id: u32,
@@ -332,6 +381,9 @@ impl Desktop {
             height: height as i32,
             windows: Vec::new(),
             pending: Vec::new(),
+            popups: Vec::new(),
+            reports: BTreeSet::new(),
+            placed: BTreeMap::new(),
             order: Vec::new(),
             next_id: 1,
             pointer: Pointer::new(width, height),
@@ -393,7 +445,39 @@ impl Desktop {
 
     /// Events for clients since the last call: `(client, event)`.
     pub fn take_events(&mut self) -> Vec<(u32, Event)> {
+        self.send_places();
         std::mem::take(&mut self.events)
+    }
+
+    /// Tell client `owner` where its windows' and popups' content lies on
+    /// the screen, from now on (`Placed`, wire v5), or stop.
+    pub fn report_places(&mut self, owner: u32, on: bool) {
+        if on {
+            self.reports.insert(owner);
+        } else {
+            self.reports.remove(&owner);
+        }
+    }
+
+    /// A `Placed` for every shown window and popup of a reported client
+    /// whose content moved since the last one.
+    fn send_places(&mut self) {
+        let mut now = BTreeMap::new();
+        for w in self.windows.iter().filter(|w| !w.minimized && self.reports.contains(&w.owner)) {
+            let c = self.content_rect(w.frame);
+            now.insert(w.id, (w.owner, w.cid, (c.x, c.y)));
+        }
+        for p in self.popups.iter().filter(|p| self.reports.contains(&p.owner)) {
+            if let Some(r) = self.popup_rect(p) {
+                now.insert(p.id, (p.owner, p.cid, (r.x, r.y)));
+            }
+        }
+        self.placed.retain(|id, _| now.contains_key(id));
+        for (id, (owner, cid, (x, y))) in now {
+            if self.placed.insert(id, (x, y)) != Some((x, y)) {
+                self.events.push((owner, Event::Placed { id: cid, x, y }));
+            }
+        }
     }
 
     /// Whether anything needs redrawing.
@@ -791,13 +875,17 @@ impl Desktop {
         self.fit_frame(Rect::new(x, a.y, f.w, f.h))
     }
 
-    /// Move window `i` to `to`, damaging both places.
+    /// Move window `i` to `to`, damaging both places (its popups move
+    /// with it).
     fn move_window(&mut self, i: usize, to: Rect) {
         let f = self.windows[i].frame;
         if to != f {
+            let id = self.windows[i].id;
+            self.damage_popups(id);
             self.damage.add(self.outer(f));
             self.damage.add(self.outer(to));
             self.windows[i].frame = to;
+            self.damage_popups(id);
         }
     }
 
@@ -1118,6 +1206,9 @@ impl Desktop {
 
     /// The content of window `id` (shown or not), to copy a commit into.
     pub fn content_mut(&mut self, id: u32) -> Option<&mut Image> {
+        if let Some(p) = self.popups.iter_mut().find(|p| p.id == id) {
+            return Some(&mut p.content);
+        }
         self.windows.iter_mut().chain(self.pending.iter_mut()).find(|w| w.id == id).map(|w| &mut w.content)
     }
 
@@ -1131,6 +1222,9 @@ impl Desktop {
 
     /// Window `id`'s content size.
     pub fn content_size(&self, id: u32) -> Option<(u32, u32)> {
+        if let Some(p) = self.popup(id) {
+            return Some((p.content.width(), p.content.height()));
+        }
         let w = self.windows.iter().chain(self.pending.iter()).find(|w| w.id == id)?;
         Some((w.content.width(), w.content.height()))
     }
@@ -1172,9 +1266,11 @@ impl Desktop {
         if let Some(d) = self.drag.as_mut().filter(|d| d.id == id) {
             d.dx = self.pointer.x - to.x;
         }
+        self.damage_popups(id);
         self.damage.add(self.outer(old));
         self.damage.add(self.outer(to));
         self.windows[i].frame = to;
+        self.damage_popups(id);
         let w = &self.windows[i];
         self.log.push(format!("resized '{}' to {width}x{height} at {},{}", w.title, to.x, to.y));
         self.chase_goal(i);
@@ -1184,6 +1280,9 @@ impl Desktop {
     /// Window `id`'s content changed in `area` (content coordinates): show
     /// it if this is its first commit, else redraw that area.
     pub fn commit(&mut self, id: u32, area: Rect) {
+        if let Some(i) = self.popups.iter().position(|p| p.id == id) {
+            return self.commit_popup(i, area);
+        }
         if let Some(i) = self.pending.iter().position(|w| w.id == id) {
             let before = self.top_id();
             let mut w = self.pending.remove(i);
@@ -1229,6 +1328,11 @@ impl Desktop {
 
     /// Remove window `id` at its owner's request.
     pub fn destroy(&mut self, id: u32) {
+        if self.popup(id).is_some() {
+            self.drop_popup(id, false, "");
+            self.update_pointer(false);
+            return;
+        }
         self.pending.retain(|w| w.id != id);
         self.close(id, false);
         self.update_pointer(false);
@@ -1258,6 +1362,11 @@ impl Desktop {
         for id in ids {
             self.close(id, false);
         }
+        let left: Vec<u32> = self.popups.iter().filter(|p| p.owner == owner).map(|p| p.id).collect();
+        for id in left {
+            self.drop_popup(id, false, "");
+        }
+        self.reports.remove(&owner);
         self.set_launcher(owner, Vec::new());
         self.update_pointer(false);
         self.events.retain(|(o, _)| *o != owner);
@@ -1279,20 +1388,237 @@ impl Desktop {
     }
 
     fn name(&self, id: u32) -> String {
+        if let Some(p) = self.popup(id) {
+            return format!("a popup of '{}'", self.name(p.root));
+        }
         self.find(id).map_or_else(|| "?".into(), |w| w.title.clone())
     }
 
+    /// Window or popup `id`: its owner, the owner's id for it, and the
+    /// window whose keyboard and clipboard rights it shares (itself, or a
+    /// popup's root).
+    fn target(&self, id: u32) -> Option<(u32, u32, u32)> {
+        match self.popup(id) {
+            Some(p) => Some((p.owner, p.cid, p.root)),
+            None => self.find(id).map(|w| (w.owner, w.cid, w.id)),
+        }
+    }
+
     fn send(&mut self, id: u32, event: impl FnOnce(u32) -> Event) {
-        if let Some(w) = self.find(id) {
-            let (owner, cid) = (w.owner, w.cid);
+        if let Some((owner, cid, root)) = self.target(id) {
             let ev = event(cid);
             if matches!(
                 ev,
                 Event::Key { state: KeyState::Pressed | KeyState::Repeated, .. } | Event::Button { pressed: true, .. }
             ) {
-                self.pressed = Some((id, self.now));
+                // A press in a popup (a menu's "Paste") counts as one in
+                // its window.
+                self.pressed = Some((root, self.now));
             }
             self.events.push((owner, ev));
+        }
+    }
+
+    // ---- popups (wire v5) ----------------------------------------------
+
+    fn popup(&self, id: u32) -> Option<&Popup> {
+        self.popups.iter().find(|p| p.id == id)
+    }
+
+    /// Popup `p` on the screen, while it is shown and its window too.
+    fn popup_rect(&self, p: &Popup) -> Option<Rect> {
+        let (dx, dy) = p.rel?;
+        let w = self.find(p.root).filter(|w| !w.minimized)?;
+        let c = self.content_rect(w.frame);
+        Some(Rect::new(c.x + dx, c.y + dy, p.content.width() as i32, p.content.height() as i32))
+    }
+
+    /// Popup `id` on the screen, while shown (for tests and the smoke
+    /// test).
+    pub fn popup_area(&self, id: u32) -> Option<Rect> {
+        self.popup_rect(self.popup(id)?)
+    }
+
+    /// Shown popups, bottom first: `(id, screen area)`.
+    pub fn popups(&self) -> Vec<(u32, Rect)> {
+        self.popups.iter().filter_map(|p| Some((p.id, self.popup_rect(p)?))).collect()
+    }
+
+    /// Damage where window `root`'s popups are.
+    fn damage_popups(&mut self, root: u32) {
+        let areas: Vec<Rect> =
+            self.popups.iter().filter(|p| p.root == root).filter_map(|p| self.popup_rect(p)).collect();
+        for r in areas {
+            self.damage.add(r);
+        }
+    }
+
+    /// The topmost grabbing popup on the screen.
+    fn top_grab(&self) -> Option<u32> {
+        self.popups.iter().rev().find(|p| p.grabs() && self.popup_rect(p).is_some()).map(|p| p.id)
+    }
+
+    /// A popup of client `owner` (its id `cid`), `width` x `height` (the
+    /// server checks the size), on window or popup `parent`, at `x`, `y` in
+    /// the parent's content (with [`popup::SCREEN`]: on the screen); hidden
+    /// until [`Desktop::commit`]. `Ok(None)`: it cannot open (its parent
+    /// went away, or a grabbing one for a window without the keyboard): the
+    /// owner is told `Dismissed`. `Err`: a protocol error (too deep, a
+    /// parent not shown yet).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_popup(
+        &mut self,
+        owner: u32,
+        cid: u32,
+        parent: u32,
+        (x, y): (i32, i32),
+        width: u32,
+        height: u32,
+        flags: u8,
+    ) -> Result<Option<u32>, String> {
+        let (root, depth) = if let Some(p) = self.popup(parent) {
+            if p.rel.is_none() {
+                return Err("a popup on a popup not shown yet".into());
+            }
+            let mut depth = 1;
+            let mut at = p;
+            while let Some(up) = self.popup(at.parent) {
+                depth += 1;
+                at = up;
+            }
+            (p.root, depth + 1)
+        } else if self.find(parent).is_some() {
+            (parent, 1)
+        } else if self.pending.iter().any(|w| w.id == parent) {
+            return Err("a popup on a window not shown yet".into());
+        } else {
+            return Ok(None);
+        };
+        if depth > MAX_POPUP_DEPTH {
+            return Err(format!("popups more than {MAX_POPUP_DEPTH} deep"));
+        }
+        let grabs = flags & popup::GRAB != 0;
+        if grabs && (self.top_id() != Some(root) || self.menu.is_some() || self.quick.is_some()) {
+            let name = self.name(root);
+            self.log.push(format!("refused a menu of '{name}': it does not have the keyboard"));
+            return Ok(None);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.popups.push(Popup {
+            id,
+            owner,
+            cid,
+            root,
+            parent,
+            at: (x, y),
+            flags,
+            rel: None,
+            content: Image::new(width, height, theme::WINDOW_BG),
+        });
+        Ok(Some(id))
+    }
+
+    /// Popup `i`'s content changed in `area`: the first commit shows it
+    /// where its owner asked, moved only as far as it must to lie in the
+    /// work area.
+    fn commit_popup(&mut self, i: usize, area: Rect) {
+        let p = &self.popups[i];
+        if p.rel.is_some() {
+            if let Some(r) = self.popup_rect(p) {
+                let d = area.offset(r.x, r.y).intersect(&r);
+                if !d.is_empty() {
+                    self.damage.add(d);
+                }
+            }
+            return;
+        }
+        let Some(root) = self.find(p.root) else { return };
+        let rc = self.content_rect(root.frame);
+        let origin = if p.flags & popup::SCREEN != 0 {
+            (0, 0)
+        } else if let Some(up) = self.popup(p.parent) {
+            match self.popup_rect(up) {
+                Some(r) => (r.x, r.y),
+                None => return,
+            }
+        } else {
+            (rc.x, rc.y)
+        };
+        let (w, h) = (p.content.width() as i32, p.content.height() as i32);
+        let a = self.work_area();
+        let x = origin.0.saturating_add(p.at.0).min(a.right() - w).max(a.x);
+        let y = origin.1.saturating_add(p.at.1).min(a.bottom() - h).max(a.y);
+        let kind = if p.grabs() {
+            "menu"
+        } else if p.passive() {
+            "tooltip"
+        } else {
+            "popup"
+        };
+        let line = format!("{kind} of '{}' at {x},{y} ({w}x{h})", root.title);
+        self.popups[i].rel = Some((x - rc.x, y - rc.y));
+        self.damage.add(Rect::new(x, y, w, h));
+        self.log.push(line);
+        self.update_pointer(false);
+    }
+
+    /// Remove popup `id` and every popup opened on it, topmost first, each
+    /// told `Dismissed` (`id` itself only when `tell`: the compositor, not
+    /// its owner, removed it), and say `why` in the log.
+    fn drop_popup(&mut self, id: u32, tell: bool, why: &str) {
+        let Some(root) = self.popup(id).map(|p| p.root) else { return };
+        let gone: Vec<u32> = self.popups.iter().rev().filter(|p| self.opened_on(p, id)).map(|p| p.id).collect();
+        for g in gone {
+            let Some(i) = self.popups.iter().position(|p| p.id == g) else { continue };
+            if let Some(r) = self.popup_rect(&self.popups[i]) {
+                self.damage.add(r);
+            }
+            let p = self.popups.remove(i);
+            if self.hover == Some(g) {
+                self.hover = None;
+            }
+            if self.grab == Some(g) {
+                self.grab = None;
+            }
+            if g != id || tell {
+                self.events.push((p.owner, Event::Dismissed { id: p.cid }));
+            }
+        }
+        if tell {
+            let name = self.name(root);
+            self.log.push(format!("dismissed a popup of '{name}' ({why})"));
+        }
+    }
+
+    /// Whether popup `p` is popup `id` or opened on it (or on one above
+    /// it).
+    fn opened_on<'a>(&'a self, mut p: &'a Popup, id: u32) -> bool {
+        loop {
+            if p.id == id {
+                return true;
+            }
+            match self.popup(p.parent) {
+                Some(up) => p = up,
+                None => return false,
+            }
+        }
+    }
+
+    /// Remove every popup of window `root`.
+    fn dismiss_popups_of(&mut self, root: u32, why: &str) {
+        let first: Vec<u32> = self.popups.iter().filter(|p| p.root == root && p.parent == root).map(|p| p.id).collect();
+        for id in first {
+            self.drop_popup(id, true, why);
+        }
+    }
+
+    /// Remove every grabbing popup (and what opened on them).
+    fn dismiss_grabs(&mut self, why: &str) {
+        while let Some(id) =
+            self.popups.iter().find(|p| p.grabs() && !self.popup(p.parent).is_some_and(Popup::grabs)).map(|p| p.id)
+        {
+            self.drop_popup(id, true, why);
         }
     }
 
@@ -1339,6 +1665,16 @@ impl Desktop {
         if before == after {
             return;
         }
+        // A menu belongs to the window with the keyboard.
+        let others: Vec<u32> = self
+            .popups
+            .iter()
+            .filter(|p| p.grabs() && Some(p.root) != after && !self.popup(p.parent).is_some_and(Popup::grabs))
+            .map(|p| p.id)
+            .collect();
+        for id in others {
+            self.drop_popup(id, true, "the focus moved to another window");
+        }
         for id in [before, after].into_iter().flatten() {
             if let Some(w) = self.find(id) {
                 self.damage.add(self.outer(w.frame));
@@ -1380,6 +1716,7 @@ impl Desktop {
         if moved {
             self.damage.add(outer);
             self.damage.add(self.bar());
+            self.damage_popups(id);
         }
         self.focus_changed(before);
     }
@@ -1387,6 +1724,7 @@ impl Desktop {
     fn minimize(&mut self, id: u32) {
         let before = self.top_id();
         let Some(i) = self.index(id) else { return };
+        self.dismiss_popups_of(id, "its window was minimized");
         self.windows[i].minimized = true;
         self.damage.add(self.outer(self.windows[i].frame));
         self.damage.add(self.bar());
@@ -1398,6 +1736,7 @@ impl Desktop {
     fn close(&mut self, id: u32, by_user: bool) {
         let before = self.top_id();
         let Some(i) = self.index(id) else { return };
+        self.dismiss_popups_of(id, "its window closed");
         if by_user {
             self.send(id, |cid| Event::Closed { id: cid });
         }
@@ -1448,6 +1787,7 @@ impl Desktop {
         }
         if open {
             self.close_quick();
+            self.dismiss_grabs("the Apps menu opened");
         }
         self.menu = open.then(|| self.menu_entry_at(self.pointer.x, self.pointer.y));
         self.menu_damage();
@@ -1518,6 +1858,7 @@ impl Desktop {
 
     fn open_quick(&mut self, how: &str) {
         self.set_menu(false);
+        self.dismiss_grabs("the Quick Box opened");
         self.quick = Some(QuickBox::new());
         self.damage.add(self.quick_layout().frame);
         self.log.push(format!("quick box opened ({how})"));
@@ -1630,7 +1971,7 @@ impl Desktop {
                     self.swallowed = None;
                 } else if !pressed && !is_modifier(code) && self.quick.is_none() {
                     let mods = wire_mods(self.keyboard.mods());
-                    if let Some(id) = self.top_id() {
+                    if let Some(id) = self.key_target() {
                         self.send(id, |cid| Event::Key { id: cid, code, state: KeyState::Released, mods, ch: None });
                     }
                 }
@@ -1653,14 +1994,23 @@ impl Desktop {
             return self.grab;
         }
         match self.hit(self.pointer.x, self.pointer.y) {
-            Hit::Content(id) => Some(id),
+            Hit::Content(id) | Hit::Popup(id) => Some(id),
             _ => None,
         }
     }
 
-    /// The pointer in window `id`'s content coordinates, clamped to it.
+    /// Where window or popup `id`'s content is on the screen.
+    fn content_of_id(&self, id: u32) -> Option<Rect> {
+        match self.popup(id) {
+            Some(p) => self.popup_rect(p),
+            None => Some(self.content_rect(self.find(id)?.frame)),
+        }
+    }
+
+    /// The pointer in window (or popup) `id`'s content coordinates,
+    /// clamped to it.
     fn content_pos(&self, id: u32) -> Option<(u32, u32)> {
-        let c = self.content_rect(self.find(id)?.frame);
+        let c = self.content_of_id(id)?;
         let x = (self.pointer.x - c.x).clamp(0, (c.w - 1).max(0));
         let y = (self.pointer.y - c.y).clamp(0, (c.h - 1).max(0));
         Some((x as u32, y as u32))
@@ -1682,8 +2032,8 @@ impl Desktop {
             return;
         }
         let Some(id) = target else { return };
-        let (Some((x, y)), Some(w)) = (self.content_pos(id), self.find(id)) else { return };
-        let (owner, cid, buttons) = (w.owner, w.cid, self.buttons);
+        let (Some((x, y)), Some((owner, cid, _))) = (self.content_pos(id), self.target(id)) else { return };
+        let buttons = self.buttons;
         if let Some((o, Event::Motion { id: last, .. })) = self.events.last()
             && *o == owner
             && *last == cid
@@ -1713,14 +2063,25 @@ impl Desktop {
             } else {
                 self.hit(self.pointer.x, self.pointer.y)
             };
+            // A press outside every grabbing popup (a menu) dismisses
+            // them, and goes nowhere else.
+            let in_grab = matches!(on, Hit::Popup(id) if self.popup(id).is_some_and(Popup::grabs));
+            if first && !in_grab && self.popups.iter().any(|p| p.grabs() && p.rel.is_some()) {
+                self.dismiss_grabs("a press outside it");
+                return;
+            }
             if button == Button::Left {
                 self.click();
             } else if let Hit::Content(id) = on {
                 self.raise(id);
+            } else if let Hit::Popup(id) = on
+                && let Some(p) = self.popup(id)
+            {
+                self.raise(p.root);
             }
             if first {
                 self.grab = match on {
-                    Hit::Content(id) => Some(id),
+                    Hit::Content(id) | Hit::Popup(id) => Some(id),
                     _ => None,
                 };
                 if self.grab != self.hover {
@@ -1818,6 +2179,12 @@ impl Desktop {
                 .map_or(Hit::Bar, |(id, _)| Hit::Task(id));
         }
         for w in self.windows.iter().rev().filter(|w| !w.minimized) {
+            // Its popups lie above it.
+            for p in self.popups.iter().rev().filter(|p| p.root == w.id && !p.passive()) {
+                if self.popup_rect(p).is_some_and(|r| r.contains(x, y)) {
+                    return Hit::Popup(p.id);
+                }
+            }
             let edges = self.edges_at(w, x, y);
             if edges != 0 {
                 return Hit::Edge(w.id, edges);
@@ -1908,6 +2275,11 @@ impl Desktop {
                 }
             }
             Hit::Content(id) => self.raise(id),
+            Hit::Popup(id) => {
+                if let Some(p) = self.popup(id) {
+                    self.raise(p.root);
+                }
+            }
             Hit::Bar | Hit::Desktop => {}
         }
     }
@@ -2015,12 +2387,27 @@ impl Desktop {
             self.menu_key(p.code, hover, state);
             return;
         }
+        // The topmost menu takes the keyboard; Escape dismisses it.
+        if p.code == keys::ESC
+            && let Some(id) = self.top_grab()
+        {
+            self.swallowed = Some(p.code);
+            if state == KeyState::Pressed {
+                self.drop_popup(id, true, "Escape");
+            }
+            return;
+        }
         // Everything else goes to the focused window's owner (never to the
         // log: typed text stays private).
         let mods = wire_mods(m);
-        if let Some(id) = self.top_id() {
+        if let Some(id) = self.key_target() {
             self.send(id, |cid| Event::Key { id: cid, code: p.code, state, mods, ch: p.ch });
         }
+    }
+
+    /// Who gets keys: the topmost grabbing popup, else the focused window.
+    fn key_target(&self) -> Option<u32> {
+        self.top_grab().or_else(|| self.top_id())
     }
 
     // ---- rendering ----------------------------------------------------
@@ -2041,10 +2428,18 @@ impl Desktop {
         c.fill_rows(Rect::new(0, 0, self.width, self.height), |y| theme::wallpaper(y, h));
         let top = self.top_id();
         for w in self.windows.iter().filter(|w| !w.minimized) {
-            if self.outer(w.frame).intersect(&c.clip()).is_empty() {
+            let popped = self.popups.iter().any(|p| p.root == w.id);
+            if !popped && self.outer(w.frame).intersect(&c.clip()).is_empty() {
                 continue;
             }
             self.paint_window(&mut c, w, top == Some(w.id));
+            for p in self.popups.iter().filter(|p| p.root == w.id) {
+                if let Some(r) = self.popup_rect(p)
+                    && !r.intersect(&c.clip()).is_empty()
+                {
+                    c.clipped(r).blit(&p.content, r.x, r.y);
+                }
+            }
         }
         if let Some((q, l)) = &quick
             && !l.frame.intersect(&c.clip()).is_empty()
@@ -3268,5 +3663,227 @@ mod tests {
             }
             assert!(screen == render_full(&d), "frame after step {i} differs from a full redraw");
         }
+    }
+
+    // ---- popups (wire v5) ----------------------------------------------
+
+    /// What a client does for a popup: create, fill, commit.
+    fn pop(d: &mut Desktop, cid: u32, parent: u32, at: (i32, i32), w: u32, h: u32, flags: u8) -> Option<u32> {
+        let id = d.create_popup(OWNER, cid, parent, at, w, h, flags).expect("no protocol error")?;
+        let img = d.content_mut(id).expect("content");
+        for y in 0..h {
+            img.row_mut(y).fill(0xff44_5566);
+        }
+        d.commit(id, Rect::new(0, 0, w as i32, h as i32));
+        Some(id)
+    }
+
+    fn dismissed(events: &[(u32, Event)]) -> Vec<u32> {
+        events.iter().filter_map(|(_, e)| if let Event::Dismissed { id } = e { Some(*id) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_popup_shows_where_asked_above_its_window() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let c = d.window(n).expect("open").content;
+        d.take_log();
+        let id = d.create_popup(OWNER, 10, n, (20, 30), 120, 64, popup::GRAB).expect("ok").expect("opens");
+        assert!(d.popup_area(id).is_none(), "hidden until its first commit");
+        let img = d.content_mut(id).expect("content");
+        for y in 0..64 {
+            img.row_mut(y).fill(0xff44_5566);
+        }
+        d.commit(id, Rect::new(0, 0, 120, 64));
+        let r = d.popup_area(id).expect("shown");
+        assert_eq!(r, Rect::new(c.x + 20, c.y + 30, 120, 64));
+        assert_eq!(d.take_log(), [format!("menu of 'Notes' at {},{} (120x64)", r.x, r.y)]);
+        let img = render_full(&d);
+        assert_eq!(px(&img, r.x + 1, r.y + 1), 0xff44_5566);
+        // Over the window's edge too: it is drawn above it.
+        let id2 = pop(&mut d, 11, id, (100, 40), 100, 40, 0).expect("opens");
+        let r2 = d.popup_area(id2).expect("shown");
+        assert_eq!((r2.x, r2.y), (r.x + 100, r.y + 40), "relative to its parent popup");
+        assert_eq!(d.popups(), [(id, r), (id2, r2)]);
+        assert!(render_full(&d) == render_full(&d));
+    }
+
+    #[test]
+    fn popups_stay_in_the_work_area_and_move_with_their_window() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let area = d.work_area();
+        let id = pop(&mut d, 10, n, (5000, 5000), 200, 100, 0).expect("opens");
+        let r = d.popup_area(id).expect("shown");
+        assert_eq!((r.right(), r.bottom()), (area.right(), area.bottom()), "moved in only as far as it must");
+        let s = pop(&mut d, 11, n, (-50, 10), 80, 20, popup::SCREEN).expect("opens");
+        assert_eq!(d.popup_area(s).expect("shown"), Rect::new(area.x, 10.max(area.y), 80, 20));
+        // Dragging the window by its title bar takes its popups along.
+        let w = d.window(n).expect("open");
+        let before = d.popup_area(id).expect("shown");
+        point(&mut d, w.title.x + 10, w.title.y + 4);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        let (px0, py0) = d.pointer();
+        d.handle(Input::Motion { dx: -40, dy: -30 }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let (dx, dy) = (d.pointer().0 - px0, d.pointer().1 - py0);
+        let after = d.popup_area(id).expect("still shown");
+        let moved = d.window(n).expect("open").frame;
+        assert_eq!((moved.x - w.frame.x, moved.y - w.frame.y), (dx, dy));
+        assert_eq!((after.x - before.x, after.y - before.y), (dx, dy));
+        let full = render_full(&d);
+        assert_eq!(px(&full, after.x + 1, after.y + 1), 0xff44_5566);
+    }
+
+    #[test]
+    fn a_menu_takes_the_keyboard_and_escape_dismisses_it() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let id = pop(&mut d, 10, n, (10, 10), 100, 60, popup::GRAB).expect("opens");
+        d.take_events();
+        d.take_log();
+        chord(&mut d, &[keys::DOWN]);
+        let keys: Vec<u32> = d
+            .take_events()
+            .iter()
+            .filter_map(|(_, e)| if let Event::Key { id, .. } = e { Some(*id) } else { None })
+            .collect();
+        assert_eq!(keys, [10, 10], "press and release to the menu");
+        chord(&mut d, &[keys::ESC]);
+        let ev = d.take_events();
+        assert_eq!(dismissed(&ev), [10]);
+        assert!(!ev.iter().any(|(_, e)| matches!(e, Event::Key { .. })), "Escape is the compositor's here");
+        assert!(d.popup_area(id).is_none());
+        assert_eq!(d.take_log(), ["dismissed a popup of 'Notes' (Escape)"]);
+        // Without a menu, keys go to the window again.
+        chord(&mut d, &[keys::ESC]);
+        assert!(d.take_events().iter().any(|(_, e)| matches!(e, Event::Key { id: 2, .. })));
+    }
+
+    #[test]
+    fn a_press_outside_a_menu_dismisses_it_and_goes_nowhere() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let id = pop(&mut d, 10, n, (10, 10), 100, 60, popup::GRAB).expect("opens");
+        let sub = pop(&mut d, 11, id, (90, 0), 80, 40, popup::GRAB).expect("opens");
+        // Inside the menu: the press reaches it, at its own coordinates.
+        let r = d.popup_area(id).expect("shown");
+        d.take_events();
+        point(&mut d, r.x + 5, r.y + 7);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let ev = d.take_events();
+        assert!(
+            ev.contains(&(OWNER, Event::Button { id: 10, x: 5, y: 7, button: PointerButton::Left, pressed: true }))
+        );
+        assert!(d.popup_area(sub).is_some());
+        // Outside: both close, the window under the pointer sees nothing.
+        let c = d.window(n).expect("open").content;
+        point(&mut d, c.right() - 3, c.bottom() - 3);
+        d.take_events();
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        let ev = d.take_events();
+        assert_eq!(dismissed(&ev), [11, 10], "topmost first");
+        assert!(!ev.iter().any(|(_, e)| matches!(e, Event::Button { .. })), "{ev:?}");
+        assert!(d.popups().is_empty());
+        // The next press is the window's.
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        assert!(d.take_events().iter().any(|(_, e)| matches!(e, Event::Button { id: 2, pressed: true, .. })));
+    }
+
+    #[test]
+    fn a_tooltip_takes_no_input() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let id = pop(&mut d, 10, n, (10, 10), 100, 20, popup::PASSIVE).expect("opens");
+        let r = d.popup_area(id).expect("shown");
+        let c = d.window(n).expect("open").content;
+        d.take_events();
+        point(&mut d, r.x + 4, r.y + 4);
+        d.handle(Input::Button { button: Button::Left, pressed: true }, 0);
+        let ev = d.take_events();
+        let (x, y) = ((r.x + 4 - c.x) as u32, (r.y + 4 - c.y) as u32);
+        assert!(
+            ev.contains(&(OWNER, Event::Button { id: 2, x, y, button: PointerButton::Left, pressed: true })),
+            "{ev:?}"
+        );
+        assert!(d.popup_area(id).is_some(), "a press does not dismiss a tooltip");
+        d.handle(Input::Button { button: Button::Left, pressed: false }, 0);
+        // Its window going away does.
+        d.take_events();
+        let w = d.window(n).expect("open");
+        click(&mut d, w.close);
+        assert!(d.popups().is_empty());
+        assert!(dismissed(&d.take_events()).contains(&10));
+    }
+
+    #[test]
+    fn menus_belong_to_the_window_with_the_keyboard() {
+        let mut d = Desktop::new(1280, 800);
+        let wel = welcome(&mut d);
+        let n = notes(&mut d);
+        assert_eq!(d.create_popup(OWNER, 10, wel, (0, 0), 50, 50, popup::GRAB), Ok(None));
+        assert_eq!(
+            d.take_log().last().map(String::as_str),
+            Some("refused a menu of 'Welcome': it does not have the keyboard")
+        );
+        // A plain popup may open on a window behind.
+        assert!(pop(&mut d, 11, wel, (0, 0), 50, 50, 0).is_some());
+        let m = pop(&mut d, 12, n, (0, 0), 50, 50, popup::GRAB).expect("opens");
+        d.take_events();
+        d.activate(wel);
+        assert!(d.popup_area(m).is_none());
+        assert_eq!(dismissed(&d.take_events()), [12]);
+        // The Apps menu closes menus too.
+        let m = pop(&mut d, 13, wel, (0, 0), 50, 50, popup::GRAB).expect("opens");
+        launcher(&mut d);
+        d.take_events();
+        d.set_menu(true);
+        assert!(d.popup_area(m).is_none());
+        assert_eq!(dismissed(&d.take_events()), [13]);
+    }
+
+    #[test]
+    fn popup_trees_are_limited_and_parents_checked() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        let mut parent = n;
+        for cid in 0..MAX_POPUP_DEPTH as u32 {
+            parent = pop(&mut d, 20 + cid, parent, (1, 1), 20, 20, 0).expect("opens");
+        }
+        assert!(d.create_popup(OWNER, 99, parent, (1, 1), 20, 20, 0).is_err(), "one too deep");
+        let hidden = d.create_popup(OWNER, 98, n, (1, 1), 20, 20, 0).expect("ok").expect("opens");
+        assert!(d.create_popup(OWNER, 97, hidden, (1, 1), 20, 20, 0).is_err(), "on a popup not shown");
+        let pending = d.create_window(OWNER, 30, "Later", 50, 50);
+        assert!(d.create_popup(OWNER, 96, pending, (1, 1), 20, 20, 0).is_err(), "on a window not shown");
+        assert_eq!(d.create_popup(OWNER, 95, 4242, (1, 1), 20, 20, 0), Ok(None), "its parent went away");
+        // Destroying a popup takes what opened on it, and tells its owner
+        // of those alone.
+        d.take_events();
+        let first = d.popups()[0].0;
+        d.destroy(first);
+        let gone = dismissed(&d.take_events());
+        assert_eq!(gone.len(), MAX_POPUP_DEPTH - 1);
+        assert!(!gone.contains(&20));
+        assert_eq!(d.popups().len(), 0, "the hidden one is not shown");
+        d.remove_client(OWNER);
+        assert!(d.popups.is_empty());
+    }
+
+    #[test]
+    fn placed_is_sent_to_clients_that_asked() {
+        let mut d = Desktop::new(1280, 800);
+        let n = notes(&mut d);
+        d.take_events();
+        let id = pop(&mut d, 10, n, (10, 10), 50, 50, 0).expect("opens");
+        assert!(!d.take_events().iter().any(|(_, e)| matches!(e, Event::Placed { .. })), "not for an old client");
+        d.report_places(OWNER, true);
+        let c = d.window(n).expect("open").content;
+        let r = d.popup_area(id).expect("shown");
+        let ev = d.take_events();
+        assert!(ev.contains(&(OWNER, Event::Placed { id: 2, x: c.x, y: c.y })));
+        assert!(ev.contains(&(OWNER, Event::Placed { id: 10, x: r.x, y: r.y })));
+        assert!(!d.take_events().iter().any(|(_, e)| matches!(e, Event::Placed { .. })), "only when it changes");
     }
 }

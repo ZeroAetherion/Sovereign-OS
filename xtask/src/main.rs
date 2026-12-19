@@ -32,6 +32,7 @@ mod tls_serve;
 mod tui;
 mod user;
 mod web_serve;
+mod wine;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -67,6 +68,8 @@ commands:
                  Default target/sovereign/sovereign-usb.img
   fetch-limine   fetch the pinned Limine binary release into target/limine
   fetch-browser  fetch the pinned Sovereign Browser release into target/sovereign-browser (SHA-256 checked)
+  fetch-wine     fetch the pinned sovereign-wine release into target/sovereign-wine (SHA-256 checked,
+                 SBOM within its LGPL-2.1 exception); refused while no release is pinned
   fonts          fetch the pinned Spleen release into target/spleen and regenerate
                  the fonts baked into sovereign-gfx (src/font/spleen_*.{rs,bin})
   ci             check + fmt + clippy + test + smoke (Intel VT-d without NVMe,
@@ -119,6 +122,10 @@ options:
                  /lib/libc.musl-x86_64.so.1, every other file DIR/NAME as
                  /var/lib/virtue-compat/dev/NAME (programs you installed; never
                  shipped). target/sovereign/sovereign-usb-compat-dev.img
+  --wine         (usb-image, qemu incl. --smoke) opt-in: the pinned sovereign-wine prebuilt
+                 (Wine 11.0, pure WoW64, LGPL-2.1) under /usr/lib/sovereign-wine, about
+                 0.5 GB in RAM (decision W-S2); qemu defaults to --memory 4G. Default image
+                 target/sovereign/sovereign-usb-wine.img; refused while no release is pinned
 ";
 
 /// Parsed command-line options.
@@ -141,6 +148,8 @@ pub struct Opts {
     pub data: bool,
     pub passphrase_file: Option<PathBuf>,
     pub data_argon2: Option<(u32, u32)>,
+    /// `--wine`: the pinned sovereign-wine prebuilt on the root volume.
+    pub wine: bool,
 }
 
 impl Opts {
@@ -186,6 +195,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--logs" => o.logs = true,
             "--compat-dev" => o.compat_dev = Some(PathBuf::from(value(a)?)),
             "--data" => o.data = true,
+            "--wine" => o.wine = true,
             "--passphrase-file" => o.passphrase_file = Some(PathBuf::from(value(a)?)),
             "--data-argon2" => {
                 let v = value(a)?;
@@ -251,16 +261,31 @@ fn main() -> ExitCode {
         if !opts.data && (opts.passphrase_file.is_some() || opts.data_argon2.is_some()) {
             return Err("--passphrase-file and --data-argon2 go with --data".into());
         }
+        // Opt-in (W-S2): never the default image, build or ci (ci gets a
+        // [wine] stage once a release is pinned).
+        if opts.wine && !(cmd == "usb-image" || cmd == "qemu") {
+            return Err("--wine is accepted by usb-image and qemu (with or without --smoke) only".into());
+        }
+        if opts.wine && (opts.dev_probe || opts.compat_dev.is_some()) {
+            return Err("--wine and --dev-probe/--compat-dev make different images: use one".into());
+        }
         Ok(opts)
     });
-    let result = result.and_then(|opts| match cmd.as_str() {
+    let result = result.and_then(|mut opts| match cmd.as_str() {
         "build" => build(&opts).map(|_| ()),
         "check" => guard::check(),
         "test" => test(),
-        "qemu" => qemu::run(&opts, &build(&opts)?),
+        "qemu" => {
+            if opts.wine && opts.memory.is_none() {
+                // The Wine tree lives in the RAM root too (W-S2).
+                opts.memory = Some("4G".into());
+            }
+            qemu::run(&opts, &build(&opts)?)
+        }
         "usb-image" => usb_image(&opts),
         "fetch-limine" => limine::fetch().map(|_| ()),
         "fetch-browser" => browser::fetch_cmd(),
+        "fetch-wine" => wine::fetch_cmd(),
         "fonts" => fonts::generate(),
         "ci" => ci(&opts),
         // Internal: QEMU runs it per guest connection (`guestfwd`).
@@ -332,10 +357,15 @@ pub struct Artifacts {
 
 fn build(opts: &Opts) -> Result<Artifacts> {
     guard::check()?;
+    // Before the long builds: refused at once while no release is pinned.
+    let wine_bundle = opts.wine.then(wine::fetch_pinned).transpose()?;
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
     let mut extra = browser::rootfs_files(&browser::fetch()?)?;
+    if let Some(w) = &wine_bundle {
+        extra.extend(wine::rootfs_files(w)?);
+    }
     let name = if opts.dev_probe {
         // `qemu --dev-probe`: the recorder on the root volume.
         extra.extend(devprobe::root_files(&bins.flight, &kernel)?);
@@ -344,6 +374,8 @@ fn build(opts: &Opts) -> Result<Artifacts> {
         // `qemu --compat-dev DIR`: the user's musl loader and programs.
         extra.extend(compat_dev::root_files(dir)?);
         compat_dev::IMAGE_NAME
+    } else if opts.wine {
+        wine::IMAGE_NAME
     } else if opts.data {
         "sovereign-usb-data.img"
     } else if opts.logs {
@@ -386,6 +418,7 @@ fn usb_image(opts: &Opts) -> Result {
     guard::check()?;
     // Checked before the (long) build; never printed.
     let keys = opts.secrets.as_deref().map(secrets::load).transpose()?;
+    let wine_bundle = opts.wine.then(wine::fetch_pinned).transpose()?;
     let kernel = kernel::build(opts.release)?;
     let bins = user::build()?;
     let rootfs = out_dir().join("rootfs.img");
@@ -395,9 +428,12 @@ fn usb_image(opts: &Opts) -> Result {
     let dev = if opts.dev_probe { devprobe::root_files(&bins.flight, &kernel)? } else { Vec::new() };
     let logs = opts.with_logs().then(devprobe::log_spec);
     let data = opts.data_volume()?;
-    rootfs::make(&rootfs, &bins, &[browser, extra, dev].concat())?;
+    let wine_files = wine_bundle.as_ref().map(wine::rootfs_files).transpose()?.unwrap_or_default();
+    rootfs::make(&rootfs, &bins, &[browser, wine_files, extra, dev].concat())?;
     let name = if opts.dev_probe {
         devprobe::DEV_IMAGE_NAME
+    } else if opts.wine {
+        wine::IMAGE_NAME
     } else if opts.data {
         "sovereign-usb-data.img"
     } else {
@@ -449,6 +485,7 @@ fn ci(opts: &Opts) -> Result {
         };
         qemu::run(&o, &art)?;
     }
+    // The [wine] stage (W-S2) joins ci once a sovereign-wine release is pinned.
     // [logs]: a dev image whose SOVLOGS the flight recorder writes, booted
     // twice; only its two record files may change.
     let logs = logs_stage_image(&art.kernel)?;

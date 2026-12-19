@@ -16,10 +16,23 @@ pub enum Decision {
 
 /// Trees never indexed, relative to the root. `/usr/lib/virtue-compat` holds
 /// foreign system programs (coreutils under 105 names, the same bytes
-/// each time): nothing a person searches for, and hashing it would keep
-/// every boot's first scans busy.
-pub const EXCLUDED: &[&str] =
-    &["/proc", "/sys", "/dev", "/boot", "/etc/sovereign-ai", "/var/lib/sovereign-ai", "/usr/lib/virtue-compat"];
+/// each time) and `/usr/lib/sovereign-wine` Wine (on `--wine` images):
+/// nothing a person searches for, and hashing them would keep every boot's
+/// first scans busy. `/var/lib/virtue-compat` and `/data/virtue-compat`
+/// are the foreign programs' homes and Wine prefixes: their sign-ins and
+/// thousands of Windows DLLs.
+pub const EXCLUDED: &[&str] = &[
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/etc/sovereign-ai",
+    "/var/lib/sovereign-ai",
+    "/usr/lib/virtue-compat",
+    "/usr/lib/sovereign-wine",
+    "/var/lib/virtue-compat",
+    "/data/virtue-compat",
+];
 
 /// The index's rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +121,9 @@ mod tests {
             "/etc/sovereign-ai/keys",
             "/var/lib/sovereign-ai/audit.jsonl",
             "/usr/lib/virtue-compat/bin/ls",
+            "/usr/lib/sovereign-wine/bin/wine",
+            "/var/lib/virtue-compat/home/.claude.json",
+            "/data/virtue-compat/wine/default/system.reg",
             "/home/a/.env",
             "/home/a/id_ed25519",
             "/srv/tls/server.key",

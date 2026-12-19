@@ -1620,6 +1620,16 @@ fn logs_boot(mut cmd: Command, files: &RunFiles, boot: u64, pcr8: &str) -> Resul
             &format!("echo boot {boot} > {DATA_SMOKE_FILE} && cat {DATA_SMOKE_FILE}"),
             &[line(&format!("boot {boot}"))],
         )?;
+        // A program `virtue-compat run` starts keeps no data-volume
+        // capability (kind 14, DataVolume): /data is out of its reach even
+        // without Landlock (--unconfined), so no sign-in token lands on the
+        // stick (D3). Only `run wine` keeps it, for its prefixes there.
+        s.step(
+            &format!(
+                "virtue-compat run --unconfined bash -c 'read -r v < {DATA_SMOKE_FILE} && echo data-reached || echo data-refused'"
+            ),
+            &[line("data-refused")],
+        )?;
         let from = s.log.len();
         println!("xtask: smoke  $ poweroff");
         s.qmp()?.type_text("poweroff\n")?;

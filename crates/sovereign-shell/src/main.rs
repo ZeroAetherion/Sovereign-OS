@@ -13,7 +13,10 @@
 //! the file manager grants the shell alone). It serves
 //! `app.session.open_url` for `xdg-open` ([`sovereign_shell::open_url`]):
 //! the address goes to a running Sovereign Browser over `app.browser.open`,
-//! or the browser is started with `--open URL`. The shell ends when the
+//! or the browser is started with `--open URL`. It serves
+//! `app.session.run_windows` for Files ([`sovereign_shell::run_windows`]):
+//! the person is asked the first time a program runs in a boot, then
+//! `virtue-compat run wine --file PATH` starts on NT sync's line. The shell ends when the
 //! compositor closes the connection (exit 0, after giving its programs a
 //! moment to end: they see the compositor go too) or refuses it (exit 1).
 
@@ -22,14 +25,16 @@
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use sovereign_bridge::session::{self, BROWSER, BROWSER_OPEN, OPEN_OPTION, OPEN_URL};
+use sovereign_bridge::session::{self, BROWSER, BROWSER_OPEN, OPEN_OPTION, OPEN_URL, RUN_WINDOWS};
 use sovereign_client::Connection;
 use sovereign_fs_ux::intents::BROWSE;
 use sovereign_sdk::bus::{self, Bus, Event};
 use sovereign_sdk::caps;
 use sovereign_sdk::poll::Poller;
 use sovereign_shell::open_url::{Action, Caller, Opener};
+use sovereign_shell::run_windows::{Program, Runner, Step};
 use sovereign_shell::{App, Shell};
+use virtue_compat::pe;
 
 macro_rules! log {
     ($($t:tt)*) => { println!("sovereign-shell: {}", format_args!($($t)*)) };
@@ -44,6 +49,10 @@ const MAX_PROGRAMS: usize = 5;
 const FILES: &str = "/bin/sovereign-files";
 /// Most times the file manager is restarted in a session.
 const FILES_RESTARTS: u32 = 5;
+/// `virtue-compat`, which runs Windows programs (on NT sync's line).
+const VIRTUE_COMPAT: &str = "/bin/virtue-compat";
+/// The largest Windows program the shell hashes before asking.
+const MAX_PROGRAM: u64 = 4 << 30;
 /// How long programs get to end once the compositor is gone.
 const PROGRAMS_END_FOR: Duration = Duration::from_millis(800);
 
@@ -62,6 +71,8 @@ struct Programs {
     tag: u64,
     /// The open-URL calls under way.
     opener: Opener,
+    /// The run-Windows calls under way, and what was approved this boot.
+    runner: Runner,
 }
 
 impl Programs {
@@ -105,25 +116,31 @@ impl Programs {
             Ok(b) => b,
             Err(e) => return log!("{}: {e}; not serving {OPEN_URL}", bus::PATH),
         };
-        let specs = session::specs(OPEN_URL).unwrap_or_default();
-        match b.register(OPEN_URL, session::VERSION, true, specs) {
-            Ok(()) => log!("serving {OPEN_URL} for {}", session::OPEN_URL_CALLER),
-            // EEXIST: another process took the name first; say so loudly.
-            Err(e) => log!("cannot serve {OPEN_URL}: {e}"),
+        for (name, caller) in [(OPEN_URL, session::OPEN_URL_CALLER), (RUN_WINDOWS, session::RUN_WINDOWS_CALLER)] {
+            let specs = session::specs(name).unwrap_or_default();
+            match b.register(name, session::VERSION, true, specs) {
+                Ok(()) => log!("serving {name} for {caller}"),
+                // EEXIST: another process took the name first; say so loudly.
+                Err(e) => log!("cannot serve {name}: {e}"),
+            }
         }
         self.bus = Some(b);
     }
 
     /// Bus events: open-URL calls, their browser replies, and replies to
     /// `app.fs.browse` (only failures are worth a line).
-    fn bus_events(&mut self, now_ms: u64) {
+    fn bus_events(&mut self, shell: &mut Shell, now_ms: u64) {
         let mut actions = Vec::new();
+        let mut steps = Vec::new();
         if let Some(b) = self.bus.as_mut() {
             loop {
                 match b.recv() {
                     Ok(Some(Event::Delivery { token, pid, name, fields })) if name == OPEN_URL => {
                         let caller = caller(pid);
                         actions.extend(self.opener.delivery(token, &caller, bus::str_field(&fields, 0), now_ms));
+                    }
+                    Ok(Some(Event::Delivery { token, pid, name, fields })) if name == RUN_WINDOWS => {
+                        steps.extend(self.runner.delivery(token, &caller(pid), bus::str_field(&fields, 0)));
                     }
                     Ok(Some(Event::Delivery { token, name, .. })) => {
                         log!("call to {name}, which the shell does not serve");
@@ -145,6 +162,42 @@ impl Programs {
         }
         actions.extend(self.opener.tick(now_ms));
         self.act(actions);
+        self.step(shell, steps);
+    }
+
+    /// Carry out the runner's steps (they may lead to more).
+    fn step(&mut self, shell: &mut Shell, mut steps: Vec<Step>) {
+        while !steps.is_empty() {
+            for step in std::mem::take(&mut steps) {
+                match step {
+                    Step::Log(line) => log!("{line}"),
+                    Step::Read { token, pid, path } => {
+                        steps.extend(self.runner.program(token, pid, read_program(&path)))
+                    }
+                    Step::Ask(q) => {
+                        // Answered at once: Files never waits on a person's click.
+                        if shell.ask_run(&q) {
+                            steps.extend(self.runner.asked(q.token));
+                        } else {
+                            steps.extend(self.runner.ask_failed(q.token));
+                        }
+                    }
+                    Step::Start { token, path } => {
+                        let ok = self.start_with(
+                            VIRTUE_COMPAT,
+                            &["run", "wine", "--file", &path],
+                            &[("SOVEREIGN_DESKTOP", "1")],
+                        );
+                        steps.extend(Runner::started(token, ok));
+                    }
+                    Step::Answer { token, result } => {
+                        if let Some(Err(e)) = self.bus.as_ref().map(|b| b.answer(token, result, Vec::new())) {
+                            log!("{RUN_WINDOWS}: answer: {e}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Carry out the opener's actions (they may lead to more).
@@ -170,7 +223,8 @@ impl Programs {
                         }
                     }
                     Action::Start { token, url } => {
-                        let result = if self.start_with(BROWSER, &[OPEN_OPTION, &url]) { 0 } else { -session::EIO };
+                        let result =
+                            if self.start_with(BROWSER, &[OPEN_OPTION, &url], &[]) { 0 } else { -session::EIO };
                         actions.push(Action::Answer { token, result });
                     }
                 }
@@ -192,19 +246,20 @@ impl Programs {
     }
 
     fn start(&mut self, program: &'static str) {
-        self.start_with(program, &[]);
+        self.start_with(program, &[], &[]);
     }
 
     /// Start `program` with `args` (never logged: an address may carry
-    /// sign-in state); whether it started.
-    fn start_with(&mut self, program: &'static str, args: &[&str]) -> bool {
+    /// sign-in state) and `envs` added; whether it started.
+    fn start_with(&mut self, program: &'static str, args: &[&str], envs: &[(&str, &str)]) -> bool {
         self.reap();
         if self.running.len() >= MAX_PROGRAMS {
             log!("not starting {program}: {MAX_PROGRAMS} programs running");
             return false;
         }
-        // Only the terminal is on NT sync's line to `virtue-compat`.
-        let (started, scoped) = caps::ntsync::spawn(program, || Command::new(program).args(args).spawn());
+        // Only the terminal and `virtue-compat` are on NT sync's line.
+        let (started, scoped) =
+            caps::ntsync::spawn(program, || Command::new(program).args(args).envs(envs.iter().copied()).spawn());
         if let Err(e) = scoped {
             log!("warning: NT sync scope around {program}: {e}");
         }
@@ -256,6 +311,35 @@ impl Programs {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Read the Windows program at `path` for the question: its headers
+/// (it must be one Wine runs here), SHA-256 and BLAKE3.
+fn read_program(path: &str) -> Result<Program, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let meta = f.metadata().map_err(|e| format!("{path}: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_PROGRAM {
+        return Err(format!("{path}: not a file of at most 4 GiB"));
+    }
+    let (mut sha, mut b3, mut head) = (Sha256::new(), cherub_blake3::Hasher::new(), Vec::new());
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("{path}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if head.len() < pe::HEAD {
+            let take = (pe::HEAD - head.len()).min(n);
+            head.extend_from_slice(&buf[..take]);
+        }
+        sha.update(&buf[..n]);
+        b3.update(&buf[..n]);
+    }
+    let kind = pe::parse(&head).map_err(|e| format!("{path}: {e}"))?.describe();
+    let sha256 = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Program { path: path.to_string(), sha256, blake3: *b3.finalize().as_bytes(), kind })
 }
 
 /// The calling process as `/proc` shows it.
@@ -344,7 +428,11 @@ fn serve(conn: &mut Connection, programs: &mut Programs) -> Result<(), String> {
         }
         programs.reap();
         programs.keep_files();
-        programs.bus_events(u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX));
+        programs.bus_events(&mut shell, u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX));
+        for (token, run) in shell.take_answers() {
+            let steps = programs.runner.answered(token, run);
+            programs.step(&mut shell, steps);
+        }
         flush(conn, &mut shell)?;
     }
 }

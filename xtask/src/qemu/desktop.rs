@@ -40,7 +40,13 @@ use sovereign_shell::{App as ShellApp, Shell};
 use sovereign_terminal::Terminal;
 use sovereign_wire::{Area, Decoder, Event, Message, Request};
 
+use sovereign_shell::open_url::Caller;
+use sovereign_shell::run_windows::{Program, Runner, Step};
+
 use super::{Expect, SH_READY, Smoke, text, web};
+
+/// The `sovereign-wire` version the pinned browser speaks.
+const BROWSER_WIRE: u16 = 4;
 use crate::screen::write_ppm;
 use crate::{Result, ai_mock, out_dir, web_serve};
 
@@ -106,7 +112,7 @@ fn wire<M: Message>(m: &M) -> Result<M> {
 
 /// A client program in the model: the shell, or one it started.
 enum App {
-    Shell(Shell),
+    Shell(Box<Shell>),
     Terminal(Box<Terminal>),
     Monitor(Box<Monitor>),
     Files(Box<Files<MemFs>>),
@@ -137,7 +143,10 @@ impl Replay {
         let mut r = Self {
             image: None,
             title: web::TITLE.into(),
-            out: vec![Request::Hello { version: sovereign_wire::VERSION, name: web::NAME.into() }],
+            // Sovereign Browser v0.5.0 speaks wire 4: the model's browser
+            // checks that the compositor still serves it (no popups, no
+            // `Placed`).
+            out: vec![Request::Hello { version: BROWSER_WIRE, name: web::NAME.into() }],
             open: false,
             dirty: false,
             waiting: false,
@@ -273,6 +282,11 @@ pub struct Model {
     /// two presses are never a double click, as on the guest, where the
     /// test's clicks are seconds apart.
     now: u64,
+    /// The shell's `app.session.run_windows` service, as the binary runs it.
+    runner: Runner,
+    /// The Windows programs it started (`virtue-compat run wine --file`).
+    pub windows_runs: Vec<String>,
+    run_token: u64,
 }
 
 impl Model {
@@ -286,8 +300,11 @@ impl Model {
             ai_requests: Vec::new(),
             browser_first: None,
             now: 0,
+            runner: Runner::default(),
+            windows_runs: Vec::new(),
+            run_token: 0,
         };
-        m.connect(App::Shell(Shell::new()));
+        m.connect(App::Shell(Box::new(Shell::new())));
         // The shell keeps the file manager running from the start; it has
         // no window until the Apps menu's Files entry asks for it.
         m.connect(App::Files(Box::new(Files::new(sovereign_fs_ux::demo::memfs(), sovereign_fs_ux::demo::HOME))));
@@ -306,6 +323,47 @@ impl Model {
             Some(App::Shell(s)) => s,
             _ => unreachable!("client 1 is the shell"),
         }
+    }
+
+    fn shell_mut(&mut self) -> &mut Shell {
+        match self.clients.first_mut().map(|c| &mut c.app) {
+            Some(App::Shell(s)) => s,
+            _ => unreachable!("client 1 is the shell"),
+        }
+    }
+
+    /// The shell's run steps, as `sovereign-shell` carries them out (the
+    /// program read from the model's file system).
+    fn run_steps(&mut self, mut steps: Vec<Step>) -> Result {
+        while !steps.is_empty() {
+            for step in std::mem::take(&mut steps) {
+                match step {
+                    Step::Read { token, pid, path } => {
+                        let read = self.files().fs().head(&path, 1 << 30).map_err(|e| e.to_string()).and_then(|b| {
+                            use sha2::Digest;
+                            let kind = virtue_compat::pe::parse(&b)?.describe();
+                            let sha256 = sha2::Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect();
+                            let blake3 = *cherub_blake3::hash(&b).as_bytes();
+                            Ok(Program { path: path.clone(), sha256, blake3, kind })
+                        });
+                        steps.extend(self.runner.program(token, pid, read));
+                    }
+                    Step::Ask(q) => {
+                        if self.shell_mut().ask_run(&q) {
+                            steps.extend(self.runner.asked(q.token));
+                        } else {
+                            steps.extend(self.runner.ask_failed(q.token));
+                        }
+                    }
+                    Step::Start { token, path } => {
+                        self.windows_runs.push(path);
+                        steps.extend(Runner::started(token, true));
+                    }
+                    Step::Answer { .. } | Step::Log(_) => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The file manager.
@@ -486,6 +544,20 @@ impl Model {
                     other => return Err(format!("model: the shell started {other:?}")),
                 }
             }
+            // Files hands Windows programs to the shell over the bus.
+            let caller =
+                Caller { pid: 2, exe: Some(sovereign_bridge::session::RUN_WINDOWS_CALLER.into()), parent: None };
+            for path in self.files_mut().take_runs() {
+                busy = true;
+                self.run_token += 1;
+                let steps = self.runner.delivery(self.run_token, &caller, Some(&path));
+                self.run_steps(steps)?;
+            }
+            for (token, run) in self.shell_mut().take_answers() {
+                busy = true;
+                let steps = self.runner.answered(token, run);
+                self.run_steps(steps)?;
+            }
             self.log.extend(self.d.take_log());
             self.ai_requests.extend(self.d.take_ai_requests());
             if !busy {
@@ -664,6 +736,18 @@ impl Session {
         self.input(Input::Button { button: Button::Left, pressed })
     }
 
+    fn right_button(&mut self, s: &mut Smoke, pressed: bool) -> Result {
+        s.qmp()?.mouse_button("right", pressed)?;
+        self.input(Input::Button { button: Button::Right, pressed })
+    }
+
+    /// Press and release the right button at (`x`, `y`).
+    fn right_click_at(&mut self, s: &mut Smoke, x: i32, y: i32) -> Result {
+        self.move_to(s, x, y)?;
+        self.right_button(s, true)?;
+        self.right_button(s, false)
+    }
+
     /// Press and release the left button where the pointer is.
     fn click_here(&mut self, s: &mut Smoke) -> Result {
         self.button(s, true)?;
@@ -753,6 +837,7 @@ pub fn first_session(s: &mut Smoke) -> Result<Vec<(&'static str, String)>> {
     let typed_from = s.log.len();
     ds.type_text(s, TYPED)?;
     ds.expect_screen(s, "typed")?;
+    popup_steps(s, &mut ds)?;
 
     let from = s.log.len();
     ds.chord(s, &["alt", "tab"], &[keys::LEFTALT, keys::TAB])?;
@@ -793,6 +878,140 @@ pub fn first_session(s: &mut Smoke) -> Result<Vec<(&'static str, String)>> {
     no_console_leak(&s.log.since(typed_from))?;
     println!("xtask: smoke  console session after the desktop; no desktop keystroke reached the console terminal");
     Ok(tty_sizes)
+}
+
+/// Notes' context menu, a `sovereign-wire` v5 positioned popup: a right
+/// click opens it where the pointer is (above Notes, compared pixel for
+/// pixel), Escape dismisses it, and a click on Copy copies the note.
+fn popup_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    let c = ds.d().window_titled("Notes").ok_or("Notes is gone")?.content;
+    let (x, y) = (c.x + c.w / 3, c.y + c.h / 3);
+    let opened = |ds: &Session| -> Result<Expect> {
+        let id = ds.m.shell().menu_id().ok_or("the model's Notes opened no menu")?;
+        let r = ds.d().popup_area(id).ok_or("the model shows no menu")?;
+        Ok(line_of(&format!("menu of 'Notes' at {},{} ({}x{})", r.x, r.y, r.w, r.h)))
+    };
+    println!("xtask: smoke  Notes: right click opens its menu (wire v5 popup)");
+    let from = s.log.len();
+    ds.right_click_at(s, x, y)?;
+    let menu = opened(ds)?;
+    s.wait_for(from, &[text("sovereign-shell: Notes: context menu"), menu], STEP, "Notes' menu")?;
+    ds.expect_screen(s, "notes-menu")?;
+    let from = s.log.len();
+    ds.chord(s, &["esc"], &[keys::ESC])?;
+    if ds.m.shell().menu_id().is_some() {
+        return Err("Escape left the model's menu open".into());
+    }
+    s.wait_for(from, &[line_of("dismissed a popup of 'Notes' (Escape)")], STEP, "Escape on the menu")?;
+    ds.expect_screen(s, "notes-menu-dismissed")?;
+    let from = s.log.len();
+    ds.right_click_at(s, x, y)?;
+    let menu = opened(ds)?;
+    s.wait_for(from, &[menu], STEP, "Notes' menu again")?;
+    let id = ds.m.shell().menu_id().ok_or("no menu")?;
+    let area = ds.d().popup_area(id).ok_or("no menu area")?;
+    let copy = ds.m.shell().menu_item_rect(0).ok_or("no Copy entry")?;
+    let from = s.log.len();
+    ds.click_on(s, Rect::new(area.x + copy.x, area.y + copy.y, copy.w, copy.h))?;
+    let n = TYPED.len();
+    s.wait_for(
+        from,
+        &[
+            text("sovereign-shell: Notes: menu 'Copy'"),
+            text(&format!("sovereign-shell: Notes: copied {n} bytes")),
+            line_of(&format!("clipboard: {n} bytes from 'Notes'")),
+        ],
+        STEP,
+        "Copy from Notes' menu",
+    )?;
+    if ds.d().clipboard() != TYPED {
+        return Err("the model's clipboard does not hold the note".into());
+    }
+    ds.expect_screen(s, "notes-menu-copied")?;
+    println!("xtask: smoke  Notes' menu: shown, dismissed with Escape, Copy copied {n} bytes");
+    Ok(())
+}
+
+/// A double click on the demo Windows program in Files: the shell asks
+/// (W-S4), Enter approves, `virtue-compat run wine --file` reads its PE
+/// header and says Wine is not on this image; a second click runs it
+/// again without asking (approved this boot).
+fn windows_run_steps(s: &mut Smoke, ds: &mut Session) -> Result {
+    use sovereign_fs_ux::demo::{EXE, HOME};
+    use sovereign_fs_ux::files::BROWSER;
+    use sovereign_shell::ASK_TITLE;
+    let row =
+        ds.m.files()
+            .fs()
+            .list(HOME)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .position(|e| e.name == EXE)
+            .ok_or("the model's home has no demo program")?;
+    let w = ds.d().window_titled("Files").ok_or("Files is gone")?;
+    let r = ds.m.files().row_rect(BROWSER, row).ok_or("no row for the demo program")?;
+    let at = Rect::new(w.content.x + r.x, w.content.y + r.y, r.w, r.h);
+    let path = format!("{HOME}/{EXE}");
+    let sha = {
+        use sha2::Digest;
+        sha2::Sha256::digest(sovereign_fs_ux::demo::hello_exe()).iter().map(|x| format!("{x:02x}")).collect::<String>()
+    };
+    println!("xtask: smoke  Files: a double click on {EXE}");
+    let from = s.log.len();
+    ds.click_on(s, at)?;
+    ds.click_on(s, at)?;
+    let ask = ds.d().window_titled(ASK_TITLE).ok_or("the model's shell did not ask")?;
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-files: run {EXE} (a Windows program)")),
+            text("sovereign-shell: app.session.run_windows for sovereign-files (pid "),
+            text(&format!("): {path} (sha256 {sha})")),
+            line_of(&format!("opened '{ASK_TITLE}' at {},{}", ask.frame.x, ask.frame.y)),
+            // Answered as the question opens: no bus call waits for a click.
+            text("sovereign-files: app.session.run_windows: the shell asks the person first"),
+        ],
+        STEP,
+        "the shell's question",
+    )?;
+    ds.expect_screen(s, "files-run-ask")?;
+    let from = s.log.len();
+    ds.chord(s, &["ret"], &[keys::ENTER])?;
+    if ds.m.windows_runs != [path.clone()] {
+        return Err(format!("the model ran {:?}", ds.m.windows_runs));
+    }
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-shell: app.session.run_windows: approved {path}")),
+            text("sovereign-shell: started /bin/virtue-compat (pid "),
+            text(&format!("virtue-compat: {EXE}: Windows x86-64 console program (PE32+)")),
+            text("virtue-compat: Wine is not on this image: /usr/lib/sovereign-wine/bin/wine is missing"),
+            text("/bin/virtue-compat (pid "),
+            text("ended: exit code 127"),
+        ],
+        STEP,
+        "approved: virtue-compat run wine --file",
+    )?;
+    ds.expect_screen(s, "files-run-approved")?;
+    // Approved this boot: one click (the row is selected) runs it again.
+    let from = s.log.len();
+    ds.click_on(s, at)?;
+    if ds.m.windows_runs.len() != 2 || ds.d().window_titled(ASK_TITLE).is_some() {
+        return Err("the model asked again or did not run the program".into());
+    }
+    s.wait_for(
+        from,
+        &[
+            text(&format!("sovereign-shell: app.session.run_windows: {path} already approved this boot")),
+            text("sovereign-files: app.session.run_windows: started"),
+            text("virtue-compat: Wine is not on this image"),
+        ],
+        STEP,
+        "the second run, without a question",
+    )?;
+    println!("xtask: smoke  Files -> sovereign-shell -> virtue-compat run wine: asked once, approved, ran twice");
+    Ok(())
 }
 
 /// Open an app from the Apps menu.
@@ -2066,7 +2285,7 @@ fn find_expected(query: &str) -> Result<String> {
     use sovereign_fs_ux::{demo, index::Index, intents, policy::Policy};
     let dir = out_dir().join("find-demo");
     let _ = std::fs::remove_dir_all(&dir);
-    for (rel, text) in demo::FILES {
+    for (rel, text) in demo::all_files() {
         let p = dir.join(demo::HOME.trim_start_matches('/')).join(rel);
         std::fs::create_dir_all(p.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
         std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -2141,6 +2360,7 @@ fn files_steps(s: &mut Smoke, ds: &mut Session) -> Result {
     }
     ds.expect_screen(s, "files-rolled-back")?;
     println!("xtask: smoke  Files: snapshot, delete, rollback: notes.txt is back");
+    windows_run_steps(s, ds)?;
     files_resize_steps(s, ds)?;
 
     // An Open dialog for a terminal's program.

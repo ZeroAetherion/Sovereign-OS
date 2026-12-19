@@ -20,6 +20,7 @@
 //! | intent | served by | fields | reply |
 //! |--------|-----------|--------|-------|
 //! | [`OPEN_URL`] | `sovereign-shell` | 0 `url` str <= [`MAX_URL`] | 0 once handed to the browser (or the browser started); `-EPERM` for another caller, `-EINVAL` for an address [`web_address`] refuses, `-EIO` when it could not be opened |
+//! | [`RUN_WINDOWS`] | `sovereign-shell` | 0 `path` str <= [`MAX_PATH`] | 0 once `virtue-compat run wine` started for it (approved earlier this boot), [`RUN_WINDOWS_ASKED`] as soon as the person is being asked (the answer comes from the person, not over the bus: no call waits for a click); `-EPERM` for another caller, `-EINVAL` for a path [`windows_program`] refuses or a file that is not a Windows program, `-EBUSY` with too many questions open, `-EIO` when it could not start |
 //! | [`BROWSER_OPEN`] | Sovereign Browser | 0 `url` str <= [`MAX_URL`] | the new tab (>= 1) once it exists and has the focus (the page may still be loading); `-EPERM` for another caller, `-EINVAL` for a refused address, `-EBUSY` with too many tabs |
 //!
 //! Both are registered `PUBLIC` (a caller needs no grant: Aetherion gives
@@ -42,6 +43,17 @@ use sovereign_sdk::bus::{Field, Spec, Type, Value};
 pub const OPEN_URL: &str = "app.session.open_url";
 /// The only program the shell answers [`OPEN_URL`] for.
 pub const OPEN_URL_CALLER: &str = "/usr/lib/virtue-compat/bin/xdg-open";
+/// Run a Windows program (a double click in Files): served by
+/// `sovereign-shell`, which asks the person first (once a boot for each
+/// program, W-S4) and starts `virtue-compat run wine --file PATH`.
+pub const RUN_WINDOWS: &str = "app.session.run_windows";
+/// The only program the shell answers [`RUN_WINDOWS`] for.
+pub const RUN_WINDOWS_CALLER: &str = "/bin/sovereign-files";
+/// Longest program path: one bus value.
+pub const MAX_PATH: u16 = 4096;
+/// [`RUN_WINDOWS`]'s answer while the person is asked: the call ends at
+/// once, the program starts (or not) when they choose.
+pub const RUN_WINDOWS_ASKED: i64 = 1;
 /// Open an address in a new tab: served by Sovereign Browser.
 pub const BROWSER_OPEN: &str = "app.browser.open";
 /// The only program the browser answers [`BROWSER_OPEN`] for.
@@ -67,11 +79,14 @@ pub const EIO: i64 = 5;
 pub const EBUSY: i64 = 16;
 /// `EINVAL`: not an address [`web_address`] accepts.
 pub const EINVAL: i64 = 22;
+/// `ECANCELED`: the person said no.
+pub const ECANCELED: i64 = 125;
 
 /// The specs of `name`, if it is one of these intents.
 pub fn specs(name: &str) -> Option<Vec<Spec>> {
     match name {
         OPEN_URL | BROWSER_OPEN => Some(vec![Spec::new("url", Type::Str, true, MAX_URL)]),
+        RUN_WINDOWS => Some(vec![Spec::new("path", Type::Str, true, MAX_PATH)]),
         _ => None,
     }
 }
@@ -79,6 +94,41 @@ pub fn specs(name: &str) -> Option<Vec<Spec>> {
 /// The fields of either call.
 pub fn url_fields(url: &str) -> Vec<Field> {
     vec![Field::new(0, Value::Str(url.into()))]
+}
+
+/// The fields of a [`RUN_WINDOWS`] call.
+pub fn path_fields(path: &str) -> Vec<Field> {
+    vec![Field::new(0, Value::Str(path.into()))]
+}
+
+/// `path` if it can name a Windows program to run: absolute, at most
+/// [`MAX_PATH`] bytes, no control character, no `.` or `..` component and
+/// a name ending in `.exe` (any case). The file itself (its `MZ` and PE
+/// headers) is checked by whoever opens it.
+pub fn windows_program(path: &str) -> Result<&str, &'static str> {
+    if path.len() > usize::from(MAX_PATH) {
+        return Err("path over 4096 bytes");
+    }
+    if !path.starts_with('/') {
+        return Err("not an absolute path");
+    }
+    if path.chars().any(char::is_control) {
+        return Err("path with control characters");
+    }
+    if path.split('/').skip(1).any(|c| c.is_empty() || c == "." || c == "..") {
+        return Err("path with an empty, . or .. component");
+    }
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if !is_exe_name(name) {
+        return Err("not a .exe file");
+    }
+    Ok(path)
+}
+
+/// Whether `name` is a `.exe` file name (any case): what Files offers to
+/// run.
+pub fn is_exe_name(name: &str) -> bool {
+    name.len() > 4 && name.get(name.len() - 4..).is_some_and(|e| e.eq_ignore_ascii_case(".exe"))
 }
 
 /// `url` if it is one `http` or `https` address with a host, at most
@@ -219,6 +269,43 @@ mod tests {
             call.encode().expect("a valid call");
         }
         assert!(specs("app.session.nope").is_none());
+        assert!(sovereign_sdk::bus::valid_name(RUN_WINDOWS));
+        let specs = specs(RUN_WINDOWS).expect("specs");
+        let reg =
+            sovereign_sdk::bus::Command::Register { name: RUN_WINDOWS.into(), version: VERSION, public: true, specs };
+        reg.encode().expect("a valid registration");
+        let call = sovereign_sdk::bus::Command::Call {
+            tag: 1,
+            name: RUN_WINDOWS.into(),
+            fields: path_fields("/home/user/win-hello.exe"),
+        };
+        call.encode().expect("a valid call");
+    }
+
+    #[test]
+    fn windows_programs_only() {
+        for good in ["/home/user/win-hello.exe", "/data/Games/SETUP.EXE", "/tmp/a b.Exe"] {
+            assert_eq!(windows_program(good), Ok(good));
+            assert!(is_exe_name(good.rsplit('/').next().expect("name")));
+        }
+        for bad in [
+            "",
+            "win-hello.exe",
+            "/home/user/notes.txt",
+            "/home/user/.exe",
+            "/home/../etc/x.exe",
+            "/home/./x.exe",
+            "/home//x.exe",
+            "/home/user/x.exe/",
+            "/home/user/\u{7}.exe",
+            "/home/user/x\n.exe",
+        ] {
+            assert!(windows_program(bad).is_err(), "{bad:?}");
+        }
+        assert!(windows_program("/home/user/x\u{1}.exe").is_err());
+        let long = format!("/{}.exe", "x".repeat(usize::from(MAX_PATH)));
+        assert!(windows_program(&long).is_err());
+        assert!(!is_exe_name(".exe") && !is_exe_name("exe") && !is_exe_name("a.exe.txt"));
     }
 
     #[test]

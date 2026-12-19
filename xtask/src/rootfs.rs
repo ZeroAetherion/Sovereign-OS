@@ -166,8 +166,8 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
     files.extend(static_files()?);
     files.extend(crate::licence::image_files()?);
     // The demo home the file manager opens (`/home/user`).
-    for (rel, text) in sovereign_fs_ux::demo::FILES {
-        files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), text.as_bytes().to_vec()));
+    for (rel, bytes) in sovereign_fs_ux::demo::all_files() {
+        files.push((format!("{}/{rel}", sovereign_fs_ux::demo::HOME), bytes));
     }
     files.extend(extra.iter().cloned());
     let compat = crate::compat::tree()?;

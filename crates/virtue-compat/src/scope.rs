@@ -32,9 +32,22 @@ pub const KEEP: [(Kind, u8); 3] = [
     (Kind::Ntsync, READ | WRITE),
 ];
 
+/// What `run wine` keeps: [`KEEP`] and the data volume. On Aetherion a
+/// file under `/data` is reached through the data volume's capability
+/// (kind 14, `DataVolume`), not the root's `Volume`, so a Wine prefix on
+/// `/data` needs it; Landlock ([`crate::wine::landlock_rules`]) narrows it
+/// to the prefixes. No other program keeps it: no sign-in token reaches the
+/// stick (decision D3).
+pub const WINE_KEEP: [(Kind, u8); 4] = [KEEP[0], KEEP[1], KEEP[2], (Kind::DataVolume, READ | WRITE)];
+
 /// The rights a program keeps of `kind` (0: none).
 pub fn keep(kind: Kind) -> u8 {
-    KEEP.iter().find(|(k, _)| *k == kind).map_or(0, |(_, r)| *r)
+    keep_in(&KEEP, kind)
+}
+
+/// The rights `list` keeps of `kind` (0: none).
+pub fn keep_in(list: &[(Kind, u8)], kind: Kind) -> u8 {
+    list.iter().find(|(k, _)| *k == kind).map_or(0, |(_, r)| *r)
 }
 
 /// Whether Aetherion confines a program with Landlock: true since v4.2.1
@@ -159,7 +172,12 @@ pub fn dropped() -> Vec<Kind> {
 
 /// The rights mask text for a kind kept (`rw-`).
 pub fn rights(kind: Kind) -> String {
-    let r = keep(kind);
+    rights_in(&KEEP, kind)
+}
+
+/// The rights mask text for a kind `list` keeps (`rw-`).
+pub fn rights_in(list: &[(Kind, u8)], kind: Kind) -> String {
+    let r = keep_in(list, kind);
     [(READ, 'r'), (WRITE, 'w'), (EXECUTE, 'x')].iter().map(|&(b, c)| if r & b != 0 { c } else { '-' }).collect()
 }
 
@@ -203,6 +221,16 @@ mod tests {
         let kept: Vec<Kind> = KEEP.iter().map(|(k, _)| *k).collect();
         assert_eq!(kept, [Kind::Volume, Kind::Net, Kind::Ntsync]);
         assert!(KEEP.iter().all(|(_, r)| r & EXECUTE == 0));
+        // Wine keeps the data volume too (its prefixes on /data), read and
+        // write only; nothing else differs.
+        assert_eq!(keep_in(&WINE_KEEP, Kind::DataVolume), READ | WRITE);
+        assert_eq!(rights_in(&WINE_KEEP, Kind::DataVolume), "rw-");
+        assert!(
+            Kind::RESTRICTABLE
+                .into_iter()
+                .filter(|k| *k != Kind::DataVolume)
+                .all(|k| keep_in(&WINE_KEEP, k) == keep(k))
+        );
         let rules = landlock_rules("/var/lib/virtue-compat/home", "/run/virtue-compat");
         assert_eq!(allowed(&rules, "/dev/ntsync"), Some(Access::Read));
         assert_eq!(allowed(&rules, "/dev/ntsyncx"), None);

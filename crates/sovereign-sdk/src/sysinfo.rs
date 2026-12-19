@@ -402,3 +402,43 @@ mod tests {
         assert_eq!(parse_loadavg("1 2 3").map(|l| l.threads), Some(0));
     }
 }
+
+/// A file system's size and free space, from `statvfs(3)`, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    /// Its size.
+    pub total: u64,
+    /// What an unprivileged process may still write.
+    pub available: u64,
+}
+
+impl Space {
+    /// From `statvfs` fields: `None` when the file system reports no
+    /// blocks at all (Aetherion v4.2.2's `statfs` gives only its type and
+    /// block size, draft PUI-47), so its free space is unknown.
+    pub fn from_blocks(frsize: u64, blocks: u64, available: u64) -> Option<Self> {
+        (frsize > 0 && blocks > 0)
+            .then(|| Self { total: blocks.saturating_mul(frsize), available: available.saturating_mul(frsize) })
+    }
+}
+
+/// The space of the file system holding `path`; `Ok(None)` when it does
+/// not say ([`Space::from_blocks`]).
+pub fn space(path: &std::path::Path) -> std::io::Result<Option<Space>> {
+    let s = rustix::fs::statvfs(path)?;
+    Ok(Space::from_blocks(s.f_frsize, s.f_blocks, s.f_bavail))
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn space_from_blocks_and_from_linux() {
+        assert_eq!(Space::from_blocks(4096, 0, 0), None, "Aetherion v4.2.2: no blocks reported");
+        assert_eq!(Space::from_blocks(0, 10, 10), None);
+        assert_eq!(Space::from_blocks(4096, 256, 64), Some(Space { total: 1 << 20, available: 1 << 18 }));
+        let s = space(std::path::Path::new("/")).expect("statvfs /").expect("Linux reports blocks");
+        assert!(s.total > 0 && s.available <= s.total);
+    }
+}

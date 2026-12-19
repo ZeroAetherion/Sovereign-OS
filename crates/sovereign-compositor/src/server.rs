@@ -13,11 +13,20 @@
 //!
 //! The server is generic over [`Pixels`], so tests and the smoke test's
 //! model run the same code with in-memory surfaces.
+//!
+//! Every version from [`MIN_VERSION`] on is served as it was: a request of
+//! a later version is a protocol error for a client that said an earlier
+//! one in its hello, and it never gets a later event (`Placed`,
+//! `Dismissed`: version 5), so Sovereign Browser v0.5.0 (version 4) and
+//! older clients see the protocol they were built for.
 
 use std::collections::BTreeMap;
 
 use sovereign_gfx::Rect;
 use sovereign_wire::{Area, Assembly, Event, MAX_DAMAGE, MIN_VERSION, Request, VERSION, paste_chunks};
+
+/// The first version with positioned popups.
+const POPUPS: u16 = 5;
 
 use crate::desktop::Desktop;
 
@@ -60,6 +69,8 @@ struct Win<P> {
     configured: Vec<(u32, u32)>,
     /// A surface of a configured size, taken at the next commit.
     next: Option<(P, u32, u32)>,
+    /// A positioned popup (version 5), not a window.
+    popup: bool,
 }
 
 struct Client<P> {
@@ -163,6 +174,7 @@ impl<P: Pixels> Server<P> {
             }
             c.name = Some(if name.is_empty() { format!("client {client}") } else { name });
             c.version = version;
+            desktop.report_places(client, version >= POPUPS);
             let (w, h) = desktop.size();
             c.out.push(Event::Welcome { version, width: w as u32, height: h as u32 });
             return Ok(());
@@ -195,8 +207,64 @@ impl<P: Pixels> Server<P> {
                 let did = desktop.create_window(client, id, &title, width, height);
                 c.windows.insert(
                     id,
-                    Win { id: did, width, height, surface: None, shown: false, configured: Vec::new(), next: None },
+                    Win {
+                        id: did,
+                        width,
+                        height,
+                        surface: None,
+                        shown: false,
+                        configured: Vec::new(),
+                        next: None,
+                        popup: false,
+                    },
                 );
+                Ok(())
+            }
+            Request::CreatePopup { id, parent, x, y, width, height, flags } => {
+                if c.version < POPUPS {
+                    return Err(format!("CreatePopup needs protocol {POPUPS} (the client said {})", c.version));
+                }
+                if c.windows.contains_key(&id) {
+                    return Err(format!("window {id} exists"));
+                }
+                if c.windows.len() >= MAX_WINDOWS {
+                    return Err(format!("more than {MAX_WINDOWS} windows and popups"));
+                }
+                let a = desktop.work_area();
+                if !(1..=a.w as u32).contains(&width) || !(1..=a.h as u32).contains(&height) {
+                    return Err(format!("popup size {width}x{height} (largest {}x{})", a.w, a.h));
+                }
+                let (sw, sh) = desktop.size();
+                let used: u64 = c.windows.values().map(|w| u64::from(w.width) * u64::from(w.height)).sum();
+                if used + u64::from(width) * u64::from(height) > MAX_SCREENS * sw as u64 * sh as u64 {
+                    return Err(format!("windows larger than {MAX_SCREENS} screens together"));
+                }
+                // A parent the user closed meanwhile: the popup is gone at once.
+                let Some(p) = c.windows.get(&parent) else {
+                    c.out.push(Event::Dismissed { id });
+                    return Ok(());
+                };
+                if !p.shown {
+                    return Err(format!("popup {id} on window {parent} before its first commit"));
+                }
+                match desktop.create_popup(client, id, p.id, (x, y), width, height, flags)? {
+                    Some(did) => {
+                        c.windows.insert(
+                            id,
+                            Win {
+                                id: did,
+                                width,
+                                height,
+                                surface: None,
+                                shown: false,
+                                configured: Vec::new(),
+                                next: None,
+                                popup: true,
+                            },
+                        );
+                    }
+                    None => c.out.push(Event::Dismissed { id }),
+                }
                 Ok(())
             }
             Request::Attach { id, width, height, stride: _ } => {
@@ -295,6 +363,9 @@ impl<P: Pixels> Server<P> {
                     return Err(format!("Resizable needs protocol 3 (the client said {})", c.version));
                 }
                 let Some(w) = c.windows.get(&id) else { return Ok(()) };
+                if w.popup {
+                    return Err(format!("{id} is a popup: only windows are resizable"));
+                }
                 if !(1..=w.width).contains(&min_width) || !(1..=w.height).contains(&min_height) {
                     return Err(format!("minimum {min_width}x{min_height} for a {}x{} window", w.width, w.height));
                 }
@@ -331,9 +402,12 @@ impl<P: Pixels> Server<P> {
         for (client, ev) in desktop.take_events() {
             let Some(c) = self.clients.get_mut(&client) else { continue };
             match ev {
-                Event::Closed { id } => {
+                Event::Closed { id } | Event::Dismissed { id } => {
                     c.windows.remove(&id);
                 }
+                // Version 5 events for clients that speak it only (the
+                // desktop reports places to those alone).
+                Event::Placed { .. } if c.version < POPUPS => continue,
                 Event::Configure { id, width, height, .. } => {
                     if let Some(w) = c.windows.get_mut(&id) {
                         if w.configured.len() >= MAX_CONFIGURES {
@@ -364,7 +438,7 @@ mod tests {
     use super::*;
     use crate::input::{Button, Input};
     use sovereign_gfx::Image;
-    use sovereign_wire::LaunchEntry;
+    use sovereign_wire::{LaunchEntry, popup};
 
     /// An in-memory surface.
     struct Mem(Image);
@@ -422,7 +496,8 @@ mod tests {
         assert_eq!(s.take_events(c), [Event::Done { id: 5, serial: 1 }]);
         let w = d.window_titled("W5").expect("shown");
         s.route(&mut d);
-        assert_eq!(s.take_events(c), [Event::Focus { id: 5, focused: true }]);
+        let (x, y) = (w.content.x, w.content.y);
+        assert_eq!(s.take_events(c), [Event::Focus { id: 5, focused: true }, Event::Placed { id: 5, x, y }]);
         let mut img = Image::new(1280, 800, 0);
         d.render(&mut img.canvas(), Rect::new(0, 0, 1280, 800));
         assert_eq!(img.pixel(w.content.x as u32 + 3, w.content.y as u32 + 3), Some(0xff12_3456));
@@ -647,5 +722,68 @@ mod tests {
         s.disconnect(&mut d, c);
         assert!(d.window_titled("W1").is_none() && d.menu_item_labeled("App").is_none());
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn popups_need_protocol_5_and_a_shown_parent() {
+        let mut d = Desktop::new(1280, 800);
+        let mut s = Server::<Mem>::new();
+        let c = hello(&mut s, &mut d);
+        let create = |id, parent, flags| Request::CreatePopup { id, parent, x: 4, y: 6, width: 30, height: 20, flags };
+        let attach = |id| Request::Attach { id, width: 30, height: 20, stride: 30 };
+        // Before its parent's first commit: a protocol error.
+        s.handle(&mut d, c, Request::CreateWindow { id: 1, title: "W1".into(), width: 40, height: 30 }, None)
+            .expect("create");
+        assert!(s.handle(&mut d, c, create(2, 1, popup::GRAB), None).is_err());
+        let mut d = Desktop::new(1280, 800);
+        let mut s = Server::<Mem>::new();
+        let c = hello(&mut s, &mut d);
+        window(&mut s, &mut d, c, 1, 0xff00_00ff);
+        s.route(&mut d);
+        s.take_events(c);
+        s.handle(&mut d, c, create(2, 1, popup::GRAB), None).expect("popup");
+        assert!(s.handle(&mut d, c, create(2, 1, 0), None).is_err(), "id in use");
+        assert!(s.handle(&mut d, c, create(3, 1, 0), None).is_ok());
+        let big = Request::CreatePopup { id: 9, parent: 1, x: 0, y: 0, width: 1281, height: 1, flags: 0 };
+        assert!(s.handle(&mut d, c, big, None).is_err(), "wider than the screen");
+        s.handle(&mut d, c, attach(2), Some(Mem(Image::new(30, 20, 0xff44_5566)))).expect("attach");
+        s.handle(&mut d, c, Request::Commit { id: 2, serial: 1, damage: vec![] }, None).expect("commit");
+        assert_eq!(s.take_events(c), [Event::Done { id: 2, serial: 1 }]);
+        let w = d.window_titled("W1").expect("open");
+        let (_, r) = d.popups()[0];
+        assert_eq!((r.x, r.y), (w.content.x + 4, w.content.y + 6));
+        let mut img = Image::new(1280, 800, 0);
+        d.render(&mut img.canvas(), Rect::new(0, 0, 1280, 800));
+        assert_eq!(img.pixel(r.x as u32 + 1, r.y as u32 + 1), Some(0xff44_5566));
+        s.route(&mut d);
+        assert!(s.take_events(c).contains(&Event::Placed { id: 2, x: r.x, y: r.y }));
+        assert!(
+            s.handle(&mut d, c, Request::Resizable { id: 2, min_width: 1, min_height: 1 }, None).is_err(),
+            "a popup is sized by its client"
+        );
+        // Escape dismisses the menu; its id is free again.
+        d.handle(Input::Key { code: crate::input::keys::ESC, pressed: true }, 0);
+        d.handle(Input::Key { code: crate::input::keys::ESC, pressed: false }, 0);
+        s.route(&mut d);
+        assert!(s.take_events(c).contains(&Event::Dismissed { id: 2 }));
+        s.handle(&mut d, c, create(2, 1, 0), None).expect("id free again");
+        // A parent the user closed: Dismissed at once.
+        s.handle(&mut d, c, create(7, 42, 0), None).expect("no error");
+        assert_eq!(s.take_events(c), [Event::Dismissed { id: 7 }]);
+    }
+
+    #[test]
+    fn old_clients_never_see_popups() {
+        let mut d = Desktop::new(1280, 800);
+        let mut s = Server::<Mem>::new();
+        let old = s.connect();
+        s.handle(&mut d, old, Request::Hello { version: 4, name: "browser".into() }, None).expect("v4 hello");
+        assert_eq!(s.take_events(old), [Event::Welcome { version: 4, width: 1280, height: 800 }]);
+        window(&mut s, &mut d, old, 1, 0);
+        s.route(&mut d);
+        let ev = s.take_events(old);
+        assert!(ev.iter().all(|e| !matches!(e, Event::Placed { .. } | Event::Dismissed { .. })), "{ev:?}");
+        let create = Request::CreatePopup { id: 2, parent: 1, x: 0, y: 0, width: 10, height: 10, flags: 0 };
+        assert!(s.handle(&mut d, old, create, None).is_err());
     }
 }

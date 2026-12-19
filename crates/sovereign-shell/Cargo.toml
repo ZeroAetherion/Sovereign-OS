@@ -1,6 +1,6 @@
 [package]
 name = "sovereign-shell"
-description = "The Sovereign OS desktop shell: the compositor's first client (Apps menu entries, the Welcome and Notes windows)"
+description = "The Sovereign OS desktop shell: the compositor's first client (Apps menu entries, the Welcome and Notes windows, the question before a Windows program runs)"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -20,6 +20,9 @@ sovereign-wire.workspace = true
 sovereign-client.workspace = true
 sovereign-fs-ux.workspace = true
 sovereign-bridge.workspace = true
+virtue-compat.workspace = true
+cherub-blake3.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

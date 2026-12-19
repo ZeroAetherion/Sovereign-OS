@@ -8,7 +8,10 @@
 //! for a path) and `app.fs.browse` (granted to its parent, the shell,
 //! which calls it for the Apps menu's Files entry) on `/dev/aetherion-bus`.
 //! A dialog answers with the chosen path (result 0, the path as data) or
-//! `-ECANCELED`; the caller opens the path with its own rights.
+//! `-ECANCELED`; the caller opens the path with its own rights. A Windows
+//! program opened in the Files window is handed to the shell over
+//! `app.session.run_windows`, which asks the person and starts it: Files
+//! never starts a program itself (it is not on NT sync's line).
 //!
 //! It keeps the volume (READ, WRITE, EXECUTE: snapshots) and the `app`
 //! namespace of the kernel's capabilities and drops the rest. Ends when the
@@ -19,12 +22,13 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use sovereign_bridge::session::{self, RUN_WINDOWS};
 use sovereign_client::Connection;
 use sovereign_fs_ux::demo::HOME;
 use sovereign_fs_ux::files::{Files, NAME};
 use sovereign_fs_ux::fs::RealFs;
 use sovereign_fs_ux::intents::{self, BROWSE, OPEN, SAVE};
-use sovereign_sdk::bus::{Bus, Event, str_field};
+use sovereign_sdk::bus::{self, Bus, Event, str_field};
 use sovereign_sdk::caps::{self, Kind};
 use sovereign_sdk::poll::Poller;
 
@@ -123,6 +127,29 @@ fn deliver(bus: &Bus, files: &mut Files<RealFs>, token: u64, pid: u32, name: &st
     }
 }
 
+/// Hand the Windows programs the person opened to the shell.
+fn run_windows(bus: &Bus, files: &mut Files<RealFs>, tag: &mut u64) {
+    for path in files.take_runs() {
+        *tag += 1;
+        let call = bus::Command::Call { tag: *tag, name: RUN_WINDOWS.into(), fields: session::path_fields(&path) };
+        match bus.send(&call) {
+            Ok(()) => log!("{RUN_WINDOWS}: asked the shell to run {path}"),
+            Err(e) => log!("{RUN_WINDOWS}: {e}"),
+        }
+    }
+}
+
+/// What the shell answered.
+fn ran(result: i64) -> String {
+    match result {
+        0 => "started".into(),
+        session::RUN_WINDOWS_ASKED => "the shell asks the person first".into(),
+        r if r == -session::EPERM => "refused (not Files)".into(),
+        r if r == -session::EINVAL => "refused (not a Windows program)".into(),
+        r => format!("failed (errno {})", -r),
+    }
+}
+
 fn run(browse: Option<Option<String>>) -> Result<&'static str, String> {
     narrow();
     let mut conn = Connection::connect(Duration::from_secs(5))?;
@@ -144,6 +171,7 @@ fn run(browse: Option<Option<String>>) -> Result<&'static str, String> {
     conn.watch(&poller, 0)?;
     poller.add(&bus, 1).map_err(|e| format!("epoll: {e}"))?;
     flush(&mut conn, &mut files)?;
+    let mut tag = 0;
     loop {
         let ready = poller.wait(None).map_err(|e| format!("epoll: {e}"))?;
         if ready.contains(&0) {
@@ -153,11 +181,14 @@ fn run(browse: Option<Option<String>>) -> Result<&'static str, String> {
             }
         }
         while let Some(ev) = bus.recv().map_err(|e| format!("bus: {e}"))? {
-            if let Event::Delivery { token, pid, name, fields } = ev {
-                deliver(&bus, &mut files, token, pid, &name, &fields);
+            match ev {
+                Event::Delivery { token, pid, name, fields } => deliver(&bus, &mut files, token, pid, &name, &fields),
+                Event::Reply { result, .. } => log!("{RUN_WINDOWS}: {}", ran(result)),
+                _ => {}
             }
         }
         answer(&bus, &mut files);
+        run_windows(&bus, &mut files, &mut tag);
         for line in files.take_log() {
             log!("{line}");
         }

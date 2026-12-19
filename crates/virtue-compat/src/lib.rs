@@ -20,6 +20,10 @@
 //! - [`open`]: what `xdg-open` accepts;
 //! - [`probe`]: `compat-probe`, one check per tracked kernel item, each
 //!   `ok` or a gap named by its upstream issue;
+//! - [`pe`]: what a Windows program is, from its headers;
+//! - [`wine`]: the Wine profile of `run` (Phase 5 M2): a prefix per
+//!   program on the data volume (or the RAM root), its environment and
+//!   Landlock rules;
 //! - [`doctor`]: what is missing for a program to run, kernel gaps
 //!   included, each named by its upstream issue.
 //!
@@ -38,9 +42,11 @@ pub mod elf;
 pub mod env;
 pub mod layout;
 pub mod open;
+pub mod pe;
 pub mod probe;
 pub mod scope;
 pub mod vendor;
+pub mod wine;
 
 /// The Choir line programs log at start.
 pub const CHOIR: &str = "the Virtues (rank 5 of 9, Second Sphere)";

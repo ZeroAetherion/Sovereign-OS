@@ -23,6 +23,7 @@
 //! Enter chooses `dir/name` (an existing file asks first). Esc or closing
 //! the window cancels (`-ECANCELED`).
 
+use sovereign_bridge::session::is_exe_name;
 use sovereign_gfx::color::{Color, rgb};
 use sovereign_gfx::{Canvas, Damage, Font, Image, Rect};
 use sovereign_wire::{Area, Event, KeyState, PointerButton, Request, VERSION, mods};
@@ -267,6 +268,8 @@ pub struct Files<F: Fs> {
     out: Vec<Request>,
     log: Vec<String>,
     answers: Vec<(u64, Result<String, i64>)>,
+    /// Windows programs to run (`app.session.run_windows`), by path.
+    runs: Vec<String>,
     next_id: u32,
 }
 
@@ -300,6 +303,7 @@ impl<F: Fs> Files<F> {
             out: vec![Request::Hello { version: VERSION, name: NAME.into() }],
             log: Vec::new(),
             answers: Vec::new(),
+            runs: Vec::new(),
             next_id: BROWSER + 1,
         }
     }
@@ -332,6 +336,14 @@ impl<F: Fs> Files<F> {
     /// `(token, Err(-errno))`.
     pub fn take_answers(&mut self) -> Vec<(u64, Result<String, i64>)> {
         std::mem::take(&mut self.answers)
+    }
+
+    /// Windows programs the person opened (a double click or Enter on a
+    /// `.exe` whose file starts with `MZ`), by path, for
+    /// `app.session.run_windows`: the shell asks and starts them, Files
+    /// never does.
+    pub fn take_runs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.runs)
     }
 
     /// Log lines.
@@ -730,6 +742,16 @@ impl<F: Fs> Files<F> {
         }
         if v.kind != Kind::Browse {
             return self.act(i, Action::Choose);
+        }
+        if let Some(e) = v.selected().filter(|e| !e.dir && is_exe_name(&e.name)) {
+            let path = join(&v.dir, &e.name);
+            let mz = self.fs.head(&path, 2).is_ok_and(|h| h == b"MZ");
+            if mz {
+                self.log.push(format!("run {} (a Windows program)", e.name));
+                self.runs.push(path);
+            } else {
+                self.log.push(format!("{} is not a Windows program (no MZ header)", e.name));
+            }
         }
         self.redraw(i);
     }

@@ -2324,3 +2324,40 @@ exit code; `WNOWAIT` leaves it for a later `wait4`; a killed child reports
 `CLD_KILLED` and the signal; `P_PGID`, `P_ALL`, `ECHILD`, `EINVAL` for bad
 `idtype`/`options`. On the guest: Sovereign OS's `compat-probe` `waitid`
 row answers `ok`, and `bash -c 'cat /etc/hosts'` (brush) prints the file.
+
+## PUI-47: `statfs` reports no blocks, so no program can see free space (draft, not filed)
+
+**Status:** draft (2026-12-19), P2, found while wiring Phase 5 M2's Wine
+prefixes; not filed: it waits on the user's approval.
+
+**What happens.** `statfs` (137) and `fstatfs` (138) in `virtue-linux`
+(`crates/virtue-linux/src/syscalls.rs`, the `nr::STATFS | nr::FSTATFS` arm)
+fill only `f_type` (`0x48544541`), `f_bsize`, `f_namelen` (255) and
+`f_frsize`: `f_blocks`, `f_bfree`, `f_bavail`, `f_files` and `f_ffree` are
+0 for every file system, the RAM root and `/data` (SOVDATA) alike. `df`
+shows 0 bytes, and a program asking `statvfs` whether there is room sees a
+full disk.
+
+**Why it matters.** `virtue-compat run wine` puts a new Wine prefix (about
+150 MiB once `wineboot --init` filled it) on the encrypted `/data` only
+when `/data` has at least 256 MiB free (`virtue_compat::wine::DATA_MIN_FREE`),
+so a small data volume never fills up with a prefix. Without free-space
+figures it cannot tell, and every new prefix stays on the RAM root (gone
+at power-off) even on a large `/data` (logged `virtue-compat: /data does
+not report its free space (draft PUI-47): prefix NAME on the RAM root`).
+Installers (Wine's, Steam's) and package managers check free space the same
+way before they write.
+
+**Proposed change.** Fill the counts as Linux does, from the mounted
+volume: `f_blocks` = the volume's size in `f_frsize` units, `f_bfree` = its
+free blocks, `f_bavail` = `f_bfree` (no reserved blocks), `f_files` /
+`f_ffree` = object-table slots in use / free (or 0 / 0 if AetherionFS has
+no such limit), `f_fsid` per volume, `f_flags` with `ST_RDONLY` for a
+read-only mount; the RAM root reports its RAM-backed capacity.
+
+**Acceptance.** Host test: `statfs` on a volume of N blocks with M free
+answers `f_blocks` N and `f_bavail` M, both before and after a file of K
+blocks is written (M - K). On the guest: `df /data` (coreutils, in the
+`virtue-compat` tree) shows SOVDATA's size and free space; Sovereign OS's
+`sovereign_sdk::sysinfo::space("/data")` answers `Some`, and `virtue-compat
+run wine` places a new prefix on a 1 GiB `/data`.
