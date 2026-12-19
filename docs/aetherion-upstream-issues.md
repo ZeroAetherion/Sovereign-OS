@@ -125,6 +125,23 @@ gap, none failed, and brush starts external commands, natively and under
 which tokio survives (it falls back to `SIGCHLD`). Still open: PUI-16 (not
 filed).
 
+**Aetherion v4.3.1 (`710835b`, tag object `ab3801e`, pinned 2026-12-19)
+fixes PUI-47, PUI-48 and PUI-49**, each checked on the guest: `statfs`
+reports the volume's blocks (`stat -f /`: 163840 blocks, 38030 free;
+`5a71a0a`), an open but unlinked file maps `MAP_SHARED` and lives until its
+last close (all eight cases of Wine's USD remap pass; `e8bcd29`), and
+`/proc/self`, `/proc/PID/exe` and `cwd` are symbolic links to `lstat`
+(`realpath /proc/self/exe` resolves; `1b702d5`). The fix commits do not
+name the issues, so ZeroAetherion/Aetherion#41, #42 and #43 still read open
+on GitHub. With PUI-48 fixed, every Wine process starts, NT sync is in use
+(`wineserver` holds `/dev/ntsync` and hundreds of NT sync objects) and
+`wineboot --init` runs its setup programs, and the same boot found
+**PUI-50**: a `MAP_PRIVATE` file mapping is a copy taken at `mmap` time, so
+it never sees the file change afterwards; Wine 11's session memory depends
+on it, so no window class registers, `explorer.exe /desktop` never creates
+the desktop, `wineboot --init` leaves the prefix empty and no Windows
+program starts (drafted below, not filed).
+
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
@@ -174,6 +191,10 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
 | [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | **Fixed in v4.2.1** (`5160b84`; `landlock-scope` ok on the guest, `scope::LANDLOCK` on) | ZeroAetherion/Aetherion#39 (closed) |
 | [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | **Fixed in v4.2.2** (`6fba018`; found on v4.2.1); `compat-probe` `waitid` ok on the guest, brush runs external commands | ZeroAetherion/Aetherion#40 |
+| [PUI-47](#pui-47-statfs-reports-no-blocks-so-no-program-can-see-free-space-zeroaetherionaetherion41) | `statfs` reports no blocks, so no program can see free space | P2 | **Fixed in v4.3.1** (`5a71a0a`); `stat -f /` reports the volume's blocks on the guest | ZeroAetherion/Aetherion#41 (open on GitHub) |
+| [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (open on GitHub) |
+| [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (open on GitHub) |
+| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Open (draft, not filed)**; found on v4.3.1 | — |
 
 ---
 
@@ -2347,8 +2368,10 @@ shipped interface is `kernel/aetherion/docs/abi/aetherion-compat.md`.
 
 ## PUI-47: `statfs` reports no blocks, so no program can see free space (ZeroAetherion/Aetherion#41)
 
-**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#41 for v4.3.1,
-P2, found while wiring Phase 5 M2's Wine prefixes; still open in v4.3.0.
+**Status: fixed in v4.3.1** (`5a71a0a`, pinned 2026-12-19): `stat -f /`
+on the guest reports 163840 blocks of 4096 bytes, 38030 free. Filed
+2026-12-19 as ZeroAetherion/Aetherion#41 (still open on GitHub), P2, found
+while wiring Phase 5 M2's Wine prefixes.
 
 **What happens.** `statfs` (137) and `fstatfs` (138) in `virtue-linux`
 (`crates/virtue-linux/src/syscalls.rs`, the `nr::STATFS | nr::FSTATFS` arm)
@@ -2384,8 +2407,10 @@ run wine` places a new prefix on a 1 GiB `/data`.
 
 ## PUI-48: `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts (ZeroAetherion/Aetherion#42)
 
-**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#42 for v4.3.1,
-**P0 for Phase 5 M2** (Wine 11 on Aetherion), found by the first live boot
+**Status: fixed in v4.3.1** (`e8bcd29`, pinned 2026-12-19): on the guest
+`usdprobe` passes all eight cases and every Wine process starts (the next
+gap is PUI-50). Filed 2026-12-19 as ZeroAetherion/Aetherion#42 (still open
+on GitHub), **P0 for Phase 5 M2** (Wine 11 on Aetherion), found by the first live boot
 of Sovereign Wine `v0.1.0-m2a` on Aetherion v4.3.0. Sovereign Wine takes no
 workaround (the user's decision of 2026-12-19): the kernel fixes it.
 
@@ -2457,8 +2482,11 @@ and the two W^X test programs return 42, with wineserver holding
 
 ## PUI-49: `lstat` of `/proc/self`, `/proc/self/exe` and `/proc/self/cwd` reports no symbolic link (ZeroAetherion/Aetherion#43)
 
-**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#43 for v4.3.1,
-P2, found on the same Wine boot (Aetherion v4.3.0). Nothing is blocked
+**Status: fixed in v4.3.1** (`1b702d5`, pinned 2026-12-19): on the guest
+`ls -ld` shows `lrwxrwxrwx` for `/proc/self`, `/proc/self/exe` and
+`/proc/self/cwd`, and `realpath`/`readlink -f /proc/self/exe` print the
+program's path. Filed 2026-12-19 as ZeroAetherion/Aetherion#43 (still open
+on GitHub), P2, found on the same Wine boot (Aetherion v4.3.0). Nothing is blocked
 today: `virtue-compat` starts Wine by its full path.
 
 **What happens.** On Linux, `/proc/self`, `/proc/PID/exe`, `/proc/PID/cwd`
@@ -2505,3 +2533,104 @@ target's length as its size, `stat` of each its target, `readdir` and
 /proc/self/exe` print the program's path, `ls -ld /proc/self` shows
 `lrwxrwxrwx ... /proc/self -> PID`, and `wine` run by its bare name under
 `virtue-compat run wine` finds `ntdll.so`.
+
+## PUI-50: A `MAP_PRIVATE` file mapping never sees the file change, so Wine 11 registers no window class
+
+**Status:** open, **draft, not filed** (it waits on the user's approval),
+**P0 for Phase 5 M2** (Wine 11 on Aetherion). Found on 2026-12-19 by the
+first Wine boot on Aetherion v4.3.1 (`710835b`), once PUI-48's fix let every
+Wine process start. Sovereign Wine takes no workaround (the user's decision
+of 2026-12-19): the kernel fixes it.
+
+**What happens.** On Linux a private file mapping shares the file's page
+cache until the process writes a page (copy-on-write per page): a page it
+has not written shows the file as it is now, including changes made later
+through another process's `MAP_SHARED` mapping or by `write(2)`. On
+Aetherion a `MAP_PRIVATE` mapping is a copy taken at `mmap` time
+(`virtue-linux/src/syscalls.rs`, `mmap`): of the file's shared cache when
+one exists ("a private mapping of a cached file copies the cache",
+`shm_mmap(.., shared = false, ..)`), else of the file's bytes, read now
+(writable) or page by page from the personality's own handle (read-only,
+`map_file_backed`). None of them sees a later change. `privprobe` (a
+scratch probe, never committed: a file mapped `MAP_SHARED` by one process,
+`MAP_PRIVATE` by a forked one, which then waits while the first writes a
+marker at offset 4112, through its mapping or by `pwrite`, then reads its
+view), on the guest:
+
+| File | Private view | Changed by | Linux 6.18 (WSL2) | Aetherion v4.3.1 |
+|---|---|---|---|---|
+| unlinked | `PROT_READ \| PROT_WRITE` (Wine's read-only view) | the other process's `MAP_SHARED` | seen | **not seen** |
+| unlinked | `PROT_READ` | the other process's `MAP_SHARED` | seen | **not seen** |
+| unlinked | `PROT_READ` | `pwrite` | seen | **not seen** |
+| named | `PROT_READ \| PROT_WRITE` | the other process's `MAP_SHARED` | seen | **not seen** |
+| named | `PROT_READ` | the other process's `MAP_SHARED` | seen | **not seen** |
+| named | `PROT_READ` | `pwrite` | seen | **not seen** |
+
+**Why it matters.** Wine 11 keeps the window manager's shared state (the
+desktop, each thread's message queue, window classes) in one section,
+`\KernelObjects\__wine_session`: `wineserver` creates it as an unlinked
+temporary file, maps it `MAP_SHARED` read-write and writes each object into
+it (`server/mapping.c`, `set_session_mapping`, `alloc_shared_object`); every
+Wine process maps it once, read-only, at start (`dlls/win32u/winstation.c`,
+`shared_session_init`, `map_shared_session_block`) and then finds each new
+object in that view by offset and id. A read-only section view is mapped
+`MAP_PRIVATE` on Linux, on purpose (`dlls/ntdll/unix/virtual.c`,
+`map_file_into_view`: "changes to the file are not guaranteed to be visible
+in read-only MAP_PRIVATE mappings, but they are on Linux so we take
+advantage of it"). On Aetherion the view holds the section as it was when
+the process started, so every object `wineserver` creates later is missing:
+
+```
+002c:warn:winstation:find_shared_session_object Session object id doesn't match expected id 1
+002c:err:class:NtUserRegisterClassExWOW Failed to get shared session object for window class
+002c:err:win:get_desktop_window failed to create desktop window
+```
+
+No window class registers, `explorer.exe /desktop` never creates the desktop
+(it stays blocked, and each Wine process that needs the desktop starts
+another one: 80 to 100 of them per `wineboot`; under NT sync the objects held
+by `wineserver` reach its 1024-descriptor limit, then `c000011f`,
+`STATUS_TOO_MANY_OPENED_FILES`), setupapi's `InstallHinfSection` never
+completes, so `wineboot --init` exits 31 (under `virtue-compat run wine`) or
+53 (natively) with a 10.5 KB `system.reg` and an empty
+`C:\windows\system32`, and every Windows program then stops at `wine: could
+not load kernel32.dll, status c0000135` (exit 53): `hello64.exe`,
+`hello32.exe`, `wx64.exe` and `wx32.exe` alike. The same happens without NT
+sync and without the W^X opt-in (Wine started by the tree's brush, off the
+line), so neither is involved.
+
+**Proposed change.** A private mapping of a volume file shares the file's
+pages until the process writes one, as on Linux: a read fault maps the
+file's current page (the shared cache's when the file has one; a file
+without a cache gets one as soon as it is both privately mapped and
+changed, by `write`/`pwrite`/`ftruncate` or a `MAP_SHARED` mapping), and the
+first write to a page copies it for that process alone (later changes to
+the file no longer show in that page). Pages past the end of the file stay
+as Linux has them (`SIGBUS` beyond the last page). Executable private
+mappings (ELF segments) may keep today's behaviour if the kernel's W^X model
+needs it, as long as read-only and read-write data mappings follow the file.
+
+**Acceptance.** Host test: a file mapped `MAP_SHARED` by one process and
+`MAP_PRIVATE` (read-only, and read-write without writing) by another sees a
+change made afterwards through the shared mapping, by `pwrite` and by
+`ftruncate` growth, for a named and an unlinked file; a page the private
+mapping wrote keeps its own bytes; `munmap` and the last close release
+everything. On the guest: `privprobe` says `seen` for all six cases;
+`virtue-compat run wine --prefix P wineboot --init` exits 0 with a full
+prefix (`system.reg`, `C:\windows\system32` populated) and leaves no
+`explorer.exe` behind; `hello64.exe`, `hello32.exe`, `wx64.exe` and
+`wx32.exe` print their output (the last two 42).
+
+**Seen on the same boot, to re-check once PUI-50 is fixed** (each may be a
+consequence of the endless `explorer.exe` starts):
+
+- `wineserver` killed once by a general-protection fault (`vector 13 at rip
+  0x5555555a4eb5, addr 0x7fffbef7c000, error 0x0`), on the first run.
+- Two `explorer.exe` killed with `no room for the signal 7 frame at
+  0x7ffcfe00` / `signal 11 frame` (`vector 14`), and one by `SIGBUS` on an
+  instruction fetch (`vector 14 at rip 0x7fffbf7ae60b, error 0x14`), in the
+  run without the W^X opt-in.
+- `ENOSYS` (harmless so far): 190 `fsetxattr`, 191 `getxattr`, 193
+  `fgetxattr` (Wine's DOS attributes), 275 `splice`, besides 323
+  `userfaultfd`, 141 `setpriority`, 221 `fadvise64`, 195 `llistxattr` and
+  434 `pidfd_open`.

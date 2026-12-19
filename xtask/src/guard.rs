@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/aetherion` is pinned to `v4.3.0` (`0b6aa48`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to `v4.3.1` (`710835b`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -34,9 +34,9 @@ use crate::{Result, aetherion_dir, root};
 /// or a branch of `ZeroAetherion/Aetherion`, whose commit is pinned below.
 /// The version the kernel prints is its own `Cargo.toml`'s
 /// ([`crate::kernel::version`]).
-pub const AETHERION_PIN: &str = "v4.3.0";
+pub const AETHERION_PIN: &str = "v4.3.1";
 /// Its commit.
-pub const AETHERION_COMMIT: &str = "0b6aa48725d59e44f4c7e07c816d78151813d61c";
+pub const AETHERION_COMMIT: &str = "710835b2755c08b80cf60555f8efed73e41bec77";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 
