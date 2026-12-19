@@ -105,6 +105,34 @@ impl BlockDevice for FileDisk {
     }
 }
 
+/// Sovereign OS's release, as `/etc/os-release` and the console banner
+/// (`/etc/motd`) name it. Change it here when a phase moves on: both files
+/// are written from it, beside the kernel's version, which comes from the
+/// pinned submodule (`kernel::version`), so neither can go stale.
+pub const OS_VERSION: &str = "0.5.0";
+/// The phase the release belongs to (see `OS_VERSION`).
+pub const OS_PHASE: &str = "Phase 5";
+
+/// `"0.5.0 (Phase 5)"`.
+pub fn os_release_name() -> String {
+    format!("{OS_VERSION} ({OS_PHASE})")
+}
+
+/// `/etc/os-release` and `/etc/motd`, written from `OS_VERSION`, `OS_PHASE`
+/// and the pinned kernel's version.
+pub fn release_files() -> Vec<(String, Vec<u8>)> {
+    let name = os_release_name();
+    let os_release = format!(
+        "NAME=\"Sovereign OS\"\nID=sovereign\nVERSION_ID={OS_VERSION}\nVERSION=\"{name}\"\n\
+         PRETTY_NAME=\"Sovereign OS {name}\"\nHOME_URL=\"https://github.com/ZeroAetherion/Sovereign-OS\"\n"
+    );
+    let motd = format!(
+        "\n  Sovereign OS {name}\n  Aetherion {} framekernel, pure Rust user space (dominion-init, sovereign-sh)\n\n",
+        crate::kernel::version()
+    );
+    vec![("/etc/os-release".into(), os_release.into_bytes()), ("/etc/motd".into(), motd.into_bytes())]
+}
+
 /// Files from the repository's `rootfs/` directory: `(volume path, contents)`.
 fn static_files() -> Result<Vec<(String, Vec<u8>)>> {
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result {
@@ -164,6 +192,7 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
         (sovereign_bridge::session::OPEN_URL_CALLER.into(), read(&bins.xdg_open)?),
     ];
     files.extend(static_files()?);
+    files.extend(release_files());
     files.extend(crate::licence::image_files()?);
     // The demo home the file manager opens (`/home/user`).
     for (rel, bytes) in sovereign_fs_ux::demo::all_files() {
@@ -283,6 +312,27 @@ pub fn make(img: &Path, bins: &Binaries, extra: &[(String, Vec<u8>)]) -> Result 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_banner_names_this_release_and_the_pinned_kernel() {
+        let files = super::release_files();
+        let get = |p: &str| {
+            let (_, data) = files.iter().find(|(q, _)| q == p).expect("a generated file");
+            String::from_utf8(data.clone()).expect("UTF-8")
+        };
+        let motd = get("/etc/motd");
+        let kernel = crate::kernel::version();
+        assert!(kernel.starts_with("v4.") && kernel != "v?", "{kernel}");
+        assert!(motd.contains(&format!("Sovereign OS {}\n", super::os_release_name())), "{motd}");
+        assert!(motd.contains(&format!("Aetherion {kernel} framekernel")), "{motd}");
+        let os = get("/etc/os-release");
+        assert!(os.contains(&format!("PRETTY_NAME=\"Sovereign OS {}\"\n", super::os_release_name())), "{os}");
+        assert!(os.contains(&format!("VERSION_ID={}\n", super::OS_VERSION)), "{os}");
+        // Written by xtask alone: a static copy under rootfs/ would go stale.
+        for p in ["etc/motd", "etc/os-release"] {
+            assert!(!crate::root().join("rootfs").join(p).exists(), "rootfs/{p} is generated");
+        }
+    }
+
     use super::*;
 
     #[test]

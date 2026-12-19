@@ -646,7 +646,8 @@ fn smoke_steps(s: &mut Smoke) -> Result {
             line("sovereign-browser"),
         ],
     )?;
-    s.step("grep PRETTY /etc/os-release", &[line("PRETTY_NAME=\"Sovereign OS 0.4.0 (Phase 4)\"")])?;
+    let pretty = format!("PRETTY_NAME=\"Sovereign OS {}\"", crate::rootfs::os_release_name());
+    s.step("grep PRETTY /etc/os-release", &[line(&pretty)])?;
     licence_steps(s)?;
     compat_steps(s)?;
     probe_steps(s)?;

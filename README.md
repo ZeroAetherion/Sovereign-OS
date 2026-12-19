@@ -291,7 +291,7 @@ crates/        Sovereign OS user space (MPL-2.0; sovereign-sdk, sovereign-net an
                cherub-blake3 MIT OR Apache-2.0)
 xtask/         host build tool: kernel, rootfs, USB image, QEMU, CI (GPL-2.0-only, never shipped)
 kernel/        the Aetherion submodule, pinned read-only to a release tag
-rootfs/        static files for the root volume (Angel manifests, os-release, motd)
+rootfs/        static files for the root volume (Angel manifests; os-release and motd are written by xtask)
 boot/          Limine configuration for the USB image's EFI system partition
 docs/          upstream kernel issues
 licenses/      the MIT and Apache-2.0 texts of the SDK crates (LICENSE is MPL-2.0)

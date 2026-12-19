@@ -18,3 +18,8 @@ comes from pinned downloads (`xtask/src/compat.rs`). `resolv.conf` names
 the net angel's DNS stub on the kernel's loopback (`127.0.0.53`, UDP and
 TCP, since Aetherion v4.2.0's `AF_INET`, PUI-27), where the sinkhole and the
 blocklist apply to every program's lookups.
+
+`/etc/os-release` and `/etc/motd` (the console banner) are not here: xtask
+writes them (`rootfs::release_files`) from `rootfs::OS_VERSION` /
+`OS_PHASE` and the pinned kernel's version, so they always name the
+release and the Aetherion the image boots.
