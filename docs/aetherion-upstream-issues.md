@@ -2382,3 +2382,127 @@ blocks is written (M - K). On the guest: `df /data` (coreutils, in the
 `virtue-compat` tree) shows SOVDATA's size and free space; Sovereign OS's
 `sovereign_sdk::sysinfo::space("/data")` answers `Some`, and `virtue-compat
 run wine` places a new prefix on a 1 GiB `/data`.
+
+## PUI-48: `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts (draft, not filed)
+
+**Status:** draft (2026-12-19), **P0 for Phase 5 M2** (Wine 11 on Aetherion),
+found by the first live boot of Sovereign Wine `v0.1.0-m2a` on Aetherion
+v4.3.0; not filed: it waits on the user's approval. Sovereign Wine takes no
+workaround (the user's decision of 2026-12-19): the kernel fixes it.
+
+**What happens.** A process opens a regular file on the volume, unlinks it
+and keeps the descriptor (the usual "anonymous temporary file"). `read`,
+`write`, `fstat` and `ftruncate` on it work, but `mmap(..., MAP_SHARED, fd,
+0)` answers `ENOENT`. A shared mapping goes through the file's shared cache,
+and `cache_for` (`crates/virtue-linux/src/shm.rs`, line 466) builds that cache
+with a **second open of the file by its path** (`FsJob::Open { path, flags:
+RDWR, .. }`) for the personality's own read-write handle. An unlinked file
+has no path, so the job fails and `mmap` returns its `ENOENT`. If another file
+had been created at that path since, that file would be opened instead (a
+cache of the wrong object). The read-only private path already handles this:
+`map_file_backed` (`syscalls.rs`) checks that the object at the path is still
+the descriptor's (`st.obj != obj`) and otherwise copies through the descriptor.
+
+**Why it matters.** wineserver backs every section (`NtCreateSection`, the
+user shared data page, every mapped image's shared part) with a file it makes
+in its server directory, grows and then unlinks at once (`server/mapping.c`
+`create_temp_file`), and passes the descriptor to its clients. The first thing
+every Wine process does (`dlls/ntdll/unix/virtual.c`
+`virtual_map_user_shared_data`) is `mmap(0x7ffe0000, 4096, PROT_READ,
+MAP_SHARED | MAP_FIXED, fd, 0)` of the USD section. On Aetherion that fails,
+so `wineboot --init` and every program stop before their first instruction.
+With `WINEDEBUG=err+all` natively: `0024:err:virtual:virtual_map_user_shared_data
+failed to remap the process USD: 0`. Under `virtue-compat run wine` on
+v4.3.0 (Intel VT-d, 4 GiB), the 64-bit and 32-bit test programs and both
+W^X test programs exit silently, and `wineboot --init` fails with exit
+status 1. Because no client gets far enough to create a sync object, NT sync
+(`/dev/ntsync`) and the W^X opt-in (kind 15, PUI-42) cannot be shown working
+in Wine until this is fixed.
+
+**Reproducer** (`usdprobe`, a static musl C program, kept outside the
+repository: create a 4 KiB file in a directory, write a marker, then map it
+in each of these ways):
+
+| Case | Linux 6.18 | Aetherion v4.3.0 |
+|---|---|---|
+| shared, file still linked, anywhere | ok | ok |
+| shared, unlinked, anywhere | ok | `ENOENT` |
+| shared, unlinked, `MAP_FIXED` at `0x7ffe0000` (empty) | ok | `ENOENT` |
+| anonymous rw at `0x7ffe0000` | ok | ok |
+| shared, unlinked, `MAP_FIXED` over that anonymous mapping | ok | `ENOENT` |
+| `PROT_NONE` reservation at `0x7ffe0000` | ok | ok |
+| shared, unlinked, `MAP_FIXED` over the reservation | ok | `ENOENT` |
+| shared, unlinked, `MAP_FIXED` over a high reservation | ok | `ENOENT` |
+
+**Proposed change.** Build the shared cache from the descriptor's own
+object rather than its path: the personality takes its read-write handle
+from the open file description (a duplicate of its volume capability, or a
+reopen by object id), never through a name. A description opened read-only
+keeps `MAP_SHARED` with `PROT_WRITE` refused with `EACCES`, as Linux does.
+The cache then lives as long as its mappings, even after the last name and
+the last descriptor are gone, and its write-back goes to that object (whose
+blocks are freed when the last holder drops it). The same rule for every
+path-based reopen in the personality: `memfd`s already work; a hard-linked
+file whose first name was removed (`FEATURE_HARDLINK`) must map too.
+
+**Acceptance.** Host tests: a file opened, unlinked and mapped `MAP_SHARED`
+reads its bytes; a write through the mapping is seen by `pread` on the
+descriptor and by a second process mapping the descriptor passed over
+`SCM_RIGHTS`; the cache survives `close` of the last descriptor while it is
+mapped; a new file created at the old path is not the one mapped; a
+read-only descriptor refuses `PROT_WRITE`. On the guest: every `usdprobe`
+row `ok`; under Sovereign OS `virtue-compat run wine`, `wineboot --init`
+makes the prefix, the 64-bit and 32-bit `hello` programs print their line,
+and the two W^X test programs return 42, with wineserver holding
+`/dev/ntsync` (`/proc/PID/fd`).
+
+## PUI-49: `lstat` of `/proc/self`, `/proc/self/exe` and `/proc/self/cwd` reports no symbolic link (draft, not filed)
+
+**Status:** draft (2026-12-19), P2, found on the same Wine boot (Aetherion
+v4.3.0); not filed: it waits on the user's approval. Nothing is blocked
+today: `virtue-compat` starts Wine by its full path.
+
+**What happens.** On Linux, `/proc/self`, `/proc/PID/exe`, `/proc/PID/cwd`
+and `/proc/PID/fd/N` are symbolic links to `lstat`. In `virtue-linux` only
+`fd/N` is: `procfs::lookup` (`crates/virtue-linux/src/procfs.rs`, from line
+228) answers `/proc/self` as a directory (it opens as one), `exe` as a
+regular file carrying its target's inode and size, and `cwd` as a directory.
+`readdir` already lists all three as links (lines 72 and 161) and `readlink`
+resolves them (`/proc/self` -> the pid, `exe` -> the program's path), so the
+answers disagree. On the guest:
+
+```
+readlink /proc/self/exe:    /usr/lib/virtue-compat/bin/arch
+readlink -f /proc/self/exe: /proc/self/exe
+realpath /proc/self/exe:    /proc/self/exe
+readlink /proc/self:        56
+drwxr-xr-x 1 root root        0 Jan  1  1970 /proc/self
+-rwxr-xr-x 1 root root 13681760 Jan  1  1970 /proc/self/exe
+```
+
+(uutils coreutils 0.13.0, the tree's `ls`; Linux answers the target for both
+`readlink -f` and `realpath`, and `lrwxrwxrwx` for both lines of `ls -l`.)
+
+**Why it matters.** Every resolver that decides with `lstat` whether a
+component is a link (uutils' `realpath`/`readlink -f`, Rust's own path
+walkers, `find -L`, Python's `os.path.realpath`) leaves `/proc/self/exe`
+unresolved, so a program that finds its own directory that way finds
+`/proc/self`. Wine's loader looks for `ntdll.so` beside its real path; on
+Aetherion it falls back to `argv[0]`, so `wine` started by a bare name from
+`PATH` fails with `wine: could not load ntdll.so: (null)` (by its full path it
+works). Node, Bun and Electron-style launchers locate their resources the same
+way.
+
+**Proposed change.** `lookup` with no-follow semantics (`lstat`,
+`fstatat(AT_SYMLINK_NOFOLLOW)`, `statx` with it) answers `S_IFLNK` (`0777`,
+size = the target's length, as Linux) for `/proc/self`, `/proc/thread-self` if
+served, and `/proc/PID/{exe,cwd,root}`; `stat` (following) keeps answering the
+target's metadata (a directory for `self` and `cwd`, the program's file for
+`exe`). Opening through them is unchanged.
+
+**Acceptance.** Host test: `lstat` of each answers `S_IFLNK` with the
+target's length as its size, `stat` of each its target, `readdir` and
+`lstat` agree. On the guest: `readlink -f /proc/self/exe` and `realpath
+/proc/self/exe` print the program's path, `ls -ld /proc/self` shows
+`lrwxrwxrwx ... /proc/self -> PID`, and `wine` run by its bare name under
+`virtue-compat run wine` finds `ntdll.so`.
