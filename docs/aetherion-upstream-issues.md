@@ -131,16 +131,15 @@ reports the volume's blocks (`stat -f /`: 163840 blocks, 38030 free;
 `5a71a0a`), an open but unlinked file maps `MAP_SHARED` and lives until its
 last close (all eight cases of Wine's USD remap pass; `e8bcd29`), and
 `/proc/self`, `/proc/PID/exe` and `cwd` are symbolic links to `lstat`
-(`realpath /proc/self/exe` resolves; `1b702d5`). The fix commits do not
-name the issues, so ZeroAetherion/Aetherion#41, #42 and #43 still read open
-on GitHub. With PUI-48 fixed, every Wine process starts, NT sync is in use
+(`realpath /proc/self/exe` resolves; `1b702d5`). ZeroAetherion/Aetherion#41,
+#42 and #43 were closed on 2026-12-19 with the guest's results. With PUI-48 fixed, every Wine process starts, NT sync is in use
 (`wineserver` holds `/dev/ntsync` and hundreds of NT sync objects) and
 `wineboot --init` runs its setup programs, and the same boot found
 **PUI-50**: a `MAP_PRIVATE` file mapping is a copy taken at `mmap` time, so
 it never sees the file change afterwards; Wine 11's session memory depends
 on it, so no window class registers, `explorer.exe /desktop` never creates
 the desktop, `wineboot --init` leaves the prefix empty and no Windows
-program starts (drafted below, not filed).
+program starts (filed 2026-12-19 as ZeroAetherion/Aetherion#44 for v4.3.2).
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -191,10 +190,10 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-38](#pui-38-f_getlk-never-reports-f_unlck-so-sqlite-wal-databases-never-open) | `F_GETLK` never reports `F_UNLCK` (record locks are accepted and ignored): SQLite WAL databases never open, so Sovereign Browser's `localStorage` stalls every page that uses it (claude.ai) | **P0** | **Fixed in v4.2.0** (`db7c799`; filed for v4.1.1, never cut); `getlk-unlocked`, `lock-conflict` ok on the guest | [#38](https://github.com/ZeroAetherion/Aetherion/issues/38) (closed) |
 | [PUI-39](#pui-39-prctlpr_set_no_new_privs-answers-einval-so-no-landlock-user-can-restrict-itself) | `prctl(PR_SET_NO_NEW_PRIVS)` answers `EINVAL`: every Landlock user sets it before `landlock_restrict_self`, so none can confine itself | **P1** | **Fixed in v4.2.1** (`5160b84`; `landlock-scope` ok on the guest, `scope::LANDLOCK` on) | ZeroAetherion/Aetherion#39 (closed) |
 | [PUI-40](#pui-40-waitid-is-enosys-so-brush-runs-no-external-command) | `waitid` is `ENOSYS`, so brush (the `bash` Claude Code runs commands with) starts no external command | **P0** | **Fixed in v4.2.2** (`6fba018`; found on v4.2.1); `compat-probe` `waitid` ok on the guest, brush runs external commands | ZeroAetherion/Aetherion#40 |
-| [PUI-47](#pui-47-statfs-reports-no-blocks-so-no-program-can-see-free-space-zeroaetherionaetherion41) | `statfs` reports no blocks, so no program can see free space | P2 | **Fixed in v4.3.1** (`5a71a0a`); `stat -f /` reports the volume's blocks on the guest | ZeroAetherion/Aetherion#41 (open on GitHub) |
-| [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (open on GitHub) |
-| [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (open on GitHub) |
-| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Open (draft, not filed)**; found on v4.3.1 | — |
+| [PUI-47](#pui-47-statfs-reports-no-blocks-so-no-program-can-see-free-space-zeroaetherionaetherion41) | `statfs` reports no blocks, so no program can see free space | P2 | **Fixed in v4.3.1** (`5a71a0a`); `stat -f /` reports the volume's blocks on the guest | ZeroAetherion/Aetherion#41 (closed) |
+| [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (closed) |
+| [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (closed) |
+| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Open**, filed for v4.3.2; found on v4.3.1 | ZeroAetherion/Aetherion#44 |
 
 ---
 
@@ -2370,7 +2369,7 @@ shipped interface is `kernel/aetherion/docs/abi/aetherion-compat.md`.
 
 **Status: fixed in v4.3.1** (`5a71a0a`, pinned 2026-12-19): `stat -f /`
 on the guest reports 163840 blocks of 4096 bytes, 38030 free. Filed
-2026-12-19 as ZeroAetherion/Aetherion#41 (still open on GitHub), P2, found
+2026-12-19 as ZeroAetherion/Aetherion#41 (closed 2026-12-19), P2, found
 while wiring Phase 5 M2's Wine prefixes.
 
 **What happens.** `statfs` (137) and `fstatfs` (138) in `virtue-linux`
@@ -2409,8 +2408,8 @@ run wine` places a new prefix on a 1 GiB `/data`.
 
 **Status: fixed in v4.3.1** (`e8bcd29`, pinned 2026-12-19): on the guest
 `usdprobe` passes all eight cases and every Wine process starts (the next
-gap is PUI-50). Filed 2026-12-19 as ZeroAetherion/Aetherion#42 (still open
-on GitHub), **P0 for Phase 5 M2** (Wine 11 on Aetherion), found by the first live boot
+gap is PUI-50). Filed 2026-12-19 as ZeroAetherion/Aetherion#42 (closed
+2026-12-19), **P0 for Phase 5 M2** (Wine 11 on Aetherion), found by the first live boot
 of Sovereign Wine `v0.1.0-m2a` on Aetherion v4.3.0. Sovereign Wine takes no
 workaround (the user's decision of 2026-12-19): the kernel fixes it.
 
@@ -2485,8 +2484,8 @@ and the two W^X test programs return 42, with wineserver holding
 **Status: fixed in v4.3.1** (`1b702d5`, pinned 2026-12-19): on the guest
 `ls -ld` shows `lrwxrwxrwx` for `/proc/self`, `/proc/self/exe` and
 `/proc/self/cwd`, and `realpath`/`readlink -f /proc/self/exe` print the
-program's path. Filed 2026-12-19 as ZeroAetherion/Aetherion#43 (still open
-on GitHub), P2, found on the same Wine boot (Aetherion v4.3.0). Nothing is blocked
+program's path. Filed 2026-12-19 as ZeroAetherion/Aetherion#43 (closed
+2026-12-19), P2, found on the same Wine boot (Aetherion v4.3.0). Nothing is blocked
 today: `virtue-compat` starts Wine by its full path.
 
 **What happens.** On Linux, `/proc/self`, `/proc/PID/exe`, `/proc/PID/cwd`
@@ -2534,9 +2533,9 @@ target's length as its size, `stat` of each its target, `readdir` and
 `lrwxrwxrwx ... /proc/self -> PID`, and `wine` run by its bare name under
 `virtue-compat run wine` finds `ntdll.so`.
 
-## PUI-50: A `MAP_PRIVATE` file mapping never sees the file change, so Wine 11 registers no window class
+## PUI-50: A `MAP_PRIVATE` file mapping never sees the file change, so Wine 11 registers no window class (ZeroAetherion/Aetherion#44)
 
-**Status:** open, **draft, not filed** (it waits on the user's approval),
+**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#44 for v4.3.2,
 **P0 for Phase 5 M2** (Wine 11 on Aetherion). Found on 2026-12-19 by the
 first Wine boot on Aetherion v4.3.1 (`710835b`), once PUI-48's fix let every
 Wine process start. Sovereign Wine takes no workaround (the user's decision
