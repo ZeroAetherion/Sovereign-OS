@@ -100,14 +100,15 @@ fn run() -> Result<(), String> {
         log!("{line}");
     }
     let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("SOVEREIGN_TERMINAL", "1")];
-    // NT sync (`/dev/ntsync`) goes on to the shell alone, on its way to
-    // `virtue-compat` (Wine); a link's `xdg-open` holds none.
-    if let Err(e) = caps::ntsync::close() {
-        log!("warning: cannot scope NT sync for children: {e}");
+    // NT sync (`/dev/ntsync`) and the W^X opt-in (kind 15) go on to the
+    // shell alone, on their way to `virtue-compat` (Wine); a link's
+    // `xdg-open` holds neither.
+    if let Err(e) = caps::line::close() {
+        log!("warning: cannot scope NT sync and the W^X opt-in for children: {e}");
     }
-    let (spawned, scoped) = caps::ntsync::spawn(SHELL, || pty::spawn(SHELL, &[], &env, size));
+    let (spawned, scoped) = caps::line::spawn(SHELL, || pty::spawn(SHELL, &[], &env, size));
     if let Err(e) = scoped {
-        log!("warning: NT sync scope around {SHELL}: {e}");
+        log!("warning: NT sync and W^X opt-in scope around {SHELL}: {e}");
     }
     let (pty, mut child) = spawned.map_err(|e| format!("{SHELL} on a pty: {e}"))?;
     log!("started {SHELL} (pid {}) on {}, {}x{}", child.id(), pty.path(), size.cols, size.rows);

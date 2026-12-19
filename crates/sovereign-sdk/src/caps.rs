@@ -6,7 +6,8 @@
 //! boot stick's record files, `docs/abi/aetherion-logs.md`), is Aetherion
 //! v4.1's; kinds 12-14 ([`Kind::InetProvider`], [`Kind::KernelLog`],
 //! [`Kind::DataVolume`]) and directory scopes ([`Cap::dir_scope`]) are
-//! v4.2's.
+//! v4.2's, and kind 15 ([`Kind::WxCompat`], the W^X compatibility opt-in
+//! Wine needs, `docs/abi/aetherion-compat.md`) is v4.3's.
 //!
 //! On any other kernel every call fails (`EINVAL`): [`supported`] says
 //! whether the scopes exist.
@@ -14,7 +15,9 @@
 use std::fmt;
 use std::io;
 
+pub mod line;
 pub mod ntsync;
+pub mod wx;
 
 use crate::sys::aetherion as sys;
 
@@ -60,13 +63,18 @@ pub enum Kind {
     /// one); EXECUTE: its directory snapshots and unlocking an encrypted one
     /// (`docs/abi/aetherion-data.md`).
     DataVolume,
+    /// EXECUTE: `prctl(PR_AETHERION_WX, ENABLE)`, private writable and
+    /// executable mappings (Aetherion v4.3.0, PUI-42). Never in a default
+    /// child scope: a child holds it only when its parent's scope names it
+    /// ([`wx`]).
+    WxCompat,
     /// Calling one bus intent.
     Intent,
 }
 
 impl Kind {
     /// Every kind `RESTRICT` takes (all but [`Kind::Intent`]).
-    pub const RESTRICTABLE: [Self; 14] = [
+    pub const RESTRICTABLE: [Self; 15] = [
         Self::Volume,
         Self::Gpu,
         Self::Ntsync,
@@ -81,6 +89,7 @@ impl Kind {
         Self::InetProvider,
         Self::KernelLog,
         Self::DataVolume,
+        Self::WxCompat,
     ];
 
     /// The ABI's number.
@@ -100,6 +109,7 @@ impl Kind {
             Self::InetProvider => 12,
             Self::KernelLog => 13,
             Self::DataVolume => 14,
+            Self::WxCompat => 15,
             Self::Intent => 16,
         }
     }
@@ -126,6 +136,7 @@ impl Kind {
             Self::InetProvider => "inet-provider",
             Self::KernelLog => "kernel-log",
             Self::DataVolume => "data-volume",
+            Self::WxCompat => "wx-compat",
             Self::Intent => "intent",
         }
     }
@@ -224,8 +235,9 @@ mod tests {
         assert_eq!(Kind::from_code(12), Some(Kind::InetProvider));
         assert_eq!(Kind::from_code(13), Some(Kind::KernelLog));
         assert_eq!(Kind::from_code(14), Some(Kind::DataVolume));
-        assert_eq!(Kind::from_code(15), None);
-        assert_eq!(Kind::RESTRICTABLE.map(Kind::code), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(Kind::from_code(15), Some(Kind::WxCompat));
+        assert_eq!(Kind::from_code(17), None);
+        assert_eq!(Kind::RESTRICTABLE.map(Kind::code), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
         let mut e = [0u8; 16];
         e[0] = 8;
         e[4] = 5;

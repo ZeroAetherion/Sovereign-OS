@@ -77,13 +77,15 @@ pub const INET_PROVIDERS: [&str; 1] = ["gabriel-net"];
 /// The capability kinds init closes in its child scope at start and opens
 /// only around the fork of a program allowed them ([`child_scope`]): the
 /// boot stick's record files, the `/dev/aetherion-inet` provider role, the
-/// kernel log and NT synchronization (`/dev/ntsync`, which only the line
-/// to `virtue-compat` carries: [`ntsync_scope`]).
-pub const GATED: [sovereign_sdk::caps::Kind; 4] = [
+/// kernel log, NT synchronization (`/dev/ntsync`) and the W^X opt-in
+/// (Aetherion v4.3.0's kind 15), which only the line to `virtue-compat`
+/// carries ([`ntsync_scope`], [`wx_scope`]).
+pub const GATED: [sovereign_sdk::caps::Kind; 5] = [
     sovereign_sdk::caps::Kind::Logs,
     sovereign_sdk::caps::Kind::InetProvider,
     sovereign_sdk::caps::Kind::KernelLog,
     sovereign_sdk::caps::Kind::Ntsync,
+    sovereign_sdk::caps::Kind::WxCompat,
 ];
 
 /// What a child of init may hold of a [`GATED`] kind (its child scope at
@@ -95,6 +97,7 @@ pub fn child_scope(kind: sovereign_sdk::caps::Kind, angel: Option<&str>) -> u8 {
         Kind::KernelLog => kernel_log_scope(angel),
         Kind::InetProvider => inet_provider_scope(angel),
         Kind::Ntsync => ntsync_scope(angel),
+        Kind::WxCompat => wx_scope(angel),
         _ => 0,
     }
 }
@@ -107,6 +110,19 @@ pub fn ntsync_scope(angel: Option<&str>) -> u8 {
     use sovereign_sdk::caps::{READ, WRITE};
     match angel {
         None => READ | WRITE,
+        Some(_) => 0,
+    }
+}
+
+/// The `WxCompat` rights (kind 15, `prctl(PR_AETHERION_WX)`) a child of
+/// init may hold: EXECUTE for a session (on
+/// [`sovereign_sdk::caps::wx::LINE`], which carries it down to
+/// `virtue-compat run wine`), nothing for an Angel. The kernel never puts
+/// kind 15 in a default child scope; init names it for the session's fork
+/// alone.
+pub fn wx_scope(angel: Option<&str>) -> u8 {
+    match angel {
+        None => sovereign_sdk::caps::EXECUTE,
         Some(_) => 0,
     }
 }
@@ -438,9 +454,21 @@ mod tests {
     }
 
     #[test]
+    fn wx_opt_in_only_down_the_line_to_virtue_compat() {
+        use sovereign_sdk::caps::{EXECUTE, Kind, wx};
+        for s in [Session::Desktop, Session::Console] {
+            assert!(wx::LINE.contains(&s.program().path), "{s:?}");
+        }
+        assert_eq!(child_scope(Kind::WxCompat, None), EXECUTE);
+        for angel in ["gabriel-net", "uriel-index", "raphael-flight", ""] {
+            assert_eq!(child_scope(Kind::WxCompat, Some(angel)), 0, "{angel}");
+        }
+    }
+
+    #[test]
     fn gated_kinds_open_only_for_their_angels() {
         use sovereign_sdk::caps::{EXECUTE, Kind, READ, WRITE};
-        assert_eq!(GATED.map(Kind::code), [11, 12, 13, 3]);
+        assert_eq!(GATED.map(Kind::code), [11, 12, 13, 3, 15]);
         assert_eq!(child_scope(Kind::KernelLog, Some("raphael-flight")), READ);
         assert_eq!(child_scope(Kind::Logs, Some("raphael-flight")), READ | WRITE);
         assert_eq!(child_scope(Kind::InetProvider, Some("gabriel-net")), EXECUTE);

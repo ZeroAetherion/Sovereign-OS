@@ -32,13 +32,21 @@ pub const KEEP: [(Kind, u8); 3] = [
     (Kind::Ntsync, READ | WRITE),
 ];
 
-/// What `run wine` keeps: [`KEEP`] and the data volume. On Aetherion a
-/// file under `/data` is reached through the data volume's capability
-/// (kind 14, `DataVolume`), not the root's `Volume`, so a Wine prefix on
-/// `/data` needs it; Landlock ([`crate::wine::landlock_rules`]) narrows it
-/// to the prefixes. No other program keeps it: no sign-in token reaches the
-/// stick (decision D3).
-pub const WINE_KEEP: [(Kind, u8); 4] = [KEEP[0], KEEP[1], KEEP[2], (Kind::DataVolume, READ | WRITE)];
+/// What `run wine` keeps: [`KEEP`], the data volume and the W^X opt-in.
+///
+/// * On Aetherion a file under `/data` is reached through the data
+///   volume's capability (kind 14, `DataVolume`), not the root's `Volume`,
+///   so a Wine prefix on `/data` needs it; Landlock
+///   ([`crate::wine::landlock_rules`]) narrows it to the prefixes. No other
+///   program keeps it: no sign-in token reaches the stick (decision D3).
+/// * Kind 15 (`WxCompat`, EXECUTE; Aetherion v4.3.0, PUI-42, decision
+///   D-W1) lets Wine's processes map private memory writable and
+///   executable (`prctl(PR_AETHERION_WX, ENABLE)`): its WoW64 thunks and
+///   the JITs of the programs it runs. `narrow` names it in the child
+///   scope too (no default scope carries it), so Wine and everything it
+///   starts hold it; plain `run` (`claude`) drops it for good.
+pub const WINE_KEEP: [(Kind, u8); 5] =
+    [KEEP[0], KEEP[1], KEEP[2], (Kind::DataVolume, READ | WRITE), (Kind::WxCompat, EXECUTE)];
 
 /// The rights a program keeps of `kind` (0: none).
 pub fn keep(kind: Kind) -> u8 {
@@ -202,6 +210,7 @@ mod tests {
             Kind::InetProvider,
             Kind::KernelLog,
             Kind::DataVolume,
+            Kind::WxCompat,
         ] {
             assert_eq!(keep(k), 0, "{k:?}");
             assert!(dropped().contains(&k));
@@ -222,18 +231,36 @@ mod tests {
         assert_eq!(kept, [Kind::Volume, Kind::Net, Kind::Ntsync]);
         assert!(KEEP.iter().all(|(_, r)| r & EXECUTE == 0));
         // Wine keeps the data volume too (its prefixes on /data), read and
-        // write only; nothing else differs.
+        // write only, and the W^X opt-in (EXECUTE); nothing else differs.
         assert_eq!(keep_in(&WINE_KEEP, Kind::DataVolume), READ | WRITE);
         assert_eq!(rights_in(&WINE_KEEP, Kind::DataVolume), "rw-");
+        assert_eq!(keep_in(&WINE_KEEP, Kind::WxCompat), EXECUTE);
+        assert_eq!(rights_in(&WINE_KEEP, Kind::WxCompat), "--x");
         assert!(
             Kind::RESTRICTABLE
                 .into_iter()
-                .filter(|k| *k != Kind::DataVolume)
+                .filter(|k| !matches!(k, Kind::DataVolume | Kind::WxCompat))
                 .all(|k| keep_in(&WINE_KEEP, k) == keep(k))
         );
         let rules = landlock_rules("/var/lib/virtue-compat/home", "/run/virtue-compat");
         assert_eq!(allowed(&rules, "/dev/ntsync"), Some(Access::Read));
         assert_eq!(allowed(&rules, "/dev/ntsyncx"), None);
+    }
+
+    /// The W^X opt-in (kind 15) reaches `run wine` alone: plain `run`
+    /// (every installed CLI, `claude` among them) drops it, and `claude`'s
+    /// wrapper is not even on its line.
+    #[test]
+    fn wx_opt_in_only_for_wine() {
+        use sovereign_sdk::caps::wx;
+        assert_eq!(keep(Kind::WxCompat), 0);
+        assert_eq!(rights(Kind::WxCompat), "---");
+        assert!(dropped().contains(&Kind::WxCompat));
+        assert_eq!(keep_in(&WINE_KEEP, Kind::WxCompat), EXECUTE);
+        assert_eq!(wx::rights("/bin/virtue-compat"), EXECUTE);
+        assert_eq!(wx::rights("/bin/claude"), 0);
+        // Wine's list is the only one naming it.
+        assert!(KEEP.iter().all(|(k, _)| *k != Kind::WxCompat));
     }
 
     #[test]

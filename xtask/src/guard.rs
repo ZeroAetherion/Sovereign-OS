@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Guardrails (`cargo xtask check`, run before every build):
 //!
-//! 1. `kernel/aetherion` is pinned to `v4.2.2` (`a1fd0e7`) and pristine: no
+//! 1. `kernel/aetherion` is pinned to `v4.3.0` (`0b6aa48`) and pristine: no
 //!    modified, untracked or ignored files (build output included).
 //! 2. Every crate under `crates/` except `sovereign-sdk` inherits the
 //!    workspace lints (`unsafe_code = "forbid"`), declares
@@ -34,9 +34,9 @@ use crate::{Result, aetherion_dir, root};
 /// or a branch of `ZeroAetherion/Aetherion`, whose commit is pinned below.
 /// The version the kernel prints is its own `Cargo.toml`'s
 /// ([`crate::kernel::version`]).
-pub const AETHERION_PIN: &str = "v4.2.2";
+pub const AETHERION_PIN: &str = "v4.3.0";
 /// Its commit.
-pub const AETHERION_COMMIT: &str = "a1fd0e7982dd011b0ebd372e595c22d03a88f46d";
+pub const AETHERION_COMMIT: &str = "0b6aa48725d59e44f4c7e07c816d78151813d61c";
 /// The one crate allowed controlled `unsafe`.
 const SDK: &str = "sovereign-sdk";
 
@@ -178,11 +178,12 @@ fn check_crates() -> Result {
     if problems.is_empty() { Ok(()) } else { Err(format!("guardrail violations:\n  {}", problems.join("\n  "))) }
 }
 
-/// The programs on NT sync's line to `virtue-compat`
-/// (`sovereign_sdk::caps::ntsync::LINE`) that start others, by the file
-/// that must close the kind in their child scope at start
-/// (`caps::ntsync::close`): without it every program they start would hold
-/// `/dev/ntsync`.
+/// The programs on the line to `virtue-compat` (`sovereign_sdk::caps::line`:
+/// NT sync, `caps::ntsync::LINE`, and the W^X opt-in, `caps::wx::LINE`)
+/// that start others, by the file that must close both kinds in their
+/// child scope at start (`caps::line::close`): without it every program
+/// they start would hold `/dev/ntsync` and, through a parent's scope that
+/// named it, kind 15.
 const NTSYNC_CARRIERS: [&str; 5] = [
     "dominion-init/src/main.rs",
     "sovereign-compositor/src/main.rs",
@@ -195,24 +196,48 @@ const NTSYNC_CARRIERS: [&str; 5] = [
 /// mechanism alone (`virtue-compat` narrows every kind in one loop).
 const NTSYNC_SCOPE_FILE: &str = "sovereign-sdk/src/caps/ntsync.rs";
 
-/// NT sync (`/dev/ntsync`) reaches only `virtue-compat` (D-W1 of
-/// `docs/phase5-m2-wine-preflight.md`): every carrier closes it at start,
-/// and no file but the SDK's opens it in a child scope. `files` = (path
-/// under `crates/`, text).
+/// Where the W^X opt-in's child scope may be set by hand.
+const WX_SCOPE_FILE: &str = "sovereign-sdk/src/caps/wx.rs";
+
+/// The only files that may name the W^X opt-in's kind (Aetherion v4.3.0's
+/// kind 15, PUI-42) in code: the SDK's kind and its mechanism, init's gate
+/// (`dominion_init::GATED`, `wx_scope`: the session alone) and
+/// `virtue-compat`'s scope (`scope::WINE_KEEP`: `run wine` alone). Every
+/// other program reaches kind 15 only through the generic loops that drop
+/// it.
+const WX_NAMED: [&str; 4] =
+    ["sovereign-sdk/src/caps.rs", WX_SCOPE_FILE, "dominion-init/src/lib.rs", "virtue-compat/src/scope.rs"];
+
+/// NT sync (`/dev/ntsync`) and the W^X opt-in (kind 15) reach only
+/// `virtue-compat` (D-W1 of `docs/phase5-m2-wine-preflight.md`), and the
+/// opt-in only its `run wine`: every carrier closes both at start, no file
+/// but the SDK's opens either in a child scope, and only [`WX_NAMED`] name
+/// kind 15. `files` = (path under `crates/`, text).
 fn ntsync_problems(files: &[(String, String)]) -> Vec<String> {
     let mut problems = Vec::new();
     for carrier in NTSYNC_CARRIERS {
         match files.iter().find(|(p, _)| p == carrier) {
-            Some((_, text)) if text.contains("ntsync::close()") => {}
-            Some(_) => problems.push(format!("crates/{carrier}: must call `caps::ntsync::close()` at start")),
-            None => problems.push(format!("crates/{carrier}: missing (an NT-sync carrier)")),
+            Some((_, text)) if text.lines().any(|l| code_part(l).contains("line::close()")) => {}
+            Some(_) => problems.push(format!("crates/{carrier}: must call `caps::line::close()` at start")),
+            None => problems.push(format!("crates/{carrier}: missing (a carrier of the line to virtue-compat)")),
         }
     }
     for (path, text) in files {
-        if path != NTSYNC_SCOPE_FILE
-            && text.lines().any(|l| code_part(l).contains("set_child_scope(Some(Kind::Ntsync)"))
-        {
-            problems.push(format!("crates/{path}: sets the NT-sync child scope by hand (use `caps::ntsync::spawn`)"));
+        let code = || text.lines().map(code_part);
+        if path != NTSYNC_SCOPE_FILE && code().any(|l| l.contains("set_child_scope(Some(Kind::Ntsync)")) {
+            problems.push(format!("crates/{path}: sets the NT-sync child scope by hand (use `caps::line::spawn`)"));
+        }
+        if path != WX_SCOPE_FILE && code().any(|l| l.contains("set_child_scope(Some(Kind::WxCompat)")) {
+            problems
+                .push(format!("crates/{path}: sets the W^X opt-in's child scope by hand (use `caps::line::spawn`)"));
+        }
+        if !WX_NAMED.contains(&path.as_str()) && code().any(|l| l.contains("Kind::WxCompat")) {
+            problems.push(format!(
+                "crates/{path}: names the W^X opt-in (kind 15), which only init's gate and `run wine` may grant"
+            ));
+        }
+        if !path.starts_with("sovereign-sdk/") && code().any(|l| l.contains("wx::enable(")) {
+            problems.push(format!("crates/{path}: turns the W^X opt-in on (only Wine, in its own processes, does)"));
         }
     }
     problems
@@ -229,7 +254,11 @@ fn check_ntsync() -> Result {
         files.push((rel, text));
     }
     let problems = ntsync_problems(&files);
-    if problems.is_empty() { Ok(()) } else { Err(format!("NT sync scope:\n  {}", problems.join("\n  "))) }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("NT sync and W^X opt-in scope:\n  {}", problems.join("\n  ")))
+    }
 }
 
 /// All guardrails.
@@ -246,7 +275,7 @@ pub fn check() -> Result {
     let wine = crate::wine::check()?;
     let compat = crate::compat::check()?;
     println!(
-        "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; NT sync only on the line to virtue-compat; \
+        "xtask: check  kernel/aetherion pinned at {AETHERION_PIN} ({}) and pristine; unsafe guardrails ok; NT sync and the W^X opt-in only on the line to virtue-compat (kind 15 for run wine alone); \
          licences per LICENSING.md (MPL-2.0 core, MIT OR Apache-2.0 SDK, {headers} source headers); \
          {packages} user-space packages: workspace licences exact, third-party permissive, no C; no secrets in the repository; \
          {manifests} Angel manifests valid (choir and archangel), Nine-Choir Kingdom naming kept in {scanned} files; \
@@ -266,16 +295,46 @@ mod tests {
     fn ntsync_carriers_close_it_and_nobody_opens_it_by_hand() {
         let ok: Vec<(String, String)> = NTSYNC_CARRIERS
             .iter()
-            .map(|p| (p.to_string(), "caps::ntsync::close();".to_string()))
-            .chain([(NTSYNC_SCOPE_FILE.to_string(), "set_child_scope(Some(Kind::Ntsync), r)".to_string())])
+            .map(|p| (p.to_string(), "caps::line::close();".to_string()))
+            .chain([
+                (NTSYNC_SCOPE_FILE.to_string(), "set_child_scope(Some(Kind::Ntsync), r)".to_string()),
+                (WX_SCOPE_FILE.to_string(), "set_child_scope(Some(Kind::WxCompat), r)".to_string()),
+                ("virtue-compat/src/scope.rs".to_string(), "(Kind::WxCompat, EXECUTE)".to_string()),
+                ("dominion-init/src/lib.rs".to_string(), "Kind::WxCompat => wx_scope(angel),".to_string()),
+            ])
             .collect();
         assert!(ntsync_problems(&ok).is_empty());
         let mut forgot = ok.clone();
         forgot[1].1 = "fn main() {}".into();
         assert_eq!(
             ntsync_problems(&forgot),
-            ["crates/sovereign-compositor/src/main.rs: must call `caps::ntsync::close()` at start"]
+            ["crates/sovereign-compositor/src/main.rs: must call `caps::line::close()` at start"]
         );
+        // NT sync's close alone no longer covers a carrier: kind 15 would
+        // pass on.
+        let mut half = ok.clone();
+        half[2].1 = "caps::ntsync::close();".into();
+        assert_eq!(
+            ntsync_problems(&half),
+            ["crates/sovereign-shell/src/main.rs: must call `caps::line::close()` at start"]
+        );
+        // Kind 15: never by hand, never named by a native program, never
+        // turned on outside the SDK.
+        // Setting the scope by hand also names the kind: two problems.
+        for (path, text, problems) in [
+            ("sovereign-shell/src/main.rs", "caps::set_child_scope(Some(Kind::WxCompat), 4)", 2),
+            ("sovereign-browser/src/main.rs", "let k = Kind::WxCompat;", 1),
+            ("virtue-compat/src/main.rs", "caps::wx::enable()?;", 1),
+        ] {
+            let mut bad = ok.clone();
+            bad.push((path.to_string(), text.to_string()));
+            assert_eq!(ntsync_problems(&bad).len(), problems, "{path}: {text}");
+        }
+        // virtue-compat's main naming it (beside its scope) is refused too:
+        // the scope's list is the one place `run wine` grants it.
+        let mut main = ok.clone();
+        main.push(("virtue-compat/src/main.rs".into(), "narrow(&[(Kind::WxCompat, 4)])".into()));
+        assert_eq!(ntsync_problems(&main).len(), 1);
         let mut by_hand = ok.clone();
         by_hand.push(("sovereign-monitor/src/main.rs".into(), "caps::set_child_scope(Some(Kind::Ntsync), 3)".into()));
         assert_eq!(ntsync_problems(&by_hand).len(), 1);

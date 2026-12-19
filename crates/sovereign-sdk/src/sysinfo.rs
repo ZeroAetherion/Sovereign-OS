@@ -414,7 +414,7 @@ pub struct Space {
 
 impl Space {
     /// From `statvfs` fields: `None` when the file system reports no
-    /// blocks at all (Aetherion v4.2.2's `statfs` gives only its type and
+    /// blocks at all (Aetherion's `statfs`, through v4.3.0, gives only its type and
     /// block size, draft PUI-47), so its free space is unknown.
     pub fn from_blocks(frsize: u64, blocks: u64, available: u64) -> Option<Self> {
         (frsize > 0 && blocks > 0)
@@ -435,7 +435,7 @@ mod space_tests {
 
     #[test]
     fn space_from_blocks_and_from_linux() {
-        assert_eq!(Space::from_blocks(4096, 0, 0), None, "Aetherion v4.2.2: no blocks reported");
+        assert_eq!(Space::from_blocks(4096, 0, 0), None, "Aetherion through v4.3.0: no blocks reported");
         assert_eq!(Space::from_blocks(0, 10, 10), None);
         assert_eq!(Space::from_blocks(4096, 256, 64), Some(Space { total: 1 << 20, available: 1 << 18 }));
         let s = space(std::path::Path::new("/")).expect("statvfs /").expect("Linux reports blocks");

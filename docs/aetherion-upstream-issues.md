@@ -2325,10 +2325,31 @@ exit code; `WNOWAIT` leaves it for a later `wait4`; a killed child reports
 `idtype`/`options`. On the guest: Sovereign OS's `compat-probe` `waitid`
 row answers `ok`, and `bash -c 'cat /etc/hosts'` (brush) prints the file.
 
+## PUI-41, PUI-42, PUI-43: Wine 11's pure WoW64 (closed in v4.3.0)
+
+**Status:** closed in Aetherion v4.3.0 (`0b6aa48`, tag object `ab85b87`),
+pinned 2026-12-19. Drafted in `docs/phase5-m2-wine-preflight.md`; the
+shipped interface is `kernel/aetherion/docs/abi/aetherion-compat.md`.
+
+- **PUI-41** (P0): 32-bit user code on Linux's selectors (`0x23`, `0x2b`,
+  `0x33`), `set_thread_area`/`get_thread_area` TLS slots 12-14,
+  `modify_ldt` with 32-bit data descriptors only, `int $0x80` for the i386
+  calls pure WoW64 makes, `REG_CSGSFS` signal frames, compat `SYSCALL` as
+  `SIGILL`, `SYSENTER` as a fault.
+- **PUI-42** (P1, decision D-W1): capability kind 15 (`WX_COMPAT`, EXECUTE)
+  and `prctl(PR_AETHERION_WX, ENABLE)` (`0x5043_0002`): private W+X
+  mappings for a process that opted in; refused under MDWE, gone at
+  `execve`, never in a default child scope; Ring-0 W^X unchanged. Sovereign
+  OS passes kind 15 only along the session's line to `virtue-compat run
+  wine` (`sovereign_sdk::caps::wx`).
+- **PUI-43** (P1): 64 GiB of private memory and 64 GiB of clean file pages
+  per process, a frame reserve Ring 3 never gets, Linux's OOM kill.
+
 ## PUI-47: `statfs` reports no blocks, so no program can see free space (draft, not filed)
 
 **Status:** draft (2026-12-19), P2, found while wiring Phase 5 M2's Wine
-prefixes; not filed: it waits on the user's approval.
+prefixes; still open in v4.3.0 (expected in v4.3.1); not filed: it waits
+on the user's approval.
 
 **What happens.** `statfs` (137) and `fstatfs` (138) in `virtue-linux`
 (`crates/virtue-linux/src/syscalls.rs`, the `nr::STATFS | nr::FSTATFS` arm)

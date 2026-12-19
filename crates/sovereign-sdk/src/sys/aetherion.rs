@@ -7,6 +7,8 @@
 //! * `prctl(PR_AETHERION_CAPS, op, a, b)`: rustix has no generic `prctl`, so
 //!   it is issued here as a raw x86-64 `syscall` (the Linux system call
 //!   ABI; no libc);
+//! * `prctl(PR_AETHERION_WX, op)` (v4.3.0, `docs/abi/aetherion-compat.md`
+//!   section 2): the W^X compatibility opt-in, through the same helper;
 //! * the `'P'` directory-snapshot ioctls on a directory descriptor.
 
 use std::io;
@@ -16,6 +18,8 @@ use rustix::ioctl::{Getter, Opcode, Setter, Updater, ioctl, opcode};
 
 /// `PR_AETHERION_CAPS`.
 pub(crate) const PR_AETHERION_CAPS: usize = 0x5043_0001;
+/// `PR_AETHERION_WX` (Aetherion v4.3.0).
+pub(crate) const PR_AETHERION_WX: usize = 0x5043_0002;
 /// Bytes of one `LIST` entry.
 pub(crate) const CAP_ENTRY: usize = 16;
 /// Most entries `LIST` is asked for.
@@ -88,6 +92,17 @@ pub(crate) fn caps_set_child_scope(kind: u32, mask: u32) -> io::Result<()> {
 /// `GET_CHILD_SCOPE(kind)`.
 pub(crate) fn caps_child_scope(kind: u32) -> io::Result<u32> {
     prctl(PR_AETHERION_CAPS, 4, kind as usize, 0, 0).map(|m| m as u32)
+}
+
+/// `PR_AETHERION_WX ENABLE`: private W+X mappings for this process's
+/// memory, until its next `execve`.
+pub(crate) fn wx_enable() -> io::Result<()> {
+    prctl(PR_AETHERION_WX, 1, 0, 0, 0).map(|_| ())
+}
+
+/// `PR_AETHERION_WX GET`: whether this process's memory is opted in.
+pub(crate) fn wx_enabled() -> io::Result<bool> {
+    prctl(PR_AETHERION_WX, 2, 0, 0, 0).map(|v| v == 1)
 }
 
 /// `SNAP_CREATE` on directory `dir`: the 40-byte record (id, digest).

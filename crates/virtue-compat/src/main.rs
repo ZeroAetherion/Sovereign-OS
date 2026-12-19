@@ -280,12 +280,9 @@ fn run_wine(layout: &Layout, unconfined: bool, args: &[String]) -> Result<(), St
             }
             let what = pe::parse(&head(&f, pe::HEAD)?).map_err(|e| format!("{}: {e}", f.display()))?;
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // A 32-bit program runs through Wine's pure WoW64 on Linux's
+            // 32-bit selectors (Aetherion v4.3.0, PUI-41, decision D-W3).
             eprintln!("virtue-compat: {name}: {}", what.describe());
-            if !what.x86_64 {
-                eprintln!(
-                    "virtue-compat: {name}: 32-bit programs wait on Linux's 32-bit selectors in Aetherion (PUI-41, decision D-W3)"
-                );
-            }
             Some(f)
         }
         None => None,
@@ -341,7 +338,7 @@ fn run_wine(layout: &Layout, unconfined: bool, args: &[String]) -> Result<(), St
     let place = if persistent { "on the data volume" } else { "on the RAM root: gone at power-off" };
     eprintln!(
         "virtue-compat: running wine (pid {}) under {CHOIR}: keeps {}, {landlock}; prefix {name} in {} ({place}); \
-         W^X strict (the flip waits on PUI-42, D-W1)",
+         the W^X opt-in passed on to Wine and what it starts (kind 15, PUI-42, D-W1)",
         std::process::id(),
         kept.join(", "),
         root.display()

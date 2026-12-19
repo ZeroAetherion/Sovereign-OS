@@ -21,11 +21,15 @@
 //! ([`place`]). A missing prefix is created first (`wineboot --init`) and its
 //! graphics driver set ([`graphics`]).
 //!
-//! **Scope.** `run`'s capability scope is unchanged (Volume, Net and Ntsync
-//! READ|WRITE). Landlock adds [`TREE`] read-execute, the prefixes'
-//! directory read-write-execute and, for a double-clicked program, that one
-//! file read-execute ([`landlock_rules`]). W^X stays strict until PUI-42
-//! (decision D-W1).
+//! **Scope.** `run`'s capability scope (Volume, Net and Ntsync READ|WRITE)
+//! plus the data volume (READ|WRITE, for prefixes on `/data`) and the W^X
+//! opt-in (kind 15, EXECUTE; Aetherion v4.3.0, PUI-42, decision D-W1):
+//! [`crate::scope::WINE_KEEP`]. The opt-in is passed on to Wine and every
+//! process it starts; Wine turns it on in its own processes
+//! (`prctl(PR_AETHERION_WX, ENABLE)`), since it ends at `execve`. Landlock
+//! adds [`TREE`] read-execute, the prefixes' directory read-write-execute
+//! and, for a double-clicked program, that one file read-execute
+//! ([`landlock_rules`]).
 
 use std::path::{Path, PathBuf};
 
@@ -83,7 +87,7 @@ pub fn ram_prefixes(layout: &Layout) -> PathBuf {
 pub enum Data {
     /// Not mounted (no `SOVDATA`, or left locked this boot).
     Absent,
-    /// Mounted, but its free space is unknown (Aetherion v4.2.2's `statfs`
+    /// Mounted, but its free space is unknown (Aetherion's `statfs`, through v4.3.0,
     /// reports no blocks: draft PUI-47).
     Unknown,
     /// Mounted with this many bytes free.

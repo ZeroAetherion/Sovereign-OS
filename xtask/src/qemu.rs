@@ -548,6 +548,7 @@ fn smoke(mut cmd: Command, files: &RunFiles, tag: &str, pcr8: &str) -> Result {
         "dominion-init: Dominions (rank 4 of 9, Second Sphere): orchestrating the session and 2 supervised programs under 4 archangels",
         "dominion-init: archangels: Michael (no angels), Gabriel (gabriel-net), Raphael (no angels), Uriel (uriel-index)",
         KERNEL_LOG_SCOPED,
+        WX_SCOPED,
         "dominion-init: Gabriel: started angel gabriel-net (pid ",
         "dominion-init: Uriel: started angel uriel-index (pid ",
         "uriel-index-angel: Scribe pass 1: indexed ",
@@ -853,6 +854,9 @@ fn compat_steps(s: &mut Smoke) -> Result {
             text("missing  program"),
             text("ok       Landlock          ABI 3: run confines claude"),
             text("ok       NT sync           /dev/ntsync opens: run keeps it"),
+            // Aetherion v4.3.0's kind 15 reached virtue-compat down the
+            // console session's line (init, sovereign-sh), as NT sync does.
+            text("ok       W^X opt-in        kind 15 held: run wine passes it on to Wine"),
         ],
     )?;
     // NT sync (Wine 11's in-kernel waits) reaches foreign programs only
@@ -915,7 +919,7 @@ fn compat_steps(s: &mut Smoke) -> Result {
         &[text("xdg-open: the session did not open it ("), line(&url), line("open-3")],
     )?;
     println!(
-        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; brush starts external commands (waitid), natively and confined; a hard link; doctor; Landlock confines run (home, tree and /tmp only); /dev/ntsync only through run; claude and xdg-open answer as they should"
+        "xtask: smoke  virtue-compat tree: musl, brush and coreutils run; brush starts external commands (waitid), natively and confined; a hard link; doctor; Landlock confines run (home, tree and /tmp only); /dev/ntsync only through run; the W^X opt-in (kind 15) reaches virtue-compat; claude and xdg-open answer as they should"
     );
     Ok(())
 }
@@ -1313,6 +1317,12 @@ fn drmtest_steps(s: &mut Smoke) -> Result {
 /// (kind 12) for its children (Aetherion v4.2.0).
 const KERNEL_LOG_SCOPED: &str = "dominion-init: kernel log: /dev/kmsg readable only by raphael-flight; only gabriel-net \
                                  may register as the /dev/aetherion-inet provider";
+
+/// init's line closing the W^X opt-in (Aetherion v4.3.0's kind 15) for
+/// every child but the session.
+const WX_SCOPED: &str = "dominion-init: W^X opt-in: kind 15 only along the session's line to virtue-compat run wine \
+                         (sovereign-compositor, sovereign-shell, sovereign-terminal, sovereign-sh, virtue-compat); \
+                         no Angel holds it";
 
 /// init's line before it asks for the `/data` passphrase.
 const DATA_LOCKED: &str = "dominion-init: /data: SOVDATA holds an encrypted volume; type its passphrase to unlock it";

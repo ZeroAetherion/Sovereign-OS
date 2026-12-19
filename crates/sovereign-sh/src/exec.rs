@@ -235,11 +235,12 @@ impl Shell {
             // live group can take the terminal).
             cmd.process_group(0);
         }
-        // Only `virtue-compat` (directly or through `/bin/claude`) is on NT
-        // sync's line; every other command starts without it.
-        let (spawned, scoped) = caps::ntsync::spawn(path.to_str().unwrap_or(""), || cmd.spawn());
+        // Only `virtue-compat` (directly or, for NT sync alone, through
+        // `/bin/claude`) is on the line (`caps::line`); every other command
+        // starts without NT sync or the W^X opt-in.
+        let (spawned, scoped) = caps::line::spawn(path.to_str().unwrap_or(""), || cmd.spawn());
         if let Err(e) = scoped {
-            eprintln!("sh: warning: NT sync scope around {}: {e}", args[0]);
+            eprintln!("sh: warning: NT sync and W^X opt-in scope around {}: {e}", args[0]);
         }
         let mut child = match spawned {
             Ok(c) => c,

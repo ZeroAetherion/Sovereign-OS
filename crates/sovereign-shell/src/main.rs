@@ -257,11 +257,12 @@ impl Programs {
             log!("not starting {program}: {MAX_PROGRAMS} programs running");
             return false;
         }
-        // Only the terminal and `virtue-compat` are on NT sync's line.
+        // Only the terminal and `virtue-compat` are on the line of NT sync
+        // and the W^X opt-in (`caps::line`).
         let (started, scoped) =
-            caps::ntsync::spawn(program, || Command::new(program).args(args).envs(envs.iter().copied()).spawn());
+            caps::line::spawn(program, || Command::new(program).args(args).envs(envs.iter().copied()).spawn());
         if let Err(e) = scoped {
-            log!("warning: NT sync scope around {program}: {e}");
+            log!("warning: NT sync and W^X opt-in scope around {program}: {e}");
         }
         match started {
             Ok(c) => {
@@ -369,10 +370,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    // NT sync (`/dev/ntsync`) goes on to terminals alone, on its way to
-    // `virtue-compat` (Wine): Files, the Monitor and the browser hold none.
-    if let Err(e) = caps::ntsync::close() {
-        log!("warning: cannot scope NT sync for children: {e}");
+    // NT sync (`/dev/ntsync`) and the W^X opt-in (kind 15) go on to
+    // terminals and `virtue-compat` alone, on their way to Wine: Files, the
+    // Monitor and the browser hold neither.
+    if let Err(e) = caps::line::close() {
+        log!("warning: cannot scope NT sync and the W^X opt-in for children: {e}");
     }
     let mut conn = Connection::connect(CONNECT_FOR)?;
     let mut programs = Programs::default();

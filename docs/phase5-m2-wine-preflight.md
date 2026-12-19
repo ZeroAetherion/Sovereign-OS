@@ -8,6 +8,33 @@ decisions). Kernel gaps below are **draft** PUIs, filed on
 `ZeroAetherion/Aetherion` only with the user's approval. The four decisions
 it asked for (D-W1 to D-W4) were approved on 2026-12-17; see the last section.
 
+**Status (2026-12-19): PUI-41, PUI-42 and PUI-43 are closed in Aetherion
+v4.3.0** (`0b6aa48`, pinned the same day; the ABI is
+`kernel/aetherion/docs/abi/aetherion-compat.md`):
+
+- **PUI-41** (P0-b): Linux's selectors `0x23`/`0x2b`/`0x33`, the three
+  `set_thread_area` TLS slots, `modify_ldt` with 32-bit data descriptors
+  only (code and 16-bit segments are `EINVAL`), `int $0x80` for the ten
+  i386 calls pure WoW64 makes, CS/SS kept in `REG_CSGSFS` across signals
+  and `rt_sigreturn`, 32-bit `SYSCALL` delivered as `SIGILL`.
+- **PUI-42** (P1-1, D-W1) shipped as a capability-gated opt-in rather than
+  the page flip drafted below: a process holding capability kind 15
+  (`WX_COMPAT`, EXECUTE) may call `prctl(PR_AETHERION_WX = 0x5043_0002,
+  ENABLE)`, after which `mmap`/`mprotect` accept W+X for *private* memory
+  (anonymous, or a private copy of a file); shared memory, devices,
+  memfds, ELF segments and MDWE processes stay strict, the opt-in ends at
+  `execve`, and Ring-0 W^X is untouched. Kind 15 is never in a default
+  child scope. Sovereign OS gives it only along the session's line to
+  `virtue-compat run wine` (`sovereign_sdk::caps::wx`, `caps::line`,
+  `dominion_init::wx_scope`, `virtue_compat::scope::WINE_KEEP`; checked by
+  `cargo xtask check`), and Wine turns the opt-in on in its own processes.
+- **PUI-43** (P1-2): 64 GiB of private memory and 64 GiB of clean file
+  pages per process, a kernel frame reserve, Linux's OOM kill after a 2 s
+  grace.
+
+Still open: draft **PUI-47** (`statfs` reports no blocks), expected in
+v4.3.1, and PUI-44 to PUI-46 below.
+
 ## Method
 
 - **Wine:** tag `wine-11.0` (commit `db11d0fe6a16`, 2026-01-13; the current
@@ -232,10 +259,10 @@ for hardware breakpoints (`PTRACE_PEEKUSER` debug registers in
 
 | Draft | Title | Priority |
 |---|---|---|
-| PUI-41 | Compatibility-mode user code for WoW64: Linux's selector layout (`0x23`/`0x2b`/`0x33`), per-thread GDT TLS + LDT (`set_thread_area`/`get_thread_area`/`modify_ldt`, by `int $0x80` and by their 64-bit numbers), CS/SS kept across signals and `rt_sigreturn`, `CSTAR`/`SYSENTER`/bad-IRET closed, contexts and checkpoint images carrying selectors | **P0** |
+| PUI-41 (**closed in v4.3.0**) | Compatibility-mode user code for WoW64: Linux's selector layout (`0x23`/`0x2b`/`0x33`), per-thread GDT TLS + LDT (`set_thread_area`/`get_thread_area`/`modify_ldt`, by `int $0x80` and by their 64-bit numbers), CS/SS kept across signals and `rt_sigreturn`, `CSTAR`/`SYSENTER`/bad-IRET closed, contexts and checkpoint images carrying selectors | **P0** |
 | (PUI-34b) | Hard links: `link` (86) **and** `linkat` (265), `st_nlink` (already planned for v4.2.2 with PUI-40) | P0 for M2 (`server/fd.c`), via musl's `SYS_link` |
-| PUI-42 | Opt-in W^X flip for `PROT_READ|WRITE|EXEC` requests (never W+X at once), gated by a capability right, inherited, irrevocable | P1 (D-W1 approved) |
-| PUI-43 | Per-process private memory as a budget (beyond 2 GiB) | P1 |
+| PUI-42 (**closed in v4.3.0**, as the kind-15 opt-in) | Opt-in W^X flip for `PROT_READ|WRITE|EXEC` requests (never W+X at once), gated by a capability right, inherited, irrevocable | P1 (D-W1 approved) |
+| PUI-43 (**closed in v4.3.0**: 64 GiB) | Per-process private memory as a budget (beyond 2 GiB) | P1 |
 | PUI-44 | `inotify` (`inotify_init1`, `add_watch`, `rm_watch`) on AetherionFS | P1 |
 | PUI-45 | `user.*` extended attributes on AetherionFS (the `*xattr` family) | P1 |
 | PUI-46 | `getcpu` + `RDPID`/`TSC_AUX`; `getpriority`/`setpriority`; `fallocate` mode 0 | P1 |

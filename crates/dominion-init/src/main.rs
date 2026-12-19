@@ -252,15 +252,23 @@ fn scope_kernel() {
     }
 }
 
-/// Give no child NT synchronization (`/dev/ntsync`) but the session, which
-/// carries it down to `virtue-compat` for Wine ([`sovereign_sdk::caps::ntsync`]).
+/// Give no child NT synchronization (`/dev/ntsync`) or the W^X opt-in
+/// (kind 15) but the session, which carries them down to `virtue-compat`
+/// for Wine ([`sovereign_sdk::caps::ntsync`], [`sovereign_sdk::caps::wx`]).
 fn scope_ntsync() {
-    match caps::ntsync::close() {
-        Ok(()) => log!(
-            "NT sync: /dev/ntsync only along the session's line to virtue-compat ({}); no Angel holds it",
-            caps::ntsync::LINE.map(|p| p.trim_start_matches("/bin/")).join(", ")
-        ),
-        Err(e) => log!("warning: cannot scope NT sync (/dev/ntsync) for children: {e}"),
+    let short = |line: &[&str]| line.iter().map(|p| p.trim_start_matches("/bin/")).collect::<Vec<_>>().join(", ");
+    match caps::line::close() {
+        Ok(()) => {
+            log!(
+                "NT sync: /dev/ntsync only along the session's line to virtue-compat ({}); no Angel holds it",
+                short(&caps::ntsync::LINE)
+            );
+            log!(
+                "W^X opt-in: kind 15 only along the session's line to virtue-compat run wine ({}); no Angel holds it",
+                short(&caps::wx::LINE)
+            );
+        }
+        Err(e) => log!("warning: cannot scope NT sync and the W^X opt-in for children: {e}"),
     }
 }
 

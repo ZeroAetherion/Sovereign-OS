@@ -130,9 +130,9 @@ impl Proc {
     }
 
     fn start(&mut self) {
-        let (started, scoped) = caps::ntsync::spawn(self.path, || Command::new(self.path).spawn());
+        let (started, scoped) = caps::line::spawn(self.path, || Command::new(self.path).spawn());
         if let Err(e) = scoped {
-            log!("warning: NT sync scope around {}: {e}", self.path);
+            log!("warning: NT sync and W^X opt-in scope around {}: {e}", self.path);
         }
         match started {
             Ok(c) => {
@@ -289,10 +289,11 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    // NT sync (`/dev/ntsync`) goes on to the shell alone, on its way to
-    // `virtue-compat` (Wine); the assistant holds none.
-    if let Err(e) = caps::ntsync::close() {
-        log!("warning: cannot scope NT sync for children: {e}");
+    // NT sync (`/dev/ntsync`) and the W^X opt-in (kind 15) go on to the
+    // shell alone, on their way to `virtue-compat` (Wine); the assistant
+    // holds neither.
+    if let Err(e) = caps::line::close() {
+        log!("warning: cannot scope NT sync and the W^X opt-in for children: {e}");
     }
     match run() {
         Ok(h) => {

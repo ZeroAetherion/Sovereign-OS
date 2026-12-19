@@ -25,6 +25,9 @@ pub trait Machine {
     /// Open `/dev/ntsync` read-only and close it: this process holds the
     /// NT-sync capability, which `run` keeps for the program (Wine).
     fn ntsync(&self) -> io::Result<()>;
+    /// Whether this process holds the W^X opt-in (kind 15 with EXECUTE,
+    /// Aetherion v4.3.0, PUI-42), which `run wine` passes on to Wine.
+    fn wx_compat(&self) -> io::Result<bool>;
 }
 
 /// One check's outcome.
@@ -106,6 +109,22 @@ pub fn checks(m: &impl Machine, layout: &Layout, name: &str) -> Vec<Check> {
                 ),
             ),
         },
+        match m.wx_compat() {
+            Ok(true) => check(
+                "W^X opt-in",
+                true,
+                "kind 15 held: run wine passes it on to Wine (PUI-42); every other program drops it",
+                "",
+            ),
+            Ok(false) => check(
+                "W^X opt-in",
+                false,
+                "",
+                "kind 15 not held (start virtue-compat from sovereign-sh, the line that carries it): \
+                 Wine's code pages are refused",
+            ),
+            Err(e) => check("W^X opt-in", false, "", format!("{e} (PUI-42, Aetherion v4.3.0)")),
+        },
         match m.landlock() {
             Ok(abi) if abi > 0 => {
                 check("Landlock", true, format!("ABI {abi}: run confines {name} to its home, the tree and /tmp"), "")
@@ -172,6 +191,10 @@ impl Machine for Real {
     fn ntsync(&self) -> io::Result<()> {
         std::fs::File::open("/dev/ntsync").map(drop)
     }
+
+    fn wx_compat(&self) -> io::Result<bool> {
+        sovereign_sdk::caps::wx::held()
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +207,7 @@ mod tests {
         inet: bool,
         landlock: bool,
         ntsync: bool,
+        wx: bool,
     }
 
     impl Machine for Fake {
@@ -205,11 +229,14 @@ mod tests {
         fn ntsync(&self) -> io::Result<()> {
             if self.ntsync { Ok(()) } else { Err(io::Error::from_raw_os_error(13)) }
         }
+        fn wx_compat(&self) -> io::Result<bool> {
+            Ok(self.wx)
+        }
     }
 
     #[test]
     fn todays_guest_and_a_ready_one() {
-        let guest = Fake { files: BTreeSet::new(), inet: false, landlock: false, ntsync: false };
+        let guest = Fake { files: BTreeSet::new(), inet: false, landlock: false, ntsync: false, wx: false };
         let c = checks(&guest, &Layout::ram(), "claude");
         let r = report(&c);
         assert!(r.contains("missing  musl loader"), "{r}");
@@ -220,6 +247,7 @@ mod tests {
         assert!(r.contains("no data volume yet, #27c"), "{r}");
         assert!(r.contains("(PUI-35, ZeroAetherion/Aetherion#32): run needs --unconfined"), "{r}");
         assert!(r.contains("missing  NT sync           /dev/ntsync: Permission denied"), "{r}");
+        assert!(r.contains("missing  W^X opt-in        kind 15 not held"), "{r}");
         let ready = Fake {
             files: [MUSL_LOADER, MUSL_LIBC, BASH, CA_BUNDLE, DATA, "/var/lib/virtue-compat/home/.local/bin/claude"]
                 .into_iter()
@@ -227,6 +255,7 @@ mod tests {
             inet: true,
             landlock: true,
             ntsync: true,
+            wx: true,
         };
         let c = checks(&ready, &Layout::ram(), "claude");
         let missing: Vec<_> = c.iter().filter(|c| !c.ok).map(|c| c.what).collect();
@@ -238,6 +267,7 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("ok       NT sync           /dev/ntsync opens: run keeps it"), "{r}");
+        assert!(r.contains("ok       W^X opt-in        kind 15 held: run wine passes it on to Wine"), "{r}");
         // Wine is a profile: the program row is its tree.
         let r = report(&checks(&guest, &Layout::ram(), "wine"));
         assert!(r.contains("missing  program           Wine is not on this image"), "{r}");
