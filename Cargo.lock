@@ -1266,6 +1266,7 @@ dependencies = [
  "sha2",
  "sovereign-bridge",
  "sovereign-sdk",
+ "sovereign-wire",
 ]
 
 [[package]]

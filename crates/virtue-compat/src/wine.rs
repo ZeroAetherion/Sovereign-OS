@@ -59,6 +59,18 @@ pub const NAME: &str = "wine";
 /// The environment variable the desktop programs set: a session can show
 /// Wine's windows.
 pub const DESKTOP_VARS: [&str; 2] = ["SOVEREIGN_DESKTOP", "SOVEREIGN_TERMINAL"];
+/// The person's choice of a prefix's graphics driver, `null` or `sovereign`
+/// ([`graphics`]). Without it a new prefix gets `sovereign` only when the
+/// driver is on the image and a desktop session started Wine.
+pub const GRAPHICS_VAR: &str = "SOVEREIGN_WINE_GRAPHICS";
+/// The compositor's socket, which `winesovereign.drv` connects to: the
+/// abstract `AF_UNIX` name of `sovereign_wire::SOCKET`
+/// (`docs/sovereign-wire.md` section 1). It is no file: Landlock's rules
+/// (ABI 3, file system only) neither grant nor refuse it, and no capability
+/// kind gates an abstract `connect` on Aetherion, so a confined Wine reaches
+/// it with no rule of its own. The same holds for every program `run`
+/// starts: nothing in Ring 3 can keep plain `run` from it today.
+pub const COMPOSITOR_SOCKET: &str = "sovereign/wire-1";
 
 /// Why Wine cannot run on this image.
 pub fn missing() -> String {
@@ -173,11 +185,36 @@ pub fn prefix_for(exe: &Path, roots: &[&Path]) -> String {
     if clean.is_empty() { format!("program-{short}") } else { format!("{clean}-{short}") }
 }
 
-/// The graphics driver a new prefix gets: `sovereign` when the driver is
-/// on the image and a desktop session started Wine, else `null`.
-pub fn graphics(driver_present: bool, inherited: &[(String, String)]) -> &'static str {
+/// A prefix's graphics driver, and whether the person chose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Graphics {
+    /// `null` or `sovereign`.
+    pub driver: &'static str,
+    /// Chosen with [`GRAPHICS_VAR`]: set in the prefix on every run, an
+    /// existing one included. Otherwise only a new prefix gets it.
+    pub chosen: bool,
+}
+
+/// The graphics driver for the prefix. [`GRAPHICS_VAR`] chooses `null` or
+/// `sovereign` (refused while the driver is not on the image: the pinned
+/// v0.1.0-m2a has none); without it, `sovereign` when the driver is on the
+/// image and a desktop session started Wine, else `null`.
+pub fn graphics(driver_present: bool, inherited: &[(String, String)]) -> Result<Graphics, String> {
+    if let Some((_, v)) = inherited.iter().find(|(k, _)| k == GRAPHICS_VAR) {
+        let driver = match v.as_str() {
+            "null" => "null",
+            "sovereign" if driver_present => "sovereign",
+            "sovereign" => {
+                return Err(format!(
+                    "{GRAPHICS_VAR}=sovereign, but this image's Wine has no Sovereign OS driver ({DRIVER})"
+                ));
+            }
+            other => return Err(format!("{GRAPHICS_VAR}={other:?}: it is null or sovereign")),
+        };
+        return Ok(Graphics { driver, chosen: true });
+    }
     let desktop = inherited.iter().any(|(k, v)| DESKTOP_VARS.contains(&k.as_str()) && v == "1");
-    if driver_present && desktop { "sovereign" } else { "null" }
+    Ok(Graphics { driver: if driver_present && desktop { "sovereign" } else { "null" }, chosen: false })
 }
 
 /// `run`'s environment `base` (sorted) with Wine's added: the prefix, no
@@ -282,6 +319,60 @@ mod tests {
     }
 
     #[test]
+    fn the_person_chooses_the_graphics_driver() {
+        let with = |v: &str, desktop: bool| {
+            let mut env = vec![(GRAPHICS_VAR.to_string(), v.to_string())];
+            if desktop {
+                env.push(("SOVEREIGN_TERMINAL".to_string(), "1".to_string()));
+            }
+            env
+        };
+        let chosen = |driver| Ok(Graphics { driver, chosen: true });
+        // null always, even on a desktop with the driver.
+        assert_eq!(graphics(true, &with("null", true)), chosen("null"));
+        assert_eq!(graphics(false, &with("null", false)), chosen("null"));
+        // sovereign whenever the driver is there, from a console too.
+        assert_eq!(graphics(true, &with("sovereign", false)), chosen("sovereign"));
+        assert_eq!(graphics(true, &with("sovereign", true)), chosen("sovereign"));
+        // Never a driver the image lacks (v0.1.0-m2a), nor another value.
+        assert!(graphics(false, &with("sovereign", true)).expect_err("no driver").contains("no Sovereign OS driver"));
+        for bad in ["", "Sovereign", "x11", "wayland", "null "] {
+            assert!(graphics(true, &with(bad, true)).is_err(), "{bad:?}");
+        }
+        // Not set: as before, and the pinned v0.1.0-m2a (no driver) stays null.
+        let desk = [("SOVEREIGN_DESKTOP".to_string(), "1".to_string())];
+        assert_eq!(graphics(false, &desk), Ok(Graphics { driver: "null", chosen: false }));
+    }
+
+    #[test]
+    fn the_compositor_socket_is_outside_landlock() {
+        assert_eq!(COMPOSITOR_SOCKET, sovereign_wire::SOCKET);
+        // No rule names it, for wine or for plain run: it is no path.
+        let base = crate::scope::landlock_rules("/home/user", "/run/virtue-compat");
+        let rules = landlock_rules(base.clone(), Path::new("/data/virtue-compat/wine"), None);
+        assert!(rules.iter().chain(&base).all(|(p, _)| p.starts_with('/') && !p.contains(COMPOSITOR_SOCKET)));
+        if sovereign_sdk::landlock::abi().map_or(true, |v| v == 0) {
+            return;
+        }
+        // Confined by each profile's rules, a thread still reaches an
+        // abstract listener: run wine needs no rule for the compositor, and
+        // plain run cannot be kept from it by Landlock.
+        let name = format!("{COMPOSITOR_SOCKET}-test-{}", std::process::id());
+        let listener = sovereign_sdk::unix::Listener::bind(&name).expect("an abstract listener");
+        for rules in [rules, base] {
+            let n = name.clone();
+            let reached = std::thread::spawn(move || {
+                crate::scope::confine(&rules).expect("confined");
+                sovereign_sdk::unix::Stream::connect(&n).is_ok()
+            })
+            .join()
+            .expect("the confined thread");
+            assert!(reached, "a confined thread connects to an abstract socket");
+        }
+        drop(listener);
+    }
+
+    #[test]
     fn environment_and_driver() {
         let base =
             vec![("HOME".to_string(), "/h".to_string()), ("PATH".to_string(), "/usr/lib/virtue-compat/bin".into())];
@@ -293,9 +384,10 @@ mod tests {
         assert_eq!(get("WINEDLLOVERRIDES"), Some("mscoree,mshtml="));
         assert!(env.windows(2).all(|w| w[0].0 < w[1].0));
         let desk = [("SOVEREIGN_DESKTOP".to_string(), "1".to_string())];
-        assert_eq!(graphics(true, &desk), "sovereign");
-        assert_eq!(graphics(false, &desk), "null", "no driver yet (M2b)");
-        assert_eq!(graphics(true, &[]), "null", "a console");
+        let auto = |driver| Ok(Graphics { driver, chosen: false });
+        assert_eq!(graphics(true, &desk), auto("sovereign"));
+        assert_eq!(graphics(false, &desk), auto("null"), "no driver yet (M2b)");
+        assert_eq!(graphics(true, &[]), auto("null"), "a console");
         assert_eq!(graphics_command("null").join(" "), r"reg add HKCU\Software\Wine\Drivers /v Graphics /d null /f");
         assert_eq!(arguments(Some(Path::new("/home/user/a.exe")), &[]), ["start", "/unix", "/home/user/a.exe"]);
         assert_eq!(arguments(None, &["x.exe".into()]), ["x.exe"]);

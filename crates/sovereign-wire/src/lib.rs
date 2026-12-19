@@ -1287,6 +1287,170 @@ mod tests {
         assert!(Event::decode(0x8f, &[0; 5]).is_err(), "long Dismissed");
     }
 
+    /// `docs/sovereign-wire.md`, the contract a client written without
+    /// this crate (Sovereign Wine's driver, in C) implements.
+    const DOC: &str = include_str!("../../../docs/sovereign-wire.md");
+
+    /// One field type of the document's layout column.
+    #[derive(Debug)]
+    enum Ty {
+        U8,
+        U16,
+        I16,
+        U32,
+        I32,
+        Str,
+        Bytes,
+        List(Vec<(String, Ty)>),
+    }
+
+    /// Parse `name:type ...` up to a `}` or the end.
+    fn layout<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Vec<(String, Ty)> {
+        let mut fields = Vec::new();
+        while let Some(t) = tokens.next() {
+            if t == "}" {
+                break;
+            }
+            let (name, ty) = t.split_once(':').unwrap_or_else(|| panic!("field {t:?} has no type"));
+            let ty = match ty {
+                "u8" => Ty::U8,
+                "u16" => Ty::U16,
+                "i16" => Ty::I16,
+                "u32" => Ty::U32,
+                "i32" => Ty::I32,
+                "str" => Ty::Str,
+                "bytes" => Ty::Bytes,
+                "u16*{" => Ty::List(layout(tokens)),
+                other => panic!("unknown type {other:?}"),
+            };
+            fields.push((name.to_string(), ty));
+        }
+        fields
+    }
+
+    /// Consume one value of every field of `fields` from `p`.
+    fn walk(fields: &[(String, Ty)], p: &mut &[u8]) {
+        fn take<'a>(p: &mut &'a [u8], n: usize) -> &'a [u8] {
+            assert!(p.len() >= n, "the document's layout is longer than the payload");
+            let (a, b) = p.split_at(n);
+            *p = b;
+            a
+        }
+        for (_, ty) in fields {
+            match ty {
+                Ty::U8 => drop(take(p, 1)),
+                Ty::U16 | Ty::I16 => drop(take(p, 2)),
+                Ty::U32 | Ty::I32 => drop(take(p, 4)),
+                Ty::Str | Ty::Bytes => {
+                    let n = take(p, 2);
+                    let n = u16::from_le_bytes([n[0], n[1]]) as usize;
+                    let b = take(p, n);
+                    if matches!(ty, Ty::Str) {
+                        assert!(n <= MAX_TEXT && std::str::from_utf8(b).is_ok());
+                    }
+                }
+                Ty::List(group) => {
+                    let n = take(p, 2);
+                    for _ in 0..u16::from_le_bytes([n[0], n[1]]) {
+                        walk(group, p);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_document_matches_the_crate() {
+        // The message tables: `| op | name | size | layout | since |`.
+        let mut rows = std::collections::BTreeMap::new();
+        for line in DOC.lines().filter(|l| l.starts_with("| 0x")) {
+            let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+            let op = u16::from_str_radix(cols[1].trim_start_matches("0x"), 16).expect("opcode");
+            let size: Option<usize> = (cols[3] != "var").then(|| cols[3].parse().expect("size"));
+            let fields = layout(&mut cols[4].trim_matches('`').split_whitespace());
+            let since: u16 = cols[5].parse().expect("since");
+            assert!(since <= VERSION);
+            assert!(rows.insert(cols[2].to_string(), (op, size, fields)).is_none(), "{} listed twice", cols[2]);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut check = |debug: String, bytes: Vec<u8>, request: bool| {
+            let name = debug.split([' ', '{']).next().expect("a name").to_string();
+            let (op, size, fields) = rows.get(&name).unwrap_or_else(|| panic!("{name} is not in the document"));
+            assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), *op, "{name}'s opcode");
+            assert_eq!(*op < 0x80, request, "{name}: requests below 0x80, events above");
+            let payload = &bytes[HEADER..];
+            assert_eq!(u16::from_le_bytes([bytes[2], bytes[3]]) as usize, payload.len());
+            if let Some(size) = size {
+                assert_eq!(payload.len(), *size, "{name}'s size");
+            }
+            let mut rest = payload;
+            walk(fields, &mut rest);
+            assert!(rest.is_empty(), "{name}: the document's layout leaves {} bytes", rest.len());
+            for (field, _) in fields {
+                assert!(debug.contains(&format!("{field}: ")), "{name} has no field {field}");
+            }
+            seen.insert(name);
+        };
+        for r in requests() {
+            check(format!("{r:?}"), encode(&r), true);
+        }
+        for e in events() {
+            check(format!("{e:?}"), encode(&e), false);
+        }
+        assert_eq!(seen.len(), rows.len(), "every message in the document has a sample here");
+        assert_eq!(rows.len(), 12 + 15, "12 requests and 15 events");
+
+        // The constants table: `| `NAME` | value |`.
+        let expected: &[(&str, String)] = &[
+            ("VERSION", VERSION.to_string()),
+            ("MIN_VERSION", MIN_VERSION.to_string()),
+            ("SOCKET", format!("`{SOCKET}`")),
+            ("HEADER", HEADER.to_string()),
+            ("MAX_PAYLOAD", MAX_PAYLOAD.to_string()),
+            ("MAX_TEXT", MAX_TEXT.to_string()),
+            ("MAX_LAUNCHER", MAX_LAUNCHER.to_string()),
+            ("MAX_DAMAGE", MAX_DAMAGE.to_string()),
+            ("MAX_BUFFERED", MAX_BUFFERED.to_string()),
+            ("MAX_CLIPBOARD", MAX_CLIPBOARD.to_string()),
+            ("MAX_CHUNK", MAX_CHUNK.to_string()),
+            ("MAX_POPUP_DEPTH", MAX_POPUP_DEPTH.to_string()),
+            ("popup::GRAB", popup::GRAB.to_string()),
+            ("popup::PASSIVE", popup::PASSIVE.to_string()),
+            ("popup::SCREEN", popup::SCREEN.to_string()),
+            ("popup::ALL", popup::ALL.to_string()),
+            ("mods::SHIFT", mods::SHIFT.to_string()),
+            ("mods::CTRL", mods::CTRL.to_string()),
+            ("mods::ALT", mods::ALT.to_string()),
+            ("mods::META", mods::META.to_string()),
+            ("mods::CAPS", mods::CAPS.to_string()),
+            ("mods::ALL", mods::ALL.to_string()),
+            ("BUTTONS_ALL", BUTTONS_ALL.to_string()),
+        ];
+        let table: std::collections::BTreeMap<&str, &str> = DOC
+            .lines()
+            .filter_map(|l| {
+                let cols: Vec<&str> = l.split('|').map(str::trim).collect();
+                (cols.len() == 4 && cols[0].is_empty() && cols[1].starts_with('`'))
+                    .then(|| (cols[1].trim_matches('`'), cols[2]))
+            })
+            .collect();
+        for (name, value) in expected {
+            assert_eq!(table.get(name).copied(), Some(value.as_str()), "{name} in the constants table");
+        }
+        assert_eq!(table.len(), expected.len(), "the constants table lists only these");
+        // The popup flag table names the same bits.
+        for (bit, name) in [(popup::GRAB, "GRAB"), (popup::PASSIVE, "PASSIVE"), (popup::SCREEN, "SCREEN")] {
+            assert!(DOC.contains(&format!("| {bit} | `{name}` |")), "popup flag {name}");
+        }
+        // Key states and buttons as the document numbers them.
+        assert_eq!((KeyState::Released as u8, KeyState::Pressed as u8, KeyState::Repeated as u8), (0, 1, 2));
+        assert!(DOC.contains("`state`: 0 released, 1 pressed, 2 repeated"));
+        assert_eq!((PointerButton::Left as u8, PointerButton::Right as u8, PointerButton::Middle as u8), (1, 2, 3));
+        assert!(DOC.contains("`button` 1 left, 2 right, 3 middle"));
+        assert!(DOC.contains("bit 1 left, 2 right, 4 middle"));
+        assert_eq!([PointerButton::Left.bit(), PointerButton::Right.bit(), PointerButton::Middle.bit()], [1, 2, 4]);
+    }
+
     #[test]
     fn areas_clip() {
         assert_eq!(Area::new(5, 5, 10, 10).clip(8, 20), Some(Area::new(5, 5, 3, 10)));

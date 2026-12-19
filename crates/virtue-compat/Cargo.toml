@@ -32,5 +32,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
+[dev-dependencies]
+sovereign-wire.workspace = true
+
 [lints]
 workspace = true

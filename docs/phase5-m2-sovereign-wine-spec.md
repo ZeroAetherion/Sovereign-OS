@@ -258,8 +258,10 @@ built-in profile name, not an installed vendor program. The profile:
    - run `wineboot --init` headless (`Graphics=null`), logged
      `virtue-compat: creating the Wine prefix (wineboot)`;
    - write `HKCU\Software\Wine\Drivers\Graphics` = `sovereign` (`null` on a
-     console with no session), which `explorer` reads to load
-     `winesovereign.drv`;
+     console with no session, or while the image's Wine has no
+     `winesovereign.so`), which `explorer` reads to load `winesovereign.drv`.
+     `SOVEREIGN_WINE_GRAPHICS=null|sovereign` chooses instead and is written
+     into an existing prefix too (`sovereign` refused without the driver);
    - `dosdevices/c:` is the prefix's `drive_c`. `z:` stays mapped to `/`,
      because Wine resolves Unix paths through it; Landlock bounds what it can
      reach.
@@ -327,16 +329,20 @@ surfaces are.
 
 **Written from a document, not from our Rust.** `sovereign-wire` is MPL-2.0.
 The driver is written in C from a protocol document, never by porting the
-crate's code. A prerequisite in Sovereign OS (M2b): `docs/sovereign-wire.md`,
-the wire protocol written out in full (framing, every request and event, the
-limits, the sealing rules, the clipboard), generated or checked against
-`crates/sovereign-wire` by a unit test so the two cannot drift.
+crate's code. Its prerequisite in Sovereign OS (M2b) is
+[`docs/sovereign-wire.md`](sovereign-wire.md) (2026-12-19): the version 5
+protocol written out byte for byte (framing, every request and event with its
+opcode, size and layout, the limits, the surface and sealing rules, keys and
+pointer events, popups, the clipboard), checked against `crates/sovereign-wire`
+by `sovereign_wire::tests::the_document_matches_the_crate` so the two cannot
+drift.
 
 | Wine side | Wire side |
 |---|---|
 | A visible top-level `HWND` | `CreateWindow` + `SetTitle`. Child windows draw into their top-level's surface |
 | `window_surface` (Wine's per-window pixels) | one sealed memfd per wire window, `Attach` at its size; `Commit` with Wine's damage bounds (<= 32 rectangles, merged beyond) |
 | `WS_THICKFRAME` / resizable | `Resizable` with the minimum track size |
+| Menus, drop-down lists, tooltips (`WS_POPUP` owned by a shown window) | `CreatePopup` (v5): `GRAB` for a menu or list, `PASSIVE` for a tooltip, `SCREEN` for Wine's screen coordinates; `Placed` gives each window's screen origin, `Dismissed` ends a popup the compositor removed |
 | `Configure` event | `SetWindowPos` to the new size, then `Attach` + `Commit` of exactly that size |
 | `Key`, `Motion`, `Button`, `Scroll` | `NtUserSendHardwareInput` (keyboard by Linux key code → scan code, pointer in window coordinates) |
 | `Focus`, `Closed` | `WM_ACTIVATE`, `WM_CLOSE` |
@@ -347,12 +353,15 @@ Limits that bind the driver:
 
 - the compositor's 16 windows and 4 screens of pixels per client;
 - one commit in flight per window (`Done`);
-- no positioning: the compositor places windows itself.
+- no positioning of top-level windows: the compositor places them itself
+  (`Placed` reports where);
+- popups at most 8 deep, inside the work area, a `GRAB` popup only for the
+  window with the keyboard.
 
 Wine programs open menus, tooltips and combo boxes as top-level popups at
-exact screen positions. M2b maps a popup into its owner's surface where it
-fits inside it, and otherwise shows it as its own window. This is a known
-fidelity gap until wire v5's positioned popups (decision W-S3) land.
+exact screen positions. Wire v5's positioned popups (decision W-S3, landed
+2026-12-19 in the compositor, the client library and the shell) carry them;
+the driver speaks version 5.
 
 Not in M2b:
 
@@ -423,8 +432,9 @@ assistant's shims) follows M2b and is out of this specification.
   image.
 - **W-S3: the wire's answer to popups. Approved: wire v5 adds a positioned
   popup window**, placed relative to a parent and kept inside the screen by
-  the compositor. It joins the buffer sharing already planned for v5 (D9).
-  Until v5, the driver maps popups into their owner where they fit.
+  the compositor. Landed 2026-12-19 as wire v5 (`docs/sovereign-wire.md`
+  section 6); wire v5 is popups alone, so the buffer sharing planned as D9
+  moves to a later version.
 - **W-S4: the double-click confirmation. Approved: the shell asks** the
   first time each double-clicked `.exe` (by its BLAKE3) runs in a boot. It
   is the person's own action, so it is the shell's prompt, not the

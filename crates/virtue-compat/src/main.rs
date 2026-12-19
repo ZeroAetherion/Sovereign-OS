@@ -318,7 +318,7 @@ fn run_wine(layout: &Layout, unconfined: bool, args: &[String]) -> Result<(), St
     let loader = elf::loader(&head(Path::new(wine::WINE), elf::HEAD)?)?;
     let inherited: Vec<(String, String)> = std::env::vars().collect();
     let vars = wine::environment(env::environment(layout, &inherited), &prefix);
-    let graphics = wine::graphics(Path::new(wine::DRIVER).is_file(), &inherited);
+    let graphics = wine::graphics(Path::new(wine::DRIVER).is_file(), &inherited)?;
     narrow(&scope::WINE_KEEP)?;
     let landlock = if unconfined {
         "unconfined by Landlock (--unconfined)".to_string()
@@ -355,18 +355,19 @@ fn run_wine(layout: &Layout, unconfined: bool, args: &[String]) -> Result<(), St
         c.arg0(wine::NAME).args(args).env_clear().envs(vars.iter().cloned()).current_dir(&layout.home);
         c
     };
+    let run = |what: &str, args: &[String]| {
+        let st = wine_cmd(args).status().map_err(|e| format!("{what}: {e}"))?;
+        if st.success() { Ok(()) } else { Err(format!("Wine prefix {name}: {what} failed ({st})")) }
+    };
+    let chosen = if graphics.chosen { format!(", chosen by {}", wine::GRAPHICS_VAR) } else { String::new() };
     if !prefix.join(wine::SYSTEM_REG).is_file() {
         eprintln!("virtue-compat: creating the Wine prefix (wineboot)");
-        let init = ["wineboot".to_string(), "--init".to_string()];
-        for (what, args) in
-            [("wineboot --init", init.to_vec()), ("the graphics driver", wine::graphics_command(graphics))]
-        {
-            let st = wine_cmd(&args).status().map_err(|e| format!("{what}: {e}"))?;
-            if !st.success() {
-                return Err(format!("creating the Wine prefix {name}: {what} failed ({st})"));
-            }
-        }
-        eprintln!("virtue-compat: Wine prefix {name} ready (Graphics={graphics})");
+        run("wineboot --init", &["wineboot".to_string(), "--init".to_string()])?;
+        run("the graphics driver", &wine::graphics_command(graphics.driver))?;
+        eprintln!("virtue-compat: Wine prefix {name} ready (Graphics={}{chosen})", graphics.driver);
+    } else if graphics.chosen {
+        run("the graphics driver", &wine::graphics_command(graphics.driver))?;
+        eprintln!("virtue-compat: Wine prefix {name}: Graphics={}{chosen}", graphics.driver);
     }
     let err = wine_cmd(&wine::arguments(exe.as_deref(), rest)).exec();
     Err(format!("{}: {err}", wine::WINE))
