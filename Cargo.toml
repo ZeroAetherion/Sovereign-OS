@@ -76,6 +76,8 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "medi
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+# xtask only (host): Sovereign Wine's tree archive is zstd (pure Rust, MIT).
+ruzstd = "0.9.1"
 
 # Guardrail 1: every crate forbids `unsafe`. Only sovereign-sdk opts out
 # (it declares its own lints) and confines `unsafe` to its `sys` module.

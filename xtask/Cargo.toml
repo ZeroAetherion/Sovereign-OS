@@ -54,6 +54,8 @@ rustls.workspace = true
 serde_json.workspace = true
 # SHA-256 of the pinned Sovereign Browser release.
 sha2.workspace = true
+# Sovereign Wine's tree archive (`sovereign-wine-TAG-x86_64.tar.zst`).
+ruzstd.workspace = true
 # The virtue-compat tree's CA bundle (Mozilla's roots as PEM).
 webpki-root-certs.workspace = true
 
