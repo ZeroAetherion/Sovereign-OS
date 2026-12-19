@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.2.1 (`f7fd3d9`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.3.2 (`7673203`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -141,6 +141,27 @@ on it, so no window class registers, `explorer.exe /desktop` never creates
 the desktop, `wineboot --init` leaves the prefix empty and no Windows
 program starts (filed 2026-12-19 as ZeroAetherion/Aetherion#44 for v4.3.2).
 
+**Aetherion v4.3.2 (`7673203`, tag object `bfb49c0`, pinned 2026-12-19)
+fixes PUI-50** (`f726178`): a `MAP_PRIVATE` mapping of a volume file or memfd
+shows the file's live cached pages until the process writes one, which is
+then copied for it alone. Checked on the guest (`--wine` image, debug kernel,
+Intel VT-d, 4 GiB): `privprobe` says `seen` for all six cases; under
+`virtue-compat run wine`, `wineboot --init` exits 0 with a full prefix
+(`system.reg` 3.0 MB, `user.reg`, 795 entries in `system32`, `kernel32.dll`
+in `system32` and `syswow64`), one `explorer.exe` and no `Session object id`
+errors; `hello64.exe` and `hello32.exe` print their greeting, `wx64.exe` and
+`wx32.exe` print `code written to an RWX page returned 42`, each exiting 0;
+`wineserver` holds `/dev/ntsync` (fd 9) and 90 to 270 live NT sync objects
+while a program runs. Neither the `wineserver` general-protection fault nor
+the `explorer.exe` signal-frame and `SIGBUS` kills of the v4.3.1 boot came
+back (none in the whole boot). ZeroAetherion/Aetherion#44 can be closed. The
+same boot found draft **PUI-51**: the descriptor table is capped at 1024 and
+`setrlimit(RLIMIT_NOFILE)` returns 0 without raising it, while `wineserver`
+with NT sync holds one descriptor per sync object (826 in steady state, a
+sampled peak of 997 while a prefix is made); at the cap a client's
+`SCM_RIGHTS` reply pipe is dropped and that process (two services of each
+new prefix, twice in three) waits forever. Not filed.
+
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
@@ -193,7 +214,8 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-47](#pui-47-statfs-reports-no-blocks-so-no-program-can-see-free-space-zeroaetherionaetherion41) | `statfs` reports no blocks, so no program can see free space | P2 | **Fixed in v4.3.1** (`5a71a0a`); `stat -f /` reports the volume's blocks on the guest | ZeroAetherion/Aetherion#41 (closed) |
 | [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (closed) |
 | [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (closed) |
-| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Open**, filed for v4.3.2; found on v4.3.1 | ZeroAetherion/Aetherion#44 |
+| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Fixed in v4.3.2** (`f726178`); `privprobe` 6/6, `wineboot --init` and the four test programs pass on the guest | ZeroAetherion/Aetherion#44 |
+| [PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-draft) | The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` with NT sync loses clients | P1 | **Draft**, not filed; found on v4.3.2 | none yet |
 
 ---
 
@@ -2535,7 +2557,10 @@ target's length as its size, `stat` of each its target, `readdir` and
 
 ## PUI-50: A `MAP_PRIVATE` file mapping never sees the file change, so Wine 11 registers no window class (ZeroAetherion/Aetherion#44)
 
-**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#44 for v4.3.2,
+**Status: fixed in v4.3.2** (`f726178`, pinned 2026-12-19): on the guest
+`privprobe` says `seen` for all six cases, `wineboot --init` makes a full
+prefix and the four test programs pass (see the v4.3.2 paragraph above).
+Filed 2026-12-19 as ZeroAetherion/Aetherion#44 for v4.3.2,
 **P0 for Phase 5 M2** (Wine 11 on Aetherion). Found on 2026-12-19 by the
 first Wine boot on Aetherion v4.3.1 (`710835b`), once PUI-48's fix let every
 Wine process start. Sovereign Wine takes no workaround (the user's decision
@@ -2633,3 +2658,88 @@ consequence of the endless `explorer.exe` starts):
   `fgetxattr` (Wine's DOS attributes), 275 `splice`, besides 323
   `userfaultfd`, 141 `setpriority`, 221 `fadvise64`, 195 `llistxattr` and
   434 `pidfd_open`.
+
+**Re-checked on v4.3.2:** neither the general-protection fault nor the
+`explorer.exe` signal-frame and `SIGBUS` kills came back (no such line in
+the whole boot, which ran `wineboot --init` three times, the four test
+programs and `timeout.exe` four times). The same `ENOSYS` numbers show, plus
+23 `select` (`winedevice.exe`) and 199 `fremovexattr` (`rundll32.exe`); no
+program failed on any of them.
+
+## PUI-51: The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` loses clients (draft)
+
+**Status:** draft, **not filed** (it waits on the user's approval), P1 for
+Phase 5 M2. Found on 2026-12-19 by the first passing Wine boot on Aetherion
+v4.3.2 (`7673203`). Sovereign Wine takes no workaround: the kernel fixes it.
+
+**What happens.** A process's descriptor table holds at most 1024 entries
+(`virtue-linux/src/files.rs`, `MAX_FDS`), `getrlimit(RLIMIT_NOFILE)` reports
+1024 for both limits, and `setrlimit` / `prlimit64` return 0 without changing
+anything (`virtue-linux/src/syscalls.rs`, `GETRLIMIT | PRLIMIT64 |
+SETRLIMIT`: the new value is never read). Linux's own default hard limit is
+4096, and systemd sets 524288 (`ulimit -Hn` on the WSL2 host: 1048576).
+`wineserver` raises its soft limit to the hard limit at start
+(`server/main.c`, lines 223-237) because with NT sync it keeps one descriptor
+per event, mutex and semaphore (`server/inproc_sync.c`), beside each
+thread's pipes and the files of every mapping. `fdprobe` (a scratch probe,
+never committed), on the guest and on Linux 6.18 (WSL2):
+
+| Check | Linux 6.18 (WSL2) | Aetherion v4.3.2 |
+|---|---|---|
+| `getrlimit(RLIMIT_NOFILE)` | 1048576 / 1048576 | 1024 / 1024 |
+| `setrlimit(RLIMIT_NOFILE, 65536)` | 0; now 65536 / 65536 | 0; still 1024 / 1024 |
+| `open` until it fails | 8192 more opened (the probe stops there) | 1021 more, then `EMFILE` |
+| `SCM_RIGHTS` into a full table | descriptor dropped, `MSG_CTRUNC` set | the same |
+
+The last row is Linux's behaviour too, and it is how Wine is hurt: a new
+Wine process sends its reply and wait pipes to `wineserver` over
+`SCM_RIGHTS`, then blocks reading its reply pipe for the answer to
+`init_first_thread` (`dlls/ntdll/unix/server.c`, `server_init_process`; it
+still holds that pipe's write end, so it never sees end of file). When the
+server's table is full the pipes are dropped, `init_thread` fails with
+`STATUS_TOO_MANY_OPENED_FILES` (`server/thread.c`) and the server has no
+pipe to answer on. The process never gets a `unix_pid`, so at shutdown the
+server neither signals it nor waits for it (`kill_thread`,
+`start_sigkill_timer`), and it waits forever: one thread, about 720 kB
+resident, its name still `wine`.
+
+On the guest, under `virtue-compat run wine` (NT sync and the W^X opt-in
+in scope): in steady state (a prefix made, `timeout.exe` running, with
+`services`, `explorer`, `plugplay`, `svchost`, two `winedevice` and `rpcss`)
+`wineserver` holds 826 descriptors, 270 of them NT sync objects. While
+`wineboot --init` makes a new prefix it rises to a sampled peak of 997 (read
+every 2 s). Two of three new prefixes left `plugplay.exe` and `svchost.exe`
+in that state after `wineserver` exited; `kill` ends them. A Linux
+`wineserver` without NT sync (the same tree in a chroot, the same steps)
+holds 246 in steady state and peaks at 335.
+
+Also seen, not part of this issue: 273 to 435 of the guest `wineserver`'s
+descriptors are listed by `/proc/PID/fd` but `readlink` and `stat` of them
+fail (`ENOENT`), with no counterpart on Linux. `fdprobe` and `fdclose` (a
+second scratch probe) found no descriptor kind that does this: regular,
+unlinked, `O_PATH`, relative (`openat`, `fchdir` + `open`) and received
+files, directories, memfds, eventfds, epoll, pipes and sockets are all
+named, and every closed descriptor leaves `/proc/self/fd` and is reused,
+mapped or not. To narrow down before filing.
+
+**Why it matters.** Wine 11 uses NT sync for every wait, so a busy prefix
+needs thousands of descriptors in `wineserver` (Proton's esync, NT sync's
+predecessor, asked for a raised descriptor limit for the same reason). Today an ordinary prefix
+already runs within a few dozen of the cap, so a real program (more threads,
+events and mappings) will exhaust it and start losing processes.
+
+**Proposed change.** `RLIMIT_NOFILE` as on Linux: a per-process soft and
+hard limit inherited across `fork` and `execve`, `setrlimit` / `prlimit64`
+raising the soft limit up to the hard one (and lowering either), a default
+hard limit of at least 524288 (systemd's) or a documented system ceiling no
+lower than Linux's `nr_open` default (1048576), with the descriptor table
+grown on demand rather than fixed. `EMFILE` past the soft limit; `poll` and
+`select` keep their own limits.
+
+**Acceptance.** Host test: `getrlimit` reports the default; `setrlimit` to
+65536 succeeds and `open` then reaches 65535; lowering the soft limit makes
+`open` fail with `EMFILE` past it; a child inherits the limits; `SCM_RIGHTS`
+into a full table still drops the descriptor with `MSG_CTRUNC`. On the
+guest: `fdprobe` says `ok` for its first three rows, and three new prefixes
+under `virtue-compat run wine` leave no Wine process behind once
+`wineserver` exits.
