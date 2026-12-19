@@ -154,13 +154,14 @@ errors; `hello64.exe` and `hello32.exe` print their greeting, `wx64.exe` and
 `wineserver` holds `/dev/ntsync` (fd 9) and 90 to 270 live NT sync objects
 while a program runs. Neither the `wineserver` general-protection fault nor
 the `explorer.exe` signal-frame and `SIGBUS` kills of the v4.3.1 boot came
-back (none in the whole boot). ZeroAetherion/Aetherion#44 can be closed. The
-same boot found draft **PUI-51**: the descriptor table is capped at 1024 and
+back (none in the whole boot). ZeroAetherion/Aetherion#44 was closed upstream
+the same day, and our guest results are posted on it. The same boot found **PUI-51**: the descriptor table is capped at 1024 and
 `setrlimit(RLIMIT_NOFILE)` returns 0 without raising it, while `wineserver`
 with NT sync holds one descriptor per sync object (826 in steady state, a
 sampled peak of 997 while a prefix is made); at the cap a client's
 `SCM_RIGHTS` reply pipe is dropped and that process (two services of each
-new prefix, twice in three) waits forever. Not filed.
+new prefix, twice in three) waits forever (filed 2026-12-19 as
+ZeroAetherion/Aetherion#45 for v4.3.3).
 
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
@@ -214,8 +215,8 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-47](#pui-47-statfs-reports-no-blocks-so-no-program-can-see-free-space-zeroaetherionaetherion41) | `statfs` reports no blocks, so no program can see free space | P2 | **Fixed in v4.3.1** (`5a71a0a`); `stat -f /` reports the volume's blocks on the guest | ZeroAetherion/Aetherion#41 (closed) |
 | [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (closed) |
 | [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (closed) |
-| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Fixed in v4.3.2** (`f726178`); `privprobe` 6/6, `wineboot --init` and the four test programs pass on the guest | ZeroAetherion/Aetherion#44 |
-| [PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-draft) | The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` with NT sync loses clients | P1 | **Draft**, not filed; found on v4.3.2 | none yet |
+| [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Fixed in v4.3.2** (`f726178`); `privprobe` 6/6, `wineboot --init` and the four test programs pass on the guest | ZeroAetherion/Aetherion#44 (closed) |
+| [PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-zeroaetherionaetherion45) | The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` with NT sync loses clients | P1 | **Open**, filed for v4.3.3; found on v4.3.2 | ZeroAetherion/Aetherion#45 |
 
 ---
 
@@ -2666,10 +2667,11 @@ programs and `timeout.exe` four times). The same `ENOSYS` numbers show, plus
 23 `select` (`winedevice.exe`) and 199 `fremovexattr` (`rundll32.exe`); no
 program failed on any of them.
 
-## PUI-51: The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` loses clients (draft)
+## PUI-51: The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` loses clients (ZeroAetherion/Aetherion#45)
 
-**Status:** draft, **not filed** (it waits on the user's approval), P1 for
-Phase 5 M2. Found on 2026-12-19 by the first passing Wine boot on Aetherion
+**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#45 for v4.3.3, P1
+for Phase 5 M2. The `/proc/PID/fd` observation below is in the issue as a
+separate diagnostic note. Found on 2026-12-19 by the first passing Wine boot on Aetherion
 v4.3.2 (`7673203`). Sovereign Wine takes no workaround: the kernel fixes it.
 
 **What happens.** A process's descriptor table holds at most 1024 entries
