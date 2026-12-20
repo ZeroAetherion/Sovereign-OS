@@ -1,6 +1,6 @@
 # Aetherion upstream issues
 
-Sovereign OS pins `kernel/aetherion` read-only at **v4.3.2 (`7673203`)** and never
+Sovereign OS pins `kernel/aetherion` read-only at **v4.3.3 (`d8df290`)** and never
 patches it (CLAUDE.md, guardrail 2). Kernel gaps found while building on it are
 recorded here and filed on `ZeroAetherion/Aetherion` as requests for an upstream
 release. Each entry lists what we observed (with the source location in the
@@ -163,6 +163,20 @@ sampled peak of 997 while a prefix is made); at the cap a client's
 new prefix, twice in three) waits forever (filed 2026-12-19 as
 ZeroAetherion/Aetherion#45 for v4.3.3).
 
+**Aetherion v4.3.3 (`d8df290`, tag object `3967019`, pinned 2026-12-19)
+fixes PUI-51**: `RLIMIT_NOFILE` is per process as on Linux (soft 1024, hard
+524288 by default, up to 1048576 with `setrlimit` / `prlimit64`, inherited
+across `fork` and `execve`), the descriptor table grows on demand, every call
+that hands out a descriptor stops at the soft limit with Linux's error,
+`/proc/PID/limits` is Linux's layout and `stat` of `/proc/PID/fd/N` follows
+the link (`docs/abi/aetherion-compat.md` section 4). Only `virtue-linux` and
+that ABI section changed (toolchain, `LICENSE`, `LICENSING.md`, `cherub-fs`
+and its on-disk format, `usb.rs` and `ophanim-attest` unchanged);
+`cargo xtask build --release` matched the published kernel SHA-256
+`a3e3e169…`, image `17ec19e7…` and PCR 8 `9974af4e…`. Checked on the guest
+(`--wine` image, release kernel, Intel VT-d, 4 GiB); the results are in
+[PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-zeroaetherionaetherion45).
+
 Checked and found sufficient (no issue needed): milestone 3's client surfaces
 rely on `memfd_create` with `MFD_ALLOW_SEALING`, `F_ADD_SEALS`/`F_GET_SEALS`
 (`SEAL`, `SHRINK`, `GROW`, `FUTURE_WRITE`), read-only `MAP_SHARED` of a
@@ -216,7 +230,7 @@ as Linux does (`crates/virtue-linux/src/shm.rs`, `unix.rs`), and
 | [PUI-48](#pui-48-mmapmap_shared-of-an-open-but-unlinked-file-fails-with-enoent-so-no-wine-process-starts-zeroaetherionaetherion42) | `mmap(MAP_SHARED)` of an open but unlinked file fails with `ENOENT`, so no Wine process starts | **P0** | **Fixed in v4.3.1** (`e8bcd29`); the USD probe's eight cases pass, every Wine process starts | ZeroAetherion/Aetherion#42 (closed) |
 | [PUI-49](#pui-49-lstat-of-procself-procselfexe-and-procselfcwd-reports-no-symbolic-link-zeroaetherionaetherion43) | `lstat` of `/proc/self`, `/proc/PID/exe` and `cwd` reports no symbolic link | P2 | **Fixed in v4.3.1** (`1b702d5`); `realpath /proc/self/exe` resolves on the guest | ZeroAetherion/Aetherion#43 (closed) |
 | [PUI-50](#pui-50-a-map_private-file-mapping-never-sees-the-file-change-so-wine-11-registers-no-window-class-zeroaetherionaetherion44) | A `MAP_PRIVATE` file mapping never sees the file change after `mmap`, so Wine 11 registers no window class and no Windows program starts | **P0** | **Fixed in v4.3.2** (`f726178`); `privprobe` 6/6, `wineboot --init` and the four test programs pass on the guest | ZeroAetherion/Aetherion#44 (closed) |
-| [PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-zeroaetherionaetherion45) | The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` with NT sync loses clients | P1 | **Open**, filed for v4.3.3; found on v4.3.2 | ZeroAetherion/Aetherion#45 |
+| [PUI-51](#pui-51-the-descriptor-table-is-capped-at-1024-and-setrlimitrlimit_nofile-cannot-raise-it-so-wineserver-loses-clients-zeroaetherionaetherion45) | The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` with NT sync loses clients | P1 | **Fixed in v4.3.3** (`d8df290`); `fdprobe` 20/20 on the guest, `wineserver` past 1024 descriptors, no Wine process left behind | ZeroAetherion/Aetherion#45 |
 
 ---
 
@@ -2669,8 +2683,9 @@ program failed on any of them.
 
 ## PUI-51: The descriptor table is capped at 1024 and `setrlimit(RLIMIT_NOFILE)` cannot raise it, so `wineserver` loses clients (ZeroAetherion/Aetherion#45)
 
-**Status:** filed 2026-12-19 as ZeroAetherion/Aetherion#45 for v4.3.3, P1
-for Phase 5 M2. The `/proc/PID/fd` observation below is in the issue as a
+**Status:** **fixed in v4.3.3** (`d8df290`, pinned 2026-12-19; see
+[Fixed in v4.3.3](#pui-51-fixed-in-v433) below). Filed 2026-12-19 as
+ZeroAetherion/Aetherion#45 for v4.3.3, P1 for Phase 5 M2. The `/proc/PID/fd` observation below is in the issue as a
 separate diagnostic note. Found on 2026-12-19 by the first passing Wine boot on Aetherion
 v4.3.2 (`7673203`). Sovereign Wine takes no workaround: the kernel fixes it.
 
@@ -2745,3 +2760,43 @@ into a full table still drops the descriptor with `MSG_CTRUNC`. On the
 guest: `fdprobe` says `ok` for its first three rows, and three new prefixes
 under `virtue-compat run wine` leave no Wine process behind once
 `wineserver` exits.
+
+### PUI-51: fixed in v4.3.3
+
+Checked on 2026-12-19 on a `--wine` guest (Sovereign Wine `v0.1.0-m2b`,
+Aetherion v4.3.3's published release kernel, Intel VT-d, 4 GiB; the stick on
+EHCI for that run only on this WSL2 host, never committed). `fdprobe` (the
+scratch probe, rewritten for the fix's ABI, never committed), run natively
+from a desktop terminal: **20 of 20 `ok`**.
+
+| Check | Aetherion v4.3.3 |
+|---|---|
+| defaults (`getrlimit`, `/proc/self/limits` `Max open files`) | 1024 / 524288 |
+| soft raised to 4096, `open` until it fails | 4093 opened, highest fd 4095, then `EMFILE`; `/proc/self/fd` lists 4095 |
+| soft raised to 100000 | 20000 descriptors held (highest 20002) |
+| soft lowered to 64 | `open` stops at fd 63 (`EMFILE`), `dup2(0, 64)` `EBADF`, `F_DUPFD` from 64 `EINVAL`, `pipe` `EMFILE` |
+| `SCM_RIGHTS` into a full table | dropped, `MSG_CTRUNC` set, as on Linux |
+| soft > hard; hard 1048576; hard 1048577; `RLIM_INFINITY` | `EINVAL`; accepted; `EPERM`; `EPERM` |
+| a child after `setrlimit(2000)` | inherits 2000; `prlimit64` on its pid reads 2000 and sets 3000 (its `/proc/PID/limits` says 3000); `prlimit64(0)` reads the caller |
+| `/proc/self/fd/N` of `/etc/hosts`; of a pipe | `lstat` a link, `stat` follows to the file (same inode as `fstat`), `readlink` `/etc/hosts`; `stat` a FIFO, `readlink` `pipe:[N]` |
+
+**Wine.** `wineserver` raises its own soft limit: its `/proc/PID/limits`
+says 524288 / 524288. Sampled every ~10 s from a second terminal while
+`virtue-compat run wine wineboot --init` made a new prefix (Graphics
+`sovereign`), `wineserver` held 324, 310, 310, 467, 747 and then a peak of **1001
+descriptors, highest fd 1025**, past the old cap (694 of them
+`anon_inode:ntsync`, 184 pipes, 13 sockets, `/dev/ntsync` at fd 9).
+`wineboot --init` exited 0 and, once it ended, no Wine process was left
+(`wineserver` had exited too): the `plugplay.exe` / `svchost.exe` hang is
+gone. Only that prefix was checked for leftovers (two more were made in the
+boot, not checked).
+
+**The two diagnostics asked for.** The descriptor count is still well above
+a Linux `wineserver` without NT sync (a peak of 1001 here, 997 on v4.3.2,
+against 335 on Linux): that is NT sync's one descriptor per object, now
+within the limit, not a kernel leak. The unresolvable `/proc/PID/fd`
+entries are gone as a class: across 6 samples of 310 to 1001 entries, 0 to
+2 per sample failed `readlink` and `stat` with `ENOENT` (v4.3.2: 273 to
+435), consistent with descriptors the busy server closed between the
+listing and the lookup. The whole guest log is kept outside the repository.
+

@@ -8,7 +8,7 @@
 //! No Wine binary and no LGPL code is ever committed here: this module only
 //! pins a release by its `MANIFEST`'s SHA-256 ([`PIN`]) and checks every
 //! other file against that MANIFEST, as [`crate::browser`] does for Sovereign
-//! Browser. [`PIN`] is `v0.1.0-m2a` (Phase 5 M2a); were it `None`, `cargo
+//! Browser. [`PIN`] is `v0.1.0-m2b` (Phase 5 M2b); were it `None`, `cargo
 //! xtask check` would say so and pass, and `fetch-wine` and `--wine` images
 //! would be refused.
 //!
@@ -86,15 +86,17 @@ pub struct Pin {
     pub manifest_sha256: &'static str,
 }
 
-/// The pinned release: Sovereign Wine `v0.1.0-m2a` (Phase 5 M2a: pure-WoW64
-/// Wine 11.0 for musl, console programs and prefixes, no display driver), as
-/// its `tools/release.sh` wrote it (built from `ZeroAetherion/sovereign-wine`
-/// `5060593`). Its other assets, by the MANIFEST's lines: the tree
-/// `90e9fa65…162c` (52,325,810 bytes), the source `f5528604…7e53`
-/// (35,877,221 bytes), the SBOM `be16ef23…857e` (831,514 bytes).
+/// The pinned release: Sovereign Wine `v0.1.0-m2b` (Phase 5 M2b: M2a's
+/// pure-WoW64 Wine 11.0 for musl plus `winesovereign.drv`, the native display
+/// driver over `sovereign-wire` v5: `winesovereign.so` and the 64- and 32-bit
+/// `winesovereign.drv`, 1,745 files), as its `tools/release.sh` wrote it
+/// (built from `ZeroAetherion/sovereign-wine` `8420a54`). Its other assets,
+/// by the MANIFEST's lines: the tree `dfc00470…5593` (52,342,222 bytes), the
+/// source `76d086bf…c060` (35,901,710 bytes), the SBOM `d928274f…07fc`
+/// (833,143 bytes).
 pub const PIN: Option<Pin> = Some(Pin {
-    tag: "v0.1.0-m2a",
-    manifest_sha256: "90cca33697fd340a7f6913b5837d52b29e1e6f004821f1d54b93fd84e7eb7fe9",
+    tag: "v0.1.0-m2b",
+    manifest_sha256: "359aaa86a7f001a46639d2f9e58536e869befbbbc86b74a5a0f23abedaf6ba18",
 });
 
 /// Wine's tree on the image.
@@ -1081,10 +1083,10 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_is_v0_1_0_m2a() {
+    fn the_pin_is_v0_1_0_m2b() {
         let pin = PIN.expect("pinned");
-        assert_eq!(pin.tag, "v0.1.0-m2a");
+        assert_eq!(pin.tag, "v0.1.0-m2b");
         assert!(sha_ok(pin.manifest_sha256));
-        assert_eq!(tree_name(pin.tag), "sovereign-wine-v0.1.0-m2a-x86_64.tar.zst");
+        assert_eq!(tree_name(pin.tag), "sovereign-wine-v0.1.0-m2b-x86_64.tar.zst");
     }
 }

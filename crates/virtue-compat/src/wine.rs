@@ -196,8 +196,8 @@ pub struct Graphics {
 }
 
 /// The graphics driver for the prefix. [`GRAPHICS_VAR`] chooses `null` or
-/// `sovereign` (refused while the driver is not on the image: the pinned
-/// v0.1.0-m2a has none); without it, `sovereign` when the driver is on the
+/// `sovereign` (refused while the driver is not on the image, as on
+/// v0.1.0-m2a; v0.1.0-m2b carries it); without it, `sovereign` when the driver is on the
 /// image and a desktop session started Wine, else `null`.
 pub fn graphics(driver_present: bool, inherited: &[(String, String)]) -> Result<Graphics, String> {
     if let Some((_, v)) = inherited.iter().find(|(k, _)| k == GRAPHICS_VAR) {
@@ -334,12 +334,12 @@ mod tests {
         // sovereign whenever the driver is there, from a console too.
         assert_eq!(graphics(true, &with("sovereign", false)), chosen("sovereign"));
         assert_eq!(graphics(true, &with("sovereign", true)), chosen("sovereign"));
-        // Never a driver the image lacks (v0.1.0-m2a), nor another value.
+        // Never a driver the image lacks (as v0.1.0-m2a's), nor another value.
         assert!(graphics(false, &with("sovereign", true)).expect_err("no driver").contains("no Sovereign OS driver"));
         for bad in ["", "Sovereign", "x11", "wayland", "null "] {
             assert!(graphics(true, &with(bad, true)).is_err(), "{bad:?}");
         }
-        // Not set: as before, and the pinned v0.1.0-m2a (no driver) stays null.
+        // Not set: an image without the driver (v0.1.0-m2a) stays null.
         let desk = [("SOVEREIGN_DESKTOP".to_string(), "1".to_string())];
         assert_eq!(graphics(false, &desk), Ok(Graphics { driver: "null", chosen: false }));
     }

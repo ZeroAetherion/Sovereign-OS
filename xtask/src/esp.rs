@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Bobby "Zero" Spicer
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Adapted from Aetherion v4.3.2 (`7673203`), `xtask/src/usb.rs`,
+// Adapted from Aetherion v4.3.3 (`d8df290`), `xtask/src/usb.rs`,
 // Copyright (C) 2026 Bobby "Zero" Spicer and The Aetherion Project Developers.
 // Copied verbatim from the pinned kernel/aetherion submodule; keep in step with
 // upstream rather than diverging (see docs/aetherion-upstream-issues.md).
