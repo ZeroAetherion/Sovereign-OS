@@ -2800,3 +2800,37 @@ entries are gone as a class: across 6 samples of 310 to 1001 entries, 0 to
 435), consistent with descriptors the busy server closed between the
 listing and the lookup. The whole guest log is kept outside the repository.
 
+**Draft PUI-52 (not filed; found 2026-12-19 while checking the fix).**
+Walking `/proc/<wineserver>/fd` while Wine 11 makes a prefix breaks that
+prefix's 32-bit half. Two `--wine` boots of the same image (Sovereign Wine
+`v0.1.0-m2b`, `sovereign-usb-wine.img` `38c626d4…` for the second; Aetherion
+v4.3.3 release kernel; `qemu-system-x86_64 -machine q35 -m 4G -smp 4
+-device intel-iommu`, KVM `-cpu host`, the stick read-only on `usb-ehci`
+for this WSL2 host only, keyboard and mouse on `qemu-xhci`, virtio-net),
+prefixes under `/var/lib/virtue-compat/home/.local/share/virtue-compat/wine/`:
+
+| Boot | Prefix | What ran before or during its creation | Result |
+|---|---|---|---|
+| 1 | `m2b-boot` | `fdprobe` (20,000 descriptors) earlier; `fdprobe procs wineserver` every ~10 s during it | abort, `syswow64` empty |
+| 1 | `m2b-null` | (after `m2b-boot`'s failure and the GUI runs) nothing during it | abort, `syswow64` empty |
+| 2 | `clean1` | nothing | ok, 839 entries |
+| 2 | `after1` | `fdprobe` (20,000 descriptors) just before | ok |
+| 2 | `samp1` | `fdprobe procs wineserver` every ~8 s during it | abort, `syswow64` empty |
+| 2 | `post1` | (after `samp1`'s failure, console session) nothing during it | ok, 839 entries |
+
+The abort is always the same: `wine: Call from 7BDB3039 to unimplemented
+function shell32.dll.SHGetSpecialFolderPathW, aborting` (thread `00e4`),
+while the release's 32-bit `shell32.dll` exports that name and still
+hashes `87f0744b…` on the guest afterwards (`read` is intact). After it,
+every 32-bit program in that prefix fails the same way; on `samp1` with
+`WINEDEBUG=+loaddll,+module`: `hello32.exe` loaded at `00400000` (native),
+32-bit `ntdll.dll` builtin at `7BF50000`, then `load_dll looking for
+L"kernel32.dll" in (null)` -> `Failed to load module L"kernel32.dll";
+status=c0000135`. The `wineboot -u` trace could not be taken: on the console
+session `virtue-compat`'s `reg add ... /f` step stayed blocked (with
+`conhost.exe` and the prefix's services) for minutes. Suspect: v4.3.3's
+`stat` of `/proc/PID/fd/N` following to the open file (new in this release)
+disturbing a description, or page-cache view, that Wine's 32-bit setup is
+using at that moment; `m2b-null` shows it is not only the walk. To narrow
+down with Aetherion before filing (the user's approval first).
+
